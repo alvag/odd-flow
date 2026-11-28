@@ -239,22 +239,24 @@ class LaunchGuardCheck(unittest.TestCase):
 
     def test_case_recovery_preserves_redirection_and_substitution_boundaries(self):
         hook = runpy.run_path(str(script))
-        for command, expected_segment, expected_words in (
-            ("case a in\n< file printf;", "case a in\n< file printf", ("printf",)),
-            ('X="$(coproc MYPROC case a in a) printf inside;; esac)"', " printf inside", ("printf", "inside")),
-            ('X="$(coproc MYPROC case a in a)"\nprintf outside\necho "; esac)"', "printf outside", ("printf", "outside")),
+        segments = []
+
+        def record_segment(words, segment, directory_changed, scan, **kwargs):
+            segments.append((segment, tuple(kwargs["raw_words"])))
+            return None, directory_changed
+
+        scan = hook["bash_launches"]
+        with patch.dict(scan.__globals__, command_launch=record_segment):
+            list(scan("case a in\n< file printf;", scan=hook["LaunchScan"]()))
+        self.assertIn(("case a in\n< file printf", ("printf",)), segments)
+
+        for command in (
+            'X="$(coproc MYPROC case a in a) printf inside;; esac)"',
+            'X="$(coproc MYPROC case a in a)"\nprintf outside\necho "; esac)"',
         ):
             with self.subTest(command=command):
-                segments = []
-
-                def record_segment(words, segment, directory_changed, scan, **kwargs):
-                    segments.append((segment, tuple(kwargs["raw_words"])))
-                    return None, directory_changed
-
-                scan = hook["bash_launches"]
-                with patch.dict(scan.__globals__, command_launch=record_segment):
+                with self.assertRaises(hook["LaunchError"]):
                     list(scan(command, scan=hook["LaunchScan"]()))
-                self.assertIn((expected_segment, expected_words), segments)
 
     def test_case_after_prefix_arguments_keeps_newline_commands_visible(self):
         literal = 'orca orchestration "task-create" --spec-file bad.md'
@@ -267,12 +269,26 @@ class LaunchGuardCheck(unittest.TestCase):
                 with self.subTest(prefix=prefix, invocation=invocation):
                     self.deny("linux", f"{prefix} case a in\n{invocation}", hint)
 
-    def test_named_coproc_case_keeps_substitution_body_visible(self):
-        for invocation in ("""bash -c 'echo "$message" orchestration'""", "bash -c 'echo orchestration'"):
-            with self.subTest(invocation=invocation):
-                self.deny("linux", f'X="$(coproc job case a in a) {invocation};; esac)"', nested_hint)
-        self.deny("linux", 'X="$(coproc job case a in a) echo orchestration;; esac',
-                  "cannot parse the orchestration launch substitution")
+    def test_named_coproc_case_substitution_fails_closed(self):
+        dynamic = "orca orchestration $v --spec-file bad.md"
+        literal = 'orca orchestration "task-create" --spec-file bad.md'
+        nested = "bash -c 'echo orchestration'"
+        for command in (
+            f'X="$(coproc MYPROC case a in a) {dynamic};; esac)"',
+            f'X="$(coproc MYPROC case a in a) {literal};; esac)"',
+            f"""X="$(coproc MYPROC case a in a) echo '"';; esac)"\n{dynamic}""",
+            f"""X="$(coproc MYPROC case a in a) echo '"';; esac)"\n{literal}""",
+            f"""X="$(coproc MYPROC case a in a) echo '"';; esac)"\n{nested}""",
+            f"""X="$(coproc MYPROC case a in a) echo "'";; esac)"\n{dynamic}""",
+            f"""X="$(coproc MYPROC case a in a) echo '`';; esac)"\n{dynamic}""",
+            f'X="$(coproc MYPROC case a in a) {absolute};; esac)"',
+            f'X="$(coproc job case a in a) {nested};; esac)"',
+            'X="$(coproc job case a in a) bash -c \'echo "$message" orchestration\';; esac)"',
+            'X="$(coproc job case a in a) echo orchestration;; esac',
+        ):
+            with self.subTest(command=command):
+                self.deny("linux", command,
+                          "cannot parse the orchestration launch inside a named coproc case substitution")
 
     def test_prefix_arguments_keep_newline_commands_visible(self):
         for prefix in ("coproc job", "time --", "time -p", "function f"):
