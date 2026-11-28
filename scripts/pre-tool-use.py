@@ -388,6 +388,13 @@ def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed
         return any(launch(words, posix=True, start=location[0])
                    for location in command_locations(words, posix=True, raw_words=raw_words))
 
+    def append_word(word, raw_word):
+        # Only a scope spelt contiguously can account for a raw occurrence.
+        if word[0] == "orchestration" and "orchestration" in raw_word:
+            scope_positions.add(len(words))
+        words.append(word)
+        raw_words.append(raw_word)
+
     while pos < len(command):
         token = SHELL_TOKEN.match(command, pos)
         if token is None:
@@ -397,6 +404,21 @@ def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed
             return
         pos = token.end()
         kind, value = token.lastgroup, token[0]
+        # Pattern delimiters are not subshell parentheses or pipelines.
+        if cases and cases[-1] == "pattern_word":
+            if kind == "operator" and value == "|":
+                cases[-1] = "pattern"
+                continue
+            if kind == "operator" and value == ")":
+                cases[-1] = "body"
+                start = pos
+                seen_redirection = False
+                continue
+            if kind in {"word", "operator", "redirect"}:
+                # An alternative is one word; recover the command on invalid syntax.
+                cases.pop()
+                saved_word, saved_raw_word, start = pattern_word
+                append_word(saved_word, saved_raw_word)
         if kind == "redirect":
             redirected = True
             seen_redirection = True
@@ -424,29 +446,22 @@ def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed
             elif not words and raw_word == "esac" and cases:
                 cases.pop()
             elif cases and cases[-1] == "pattern":
-                continue
+                cases[-1] = "pattern_word"
+                pattern_word = word, raw_word, token.start()
             else:
                 if raw_word == "case" and not seen_redirection:
                     # Only substitutions need to disambiguate a pattern's ')' from their own.
-                    if (posix_prefix_end(raw_words + [raw_word]) == len(raw_words) if substitution
-                            else all(w in POSIX_PREFIXES for w in raw_words)):
+                    if (all(w in POSIX_PREFIXES for w in raw_words)
+                            or (substitution and raw_words[-2:-1] == ["coproc"]
+                                and re.fullmatch(r"[a-zA-Z_]\w*", raw_words[-1])
+                                and all(w in POSIX_PREFIXES for w in raw_words[:-2]))):
                         cases.append("subject")
-                # Only a scope spelt contiguously can account for a raw occurrence.
-                if word[0] == "orchestration" and "orchestration" in raw_word:
-                    scope_positions.add(len(words))
-                words.append(word)
-                raw_words.append(raw_word)
+                append_word(word, raw_word)
         elif kind == "operator":
             if cases and cases[-1] in {"subject", "in"} and value != "\n":
                 cases.pop()
-            # Pattern delimiters are not subshell parentheses or pipelines.
             if cases and cases[-1] == "pattern":
-                if value == ")":
-                    cases[-1] = "body"
-                    start = pos
-                    seen_redirection = False
-                    continue
-                if value in {"(", "|", "\n"}:
+                if value in {"(", "\n"}:
                     continue
                 cases.pop()
             if value == "\n" and stdin_pipe and not words and not stdin_redirect:

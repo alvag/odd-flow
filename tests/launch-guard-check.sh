@@ -212,9 +212,30 @@ class LaunchGuardCheck(unittest.TestCase):
             'case "$x" in\n  a|\n  b)\n    orca orchestration check --json\n    ;;\nesac',
             f"case a in a|b) {absolute};; esac",
             f"X=$(case a in a|b) {absolute};; esac)",
+            'X="$(case a in esac)"',
+            'X="$(coproc job case a in (a|\nb) echo ok;; esac)"',
         ):
             with self.subTest(command=command):
                 self.allow("linux", command)
+
+    def test_case_pattern_recovery_preserves_command_words(self):
+        hook = runpy.run_path(str(script))
+        for text, expected in (
+            ("printf '%s' value;", ("printf", "'%s'", "value")),
+            ("printf;", ("printf",)),
+            ("printf > file;", ("printf",)),
+        ):
+            with self.subTest(text=text):
+                segments = []
+
+                def record_segment(words, segment, directory_changed, scan, **kwargs):
+                    segments.append((segment, tuple(kwargs["raw_words"])))
+                    return None, directory_changed
+
+                scan = hook["bash_launches"]
+                with patch.dict(scan.__globals__, command_launch=record_segment):
+                    list(scan(f"case a in\n{text}", scan=hook["LaunchScan"]()))
+                self.assertIn((text.removesuffix(";"), expected), segments)
 
     def test_case_after_prefix_arguments_keeps_newline_commands_visible(self):
         literal = 'orca orchestration "task-create" --spec-file bad.md'
