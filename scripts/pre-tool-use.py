@@ -135,7 +135,9 @@ def posix_prefix_end(raw_words, start=0):
     while start < len(raw_words) and (word := raw_words[start]) in POSIX_PREFIXES:
         start += 1
         if word == "time":
-            while start < len(raw_words) and raw_words[start] in {"-p", "--"}:
+            if start < len(raw_words) and raw_words[start] == "-p":
+                start += 1
+            if start < len(raw_words) and raw_words[start] == "--":
                 start += 1
         elif word == "function":
             start += 1  # Skip the function name, not the body.
@@ -430,7 +432,10 @@ def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed
                 if value == ")":
                     cases[-1] = "body"
                     start = pos
-                continue
+                    continue
+                if value in {"(", "|", "\n"}:
+                    continue
+                cases.pop()
             if value == "\n" and stdin_pipe and not words and not stdin_redirect:
                 continue  # A newline after a pipe continues the pipeline.
             segment = command[start:token.start()]

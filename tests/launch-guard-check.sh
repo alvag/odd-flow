@@ -212,6 +212,48 @@ class LaunchGuardCheck(unittest.TestCase):
                 self.allow("linux", f"X=$(case a in {pattern}|sh) ({absolute});; esac)")
         self.allow("linux", "printf '%s\\n' case in esac")
 
+    def test_ordinary_case_patterns_still_work(self):
+        for command in (
+            'case "$x" in a|b|c) echo ok;; *) echo other;; esac',
+            """case "$x" in ';'|',') orca orchestration check --json;; esac""",
+            'case "$x" in\n  a|\n  b)\n    orca orchestration check --json\n    ;;\nesac',
+            f"case a in a|b) {absolute};; esac",
+            f"X=$(case a in a|b) {absolute};; esac)",
+        ):
+            with self.subTest(command=command):
+                self.allow("linux", command)
+
+    def test_repeated_time_options_before_case_keep_later_launches_visible(self):
+        dynamic = 'orca orchestration $v --spec-file bad.md'
+        literal = 'orca orchestration "task-create" --spec-file bad.md'
+        for prefix, invocation, hint in (
+            ("time -- -- case a in", dynamic, verb_hint),
+            ("time -- -- case a in", literal, "spec file 'bad.md'"),
+            ("time -- -- case a in", f"bash -c '{literal}'", nested_hint),
+            ("time -- -p case a in", dynamic, verb_hint),
+            ("time -- -p case a in", literal, "spec file 'bad.md'"),
+            ("time -p -p case a in", dynamic, verb_hint),
+            ("time -p -p case a in", literal, "spec file 'bad.md'"),
+        ):
+            with self.subTest(prefix=prefix, invocation=invocation):
+                self.deny("linux", f"{prefix}; {invocation}", hint)
+
+    def test_leading_redirection_before_case_keeps_later_launches_visible(self):
+        dynamic = 'orca orchestration $v --spec-file bad.md'
+        literal = 'orca orchestration "task-create" --spec-file bad.md'
+        for command, hint in (
+            (f"> /dev/null case a in; {dynamic}", verb_hint),
+            (f"> /dev/null case a in; {literal}", "spec file 'bad.md'"),
+            (f"> /dev/null case a in; bash -c '{literal}'", nested_hint),
+            (f"< /dev/null case a in; {literal}", "spec file 'bad.md'"),
+            (f"2>/dev/null case a in; {literal}", "spec file 'bad.md'"),
+            (f"2>&1 case a in; {literal}", "spec file 'bad.md'"),
+            (f"<<<a case a in; {literal}", "spec file 'bad.md'"),
+            (f"if true; then > /dev/null case a in; {literal}; fi", "spec file 'bad.md'"),
+        ):
+            with self.subTest(command=command):
+                self.deny("linux", command, hint)
+
     def test_bundled_shell_flags_are_checked(self):
         for command in (
             """bash -lc 'o=or""ca; v=task-""create; $o orchestration $v'""",
