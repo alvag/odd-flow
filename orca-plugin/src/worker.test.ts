@@ -2153,6 +2153,39 @@ test('deduplicates an ongoing wait across a failed worker scan and alerts again 
   }
 })
 
+test('deduplicates a still-active wait across workspace focus changes', async () => {
+  const row = { ...dispatched, state: 'working' as Agent['state'], stateStartedAt: Date.now() }
+  const workspaceA = [agent('codex'), row]
+  let focusedAgents = workspaceA
+  const fixture = await controlsFixture(() => focusedAgents, {
+    capabilities: notificationCapabilities,
+    runExecutable: async () => cliOk({ workers: [activeWorkerDispatch] })
+  })
+  try {
+    await fixture.tick()
+    row.state = 'waiting'
+    await fixture.tick()
+    assert.equal(fixture.worker.host.callsOf('notifications.show').length, 1)
+
+    for (const workspaceB of [[], [{ ...agent('codex', 'other-coordinator'), terminalId: 'other-terminal' }]]) {
+      focusedAgents = workspaceB
+      await fixture.tick()
+      assert.equal(fixture.status()?.visible, workspaceB.length > 0)
+      focusedAgents = workspaceA
+      await fixture.tick()
+      assert.equal(fixture.worker.host.callsOf('notifications.show').length, 1)
+    }
+
+    row.state = 'working'
+    await fixture.tick()
+    row.state = 'waiting'
+    await fixture.tick()
+    assert.equal(fixture.worker.host.callsOf('notifications.show').length, 2)
+  } finally {
+    await fixture.worker.deactivate()
+  }
+})
+
 test('keeps the status bar updated when the notifications capability is denied', async () => {
   const row = { ...dispatched, state: 'working' as Agent['state'] }
   const fixture = await controlsFixture(() => [agent('codex'), row], {

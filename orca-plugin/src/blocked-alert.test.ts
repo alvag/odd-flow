@@ -58,6 +58,33 @@ test('deduplicates a wait episode even if flags reorder or the wait grows longer
   assert.equal(tracker.update([{ ...wait, stateStartedAt: now }], now + 1000).length, 1)
 })
 
+test('keeps one episode when input attention turns into a timed wait and then clears', () => {
+  const tracker = createBlockedAlertTracker()
+  tracker.update([], now)
+  const input = candidate('Review', { state: 'working', attention: ['input'] })
+  const wait = { ...input, state: 'waiting' as const, stateStartedAt: now - 5000 }
+  assert.equal(tracker.update([input], now).length, 1)
+  assert.deepEqual(tracker.update([wait], now), [])
+  assert.deepEqual(tracker.update([{ ...wait, attention: [] }], now), [])
+})
+
+test('does not alert when input clears from a wait already present at startup', () => {
+  const tracker = createBlockedAlertTracker()
+  const wait = candidate('Review', { state: 'waiting', stateStartedAt: now - 5000, attention: ['input'] })
+  assert.deepEqual(tracker.update([wait], now), [])
+  assert.deepEqual(tracker.update([{ ...wait, attention: [] }], now), [])
+})
+
+test('ignores flag changes during a timed wait but alerts on a new wait timestamp', () => {
+  const tracker = createBlockedAlertTracker()
+  tracker.update([], now)
+  const wait = candidate('Review', { state: 'waiting', stateStartedAt: now - 5000 })
+  assert.equal(tracker.update([wait], now).length, 1)
+  assert.deepEqual(tracker.update([{ ...wait, attention: ['input'] }], now), [])
+  assert.deepEqual(tracker.update([{ ...wait, attention: [] }], now), [])
+  assert.equal(tracker.update([{ ...wait, stateStartedAt: now }], now).length, 1)
+})
+
 test('alerts again after a return to working or removal, even without a timestamp', () => {
   const tracker = createBlockedAlertTracker()
   const wait = candidate('Review', { state: 'waiting' })

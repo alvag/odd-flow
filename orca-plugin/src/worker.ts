@@ -519,7 +519,7 @@ export function createWorker({
             if (includeAttention) {
               if (!cursor) head.add(dispatchId)
               unseenActive.delete(dispatchId)
-              if (terminal && typeof state === 'string' && isActiveDispatch(state)) activeDispatches.set(dispatchId, row)
+              if (typeof state === 'string' && isActiveDispatch(state)) activeDispatches.set(dispatchId, row)
             }
           }
           cursor = page.nextCursor
@@ -847,7 +847,12 @@ export function createWorker({
               if (!signal.aborted) logHostFailure('Could not update odd-flow status:', error, agents)
             }
             if (complete && !signal.aborted) {
-              const notifications = blockedAlerts.update(workers)
+              const visibleTerminals = new Set(agents.flatMap(({ terminalId }) => terminalId === null ? [] : [terminalId]))
+              const retain = new Set<string>()
+              for (const { dispatchId, terminal } of activeDispatches) {
+                if (!rows.length || !terminal || !visibleTerminals.has(terminal)) retain.add(dispatchId)
+              }
+              const notifications = blockedAlerts.update(workers, undefined, retain)
               if (notifications.length) {
                 void deliverBlockedAlerts(orca.host, notifications, {
                   signal, onError: (error) => logHostFailure('Could not show odd-flow worker notification:', error, agents)

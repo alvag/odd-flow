@@ -42,20 +42,27 @@ export function formatBlockedAlert(worker: BlockedAlertCandidate, now = Date.now
 }
 
 export function createBlockedAlertTracker() {
-  let previous: Map<string, string> | undefined
+  let previous: Map<string, number | null> | undefined
   return {
-    update(workers: readonly BlockedAlertCandidate[], now = Date.now()): Notification[] {
-      const current = new Map<string, string>()
+    update(
+      workers: readonly BlockedAlertCandidate[], now = Date.now(), retain?: ReadonlySet<string>
+    ): Notification[] {
+      const current = new Map<string, number | null>()
       const notifications: Notification[] = []
       for (const worker of workers) {
         const waiting = isNeedsHumanState(worker.state)
-        const flags = attentionFlags.filter((flag) => worker.attention?.includes(flag))
-        if ((!waiting && flags.length === 0) || current.has(worker.dispatchId)) continue
-        const since = waiting && Number.isFinite(worker.stateStartedAt) ? worker.stateStartedAt : 'active'
-        const episode = [since, ...flags].join(':')
-        current.set(worker.dispatchId, episode)
-        if (previous && previous.get(worker.dispatchId) !== episode) {
+        if ((!waiting && !hasWorkerAttention(worker.attention)) || current.has(worker.dispatchId)) continue
+        const { stateStartedAt } = worker
+        const since = waiting && stateStartedAt !== undefined && Number.isFinite(stateStartedAt) ? stateStartedAt : null
+        const prevSince = previous?.get(worker.dispatchId)
+        if (previous && (prevSince === undefined || (prevSince !== null && since !== null && since !== prevSince))) {
           notifications.push(formatBlockedAlert(worker, now))
+        }
+        current.set(worker.dispatchId, since ?? prevSince ?? null)
+      }
+      if (previous && retain) {
+        for (const [dispatchId, prevSince] of previous) {
+          if (!current.has(dispatchId) && retain.has(dispatchId)) current.set(dispatchId, prevSince)
         }
       }
       previous = current
