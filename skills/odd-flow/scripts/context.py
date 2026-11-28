@@ -126,6 +126,9 @@ def measure():
 
 
 def main(argv=None):
+    import runpy
+
+    runpy.run_path(os.path.join(os.path.dirname(__file__), "profile.py"))["configure_cli_output"]()
     parser = argparse.ArgumentParser(prog="context.py", description=__doc__.splitlines()[0])
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)

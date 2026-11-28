@@ -104,6 +104,9 @@ def check(spec):
 
 
 def main():
+    import runpy
+
+    runpy.run_path(str(Path(__file__).with_name("profile.py")))["configure_cli_output"]()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["check"])
     parser.add_argument("spec_file")

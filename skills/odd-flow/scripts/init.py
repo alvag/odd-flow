@@ -260,6 +260,9 @@ def cmd_remove(args):
 
 
 def main(argv=None):
+    import runpy
+
+    runpy.run_path(PROFILE_SCRIPT)["configure_cli_output"]()
     parser = argparse.ArgumentParser(prog="init.py", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
     for name, func, text in (
