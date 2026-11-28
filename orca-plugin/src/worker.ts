@@ -403,13 +403,13 @@ export function createWorker({
         Object.values(env).some((value) => value && (text === value || (value.length >= 8 && text.includes(value))))
     }
 
-    function logHostFailure(operation: string, error: unknown, agents: Agent[]) {
+    function logHostFailure(prefix: string, error: unknown, agents: Agent[]) {
       logDiagnostic(() => {
         // Use the host message, not the subprocess-oriented stderr fallback.
         const reason = (error instanceof Error ? error.message : String(error)).replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, '')
         const privateReason = containsPrivateValue(reason) ||
           agents.some(({ sessionId }) => sessionId && reason.includes(sessionId))
-        return `${operation}: ${privateReason ? '[redacted]' : ellipsize(reason, LOG_HOST_REASON_LIMIT)}`
+        return `${prefix} ${privateReason ? '[redacted]' : ellipsize(reason, LOG_HOST_REASON_LIMIT)}`
       })
     }
 
@@ -844,13 +844,13 @@ export function createWorker({
                 text: ellipsize(status.text, STATUS_TEXT_LIMIT), tooltip: ellipsize(status.tooltip, STATUS_TOOLTIP_LIMIT)
               }, { signal })
             } catch (error) {
-              if (!signal.aborted) logHostFailure('Could not update odd-flow status', error, agents)
+              if (!signal.aborted) logHostFailure('Could not update odd-flow status:', error, agents)
             }
             if (complete && !signal.aborted) {
               const notifications = blockedAlerts.update(workers)
               if (notifications.length) {
                 void deliverBlockedAlerts(orca.host, notifications, {
-                  signal, onError: (error) => logHostFailure('Could not show odd-flow worker notification', error, agents)
+                  signal, onError: (error) => logHostFailure('Could not show odd-flow worker notification:', error, agents)
                 })
               }
             }
