@@ -1169,7 +1169,22 @@ def cmd_prune(args):
         return 2
 
 
+def configure_cli_output():
+    if sys.platform != "win32":
+        return
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if getattr(stream, "errors", None) not in ("strict", "surrogateescape", "surrogatepass"):
+                continue
+            reconfigure = getattr(stream, "reconfigure", None)
+            if callable(reconfigure):
+                reconfigure(errors="replace")
+        except (AttributeError, OSError, ValueError):
+            pass
+
+
 def main(argv=None):
+    configure_cli_output()
     parser = argparse.ArgumentParser(prog="profile.py", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
     resolve = sub.add_parser("resolve", help="print launch flags for a role")

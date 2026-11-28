@@ -27,7 +27,7 @@ else:
 # Isolated mode omits the script directory. Always import the bundled profile.
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 sys.dont_write_bytecode = True
-from profile import ProfileError, load_profiles, orca_line, orca_terminal, resolve_role
+from profile import ProfileError, configure_cli_output, load_profiles, orca_line, orca_terminal, resolve_role
 
 
 SPLIT_HINT = "A pane may have opened. Check terminal list and close it."
@@ -468,6 +468,7 @@ def open_pane(args):
 
 
 def main():
+    configure_cli_output()
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     open_cmd = sub.add_parser("open", help="open a split pane or tab")
