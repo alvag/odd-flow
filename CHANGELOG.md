@@ -15,6 +15,7 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Fixed
 
+- The ODD Flow Orca plugin caps status refreshes at three rounds per cycle, documents Orca's event and restart limits, clarifies the legacy Windows `APPDATA` fallback, and makes the setgid test independent of the temp directory's group (#30, #63).
 - The Orca launch guard checks commands after ANSI-C quotes and PID expansions, inside named coproc blocks, and through shell command or script-file invocations. It distinguishes attached ksh options from command flags and checks PowerShell positional scripts, abbreviated file options, and dot-sourcing (#98, #100, #101, #102).
 - `tests/install-check.sh` isolates the Windows user profile so it never tests against real plugin installs or init files (#59).
 - The ODD Flow Orca plugin finds `orca.exe` on Windows regardless of how `PATH` is capitalized and ignores empty entries.

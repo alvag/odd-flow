@@ -1057,6 +1057,30 @@ test('acknowledges overlapping events before the refresh completes and coalesces
   }
 })
 
+test('Open ODD Flow panel settles after three status reads despite overlapping events', async () => {
+  let reads = 0
+  const fixture = await controlsFixture(() => [agent('codex')], {
+    settings: { pluginKey: 'local.odd-flow-profiles' },
+    runExecutable: async (_executable, argv) => {
+      if (argv[0] === 'plugin') throw new Error('panel unavailable')
+      // Stop injecting on the first excess read so a regression fails instead of hanging.
+      if (++reads <= 3) {
+        await fixture.worker.emit('agent.status.changed', agentEvent)
+        await fixture.worker.emit('workspace.changed', workspaceEvent)
+      }
+      return dispatches()
+    }
+  })
+  try {
+    assert.deepEqual(await fixture.worker.command(openCommand), {
+      error: 'Could not open the ODD Flow panel: panel unavailable'
+    })
+    assert.equal(reads, 3)
+  } finally {
+    await fixture.worker.deactivate()
+  }
+})
+
 test('logs a background refresh rejection without rejecting the event or leaking error details', async () => {
   const failure = Object.defineProperty(new Error('Host read failed.'), 'stderr', {
     get: () => { throw new Error('Private refresh failure details.') }
