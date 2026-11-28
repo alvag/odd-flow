@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { closeSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import type { PluginHooks } from 'orca/host'
@@ -70,7 +70,7 @@ export function evaluateWindowsDaclSddl(sddl: string, userSid: string): WindowsD
     if (parts.length !== 6 || !parts[5]) {
       return { ok: false, reason: 'worker-tokens has an unparsable DACL' }
     }
-    if (!allowedSids.has(parts[5].toUpperCase())) {
+    if (/[^\x00-\x7f]/.test(parts[5]) || !allowedSids.has(parts[5].toUpperCase())) {
       return { ok: false, reason: `worker-tokens DACL grants access to ${parts[5]}` }
     }
   }
@@ -101,23 +101,35 @@ function checkWindowsTokenDirectory(dir: string): WindowsDaclVerdict {
   }
 
   const ownerHelp = 'Fix ownership of worker-tokens; see orca-plugin/README.md.'
-  let ownerSid: string
+  let snapshot: string
   try {
-    ownerSid = execFileSync(
+    snapshot = execFileSync(
       join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
       ['-NoProfile', '-NonInteractive', '-Command',
-        "$ErrorActionPreference = 'Stop'; [System.IO.Directory]::GetAccessControl($env:ODD_FLOW_TOKEN_DIR).GetOwner([System.Security.Principal.SecurityIdentifier]).Value"],
+        "$ErrorActionPreference = 'Stop'; " +
+          '$acl = [System.IO.Directory]::GetAccessControl($env:ODD_FLOW_TOKEN_DIR); ' +
+          '$acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value; ' +
+          '$acl.GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)'],
       { encoding: 'utf8', windowsHide: true, timeout: WINDOWS_CMD_TIMEOUT_MS, env: { ...process.env, ODD_FLOW_TOKEN_DIR: dir } }
-    ).trim()
+    )
   } catch (error) {
     const { code, status } = error as NodeJS.ErrnoException & { status?: number }
     const reason = code === 'ETIMEDOUT' ? 'timed out'
       : typeof status === 'number' ? `exited with status ${status}`
       : 'could not run'
-    return { ok: false, reason: `worker-tokens PowerShell owner check ${reason}. ${ownerHelp}` }
+    return { ok: false, reason: `worker-tokens PowerShell owner and DACL check ${reason}. ${ownerHelp}` }
+  }
+  const lines = snapshot.split(/\r?\n/)
+  if (lines[lines.length - 1] === '') lines.pop()
+  const [ownerSid, sddl] = lines
+  if (lines.length > 2) {
+    return { ok: false, reason: `worker-tokens PowerShell owner and DACL check returned extra lines. ${ownerHelp}` }
   }
   if (!ownerSid) {
     return { ok: false, reason: `worker-tokens PowerShell owner check returned no owner SID. ${ownerHelp}` }
+  }
+  if (sddl === undefined) {
+    return { ok: false, reason: `worker-tokens PowerShell ACL check returned no DACL line. ${ownerHelp}` }
   }
   if (!/^S-1-[0-9-]+$/i.test(ownerSid)) {
     return { ok: false, reason: `worker-tokens PowerShell owner check returned a malformed owner SID. ${ownerHelp}` }
@@ -126,37 +138,11 @@ function checkWindowsTokenDirectory(dir: string): WindowsDaclVerdict {
     return { ok: false, reason: `worker-tokens is not owned by the current user. ${ownerHelp}` }
   }
 
-  let aclTempDir: string
-  try {
-    aclTempDir = mkdtempSync(join(dir, 'odd-flow-acl-'))
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code
-    const reason = code && /^E[A-Z0-9_]+$/.test(code) ? code : 'unknown filesystem error'
-    return { ok: false, reason: `could not create ACL scratch directory (${reason})` }
+  if (!sddl) {
+    return { ok: false, reason: `worker-tokens has a null DACL (empty PowerShell DACL line). ${ownerHelp}` }
   }
-  try {
-    const aclFile = join(aclTempDir, 'dacl.txt')
-    execFileSync(
-      join(systemRoot, 'System32', 'icacls.exe'),
-      [dir, '/save', aclFile],
-      { encoding: 'utf8', windowsHide: true, timeout: WINDOWS_CMD_TIMEOUT_MS }
-    )
-    const content = readFileSync(aclFile, 'utf16le').replace(/^\uFEFF/, '')
-    const lines = content.split(/\r?\n/)
-    const sddl = lines[1]?.trim()
-    if (!sddl) {
-      return { ok: false, reason: 'could not read worker-tokens DACL' }
-    }
-    return evaluateWindowsDaclSddl(sddl, userSid)
-  } catch {
-    return { ok: false, reason: 'could not read worker-tokens DACL' }
-  } finally {
-    try {
-      rmSync(aclTempDir, { recursive: true, force: true })
-    } catch {
-      // Best-effort cleanup of temporary icacls output.
-    }
-  }
+  const verdict = evaluateWindowsDaclSddl(sddl, userSid)
+  return verdict.ok ? verdict : { ok: false, reason: `${verdict.reason}. ${ownerHelp}` }
 }
 
 function pruneRecords(dir: string, cutoff: number): void {

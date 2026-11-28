@@ -197,7 +197,7 @@ denied, open an elevated shell as that same account. In interactive `cmd.exe`:
 ```cmd
 set "TOKEN_DIR=C:\path\to\worker-tokens"
 for /f "tokens=2 delims=," %S in ('"%SystemRoot%\System32\whoami.exe" /user /fo csv /nh') do (
-    icacls "%TOKEN_DIR%" /setowner "*%~S" && icacls "%TOKEN_DIR%" /reset && icacls "%TOKEN_DIR%" /inheritance:r /grant:r "*%~S:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+    "%SystemRoot%\System32\icacls.exe" "%TOKEN_DIR%" /setowner "*%~S" && "%SystemRoot%\System32\icacls.exe" "%TOKEN_DIR%" /reset && "%SystemRoot%\System32\icacls.exe" "%TOKEN_DIR%" /inheritance:r /grant:r "*%~S:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
 )
 ```
 
@@ -207,11 +207,11 @@ Or in PowerShell:
 $dir = 'C:\path\to\worker-tokens'
 $sid = (& "$env:SystemRoot\System32\whoami.exe" /user /fo csv /nh | ConvertFrom-Csv -Header Account,SID).SID
 if ($sid -notmatch '^S-1-[0-9-]+$') { throw 'Could not determine the current user SID.' }
-icacls $dir /setowner "*$sid"
+& "$env:SystemRoot\System32\icacls.exe" $dir /setowner "*$sid"
 if ($LASTEXITCODE -ne 0) { throw 'Could not set worker-tokens ownership.' }
-icacls $dir /reset
+& "$env:SystemRoot\System32\icacls.exe" $dir /reset
 if ($LASTEXITCODE -ne 0) { throw 'Could not reset worker-tokens permissions.' }
-icacls $dir /inheritance:r /grant:r "*${sid}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+& "$env:SystemRoot\System32\icacls.exe" $dir /inheritance:r /grant:r "*${sid}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
 if ($LASTEXITCODE -ne 0) { throw 'Could not grant worker-tokens permissions.' }
 ```
 

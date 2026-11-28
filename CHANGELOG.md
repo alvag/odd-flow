@@ -15,6 +15,7 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Fixed
 
+- On Windows, the documented ACL repair commands use the system `icacls.exe` by absolute path, the Python hook and Orca plugin reject non-ASCII trustees in allow ACEs, and the plugin verifies ownership and DACL from a single PowerShell snapshot without creating scratch directories (#112).
 - The ODD Flow Orca plugin caps status refreshes at three rounds per cycle, documents Orca's event and restart limits, clarifies the legacy Windows `APPDATA` fallback, and makes the setgid test independent of the temp directory's group (#30, #63).
 - On Windows, the worker-token issuer uses Windows PowerShell to verify `worker-tokens` ownership and refuses issuance on a mismatch or error. It reports the underlying `mkdtemp` error and prunes stale `odd-flow-acl-*` directories. The Orca plugin README's ACL repair commands reset explicit ACEs and grant access by `*<SID>` from `whoami /user`. The Python hook uses `re.ASCII` for DACL flags to match Node (#74).
 - On Windows, `pane.py open`, `profile.py check`, and `profile.py discover` replace characters the console cannot encode in text output. JSON output is unchanged (#73).

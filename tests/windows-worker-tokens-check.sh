@@ -51,6 +51,12 @@ check(
     "expected rejection, got acceptance",
 )
 
+check(
+    "non-ASCII allow trustee rejected",
+    not prompt_submit.evaluate_windows_dacl_sddl("D:(A;;FA;;;\u017fy)", user_sid),
+    "expected rejection, got acceptance",
+)
+
 owner_cases = (
     ("owner matches user SID", f"O:{user_sid}D:(A;;FA;;;{user_sid})", True),
     ("owner matches user SID case-insensitively", f"O:{user_sid.lower()}D:(A;;FA;;;{user_sid})", True),
