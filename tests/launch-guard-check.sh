@@ -112,6 +112,216 @@ class LaunchGuardCheck(unittest.TestCase):
             with self.subTest(verb=verb):
                 self.deny("linux", f"orca orchestration {verb} --help", verb_hint)
 
+    def test_posix_ansi_c_quote_keeps_later_launches_visible(self):
+        prefix = r": $'\''; "
+        for verb, hint in (("$v", verb_hint), ('"task-create"', "--spec-file")):
+            with self.subTest(verb=verb):
+                self.deny("linux", f"{prefix}orca orchestration {verb} --spec-file bad.md", hint)
+        for command, hint in (
+            (r": $$'\'; orca orchestration 'task-create' --spec-file bad.md", "--spec-file"),
+            (r": $$'\'; orca orchestration $v --spec-file 'bad.md'", verb_hint),
+            (r": $$$'\''; orca orchestration 'task-create' --spec-file bad.md", "--spec-file"),
+        ):
+            with self.subTest(command=command):
+                self.deny("linux", command, hint)
+
+    def test_substitution_before_single_quotes_stays_dynamic(self):
+        hook = runpy.run_path(str(script))
+        for word in ("$(printf x)'suffix'", "`printf x`'suffix'"):
+            with self.subTest(word=word):
+                tokens = hook["launch_word"](word, 0, False, hook["LaunchScan"]())
+                with self.assertRaises(StopIteration) as stopped:
+                    next(tokens)
+                self.assertEqual(stopped.exception.value, (("$suffix", True), len(word)))
+
+    def test_named_coproc_keeps_the_command_visible(self):
+        self.deny("linux", "coproc MYPROC { orca orchestration $v --spec-file bad.md; }", verb_hint)
+        self.deny("linux", "coproc MYPROC if orca orchestration $v --spec-file bad.md; then :; fi", verb_hint)
+
+    def test_case_argument_keeps_later_launches_visible(self):
+        for command, hint in (
+            ("command -v case : in && orca orchestration 'task-create' --spec-file bad.md", "spec file 'bad.md'"),
+            ("command -v case : in; orca orchestration $v --spec-file bad.md", verb_hint),
+            ("""command -v case : in; bash -c 'orca orchestration "task-create" --spec-file bad.md'""", nested_hint),
+            ("FOO=1 case a in; orca orchestration $v --spec-file bad.md", verb_hint),
+            ('env case a in; orca orchestration "task-create" --spec-file bad.md', "spec file 'bad.md'"),
+        ):
+            with self.subTest(command=command):
+                self.deny("linux", command, hint)
+
+    def test_quoted_case_prefixes_keep_later_launches_visible(self):
+        dynamic = 'orca orchestration $v --spec-file bad.md'
+        literal = 'orca orchestration "task-create" --spec-file bad.md'
+        for prefix, invocation, hint in (
+            ("'coproc' MYPROC case a in", dynamic, verb_hint),
+            ("'coproc' MYPROC case a in", literal, "spec file 'bad.md'"),
+            ("'coproc' MYPROC case a in", f"bash -c '{literal}'", nested_hint),
+            ("'function' f case a in", dynamic, verb_hint),
+            ("'function' f case a in", literal, "spec file 'bad.md'"),
+            ("time '-p' case a in", dynamic, verb_hint),
+            ("time '-p' case a in", literal, "spec file 'bad.md'"),
+            ("time '--' case a in", dynamic, verb_hint),
+        ):
+            with self.subTest(prefix=prefix, invocation=invocation):
+                self.deny("linux", f"{prefix}; {invocation}", hint)
+
+        for keyword, rest in (
+            ("coproc", "MYPROC case a in"), ("function", "f case a in"),
+            ("time", "case a in"), ("case", "a in"),
+            *((keyword, "case a in") for keyword in ("!", "{", "if", "while", "until", "for", "select")),
+        ):
+            for spelling in (f"'{keyword}'", "\\" + keyword):
+                with self.subTest(spelling=spelling):
+                    self.deny("linux", f"{spelling} {rest}; {dynamic}", verb_hint)
+
+        for prefix in ('case"" a in', "case a 'in'", 'case a in""', r"case a \in",
+                       "coproc MYPROC 'case' a in", r"coproc MYPROC \case a in"):
+            with self.subTest(prefix=prefix):
+                self.deny("linux", f"{prefix}; {dynamic}", verb_hint)
+
+    def test_quoted_prefixes_preserve_conservative_launch_denials(self):
+        for prefix in (
+            "'if'", r"\if", "'function' f", "'time'", r"\time", "time '-p'", r"time \--",
+            "'FOO=1'", r"\FOO=1", "FOO='1'", "'env' 'FOO=1'", r"\env \FOO=1",
+        ):
+            with self.subTest(prefix=prefix):
+                self.deny("linux", f"{prefix} orca orchestration $v --spec-file bad.md", verb_hint)
+        self.deny("linux", """'if' bash -c 'orca orchestration "task-create" --spec-file bad.md'""", nested_hint)
+        self.deny("linux", f"'if' cd folder; {relative}", cwd_hint)
+
+    def test_unquoted_case_keywords_and_compound_prefixes_still_work(self):
+        invocation = 'orca orchestration $v --spec-file bad.md'
+        for command in (
+            f"coproc MYPROC case a in a) {invocation};; esac",
+            f"time -p case a in a) {invocation};; esac",
+            f"function f {{ {invocation}; }}",
+            f"if true; then {invocation}; fi",
+            f"for x in 1; do {invocation}; done",
+        ):
+            with self.subTest(command=command):
+                self.deny("linux", command, verb_hint)
+        for pattern in ("'esac'", 'esac""', r"\esac"):
+            with self.subTest(pattern=pattern):
+                self.allow("linux", f"X=$(case a in {pattern}|sh) ({absolute});; esac)")
+        self.allow("linux", "printf '%s\\n' case in esac")
+
+    def test_ordinary_case_patterns_still_work(self):
+        for command in (
+            'case "$x" in a|b|c) echo ok;; *) echo other;; esac',
+            """case "$x" in ';'|',') orca orchestration check --json;; esac""",
+            'case "$x" in\n  a|\n  b)\n    orca orchestration check --json\n    ;;\nesac',
+            f"case a in a|b) {absolute};; esac",
+            f"X=$(case a in a|b) {absolute};; esac)",
+        ):
+            with self.subTest(command=command):
+                self.allow("linux", command)
+
+    def test_case_after_prefix_arguments_keeps_newline_commands_visible(self):
+        literal = 'orca orchestration "task-create" --spec-file bad.md'
+        for prefix in ("time --", "time -p", "function f", "coproc MYPROC"):
+            for invocation, hint in (
+                ('orca orchestration $v --spec-file bad.md', verb_hint),
+                (literal, "spec file 'bad.md'"),
+                (f"bash -c '{literal}'", nested_hint),
+            ):
+                with self.subTest(prefix=prefix, invocation=invocation):
+                    self.deny("linux", f"{prefix} case a in\n{invocation}", hint)
+
+    def test_repeated_time_options_before_case_keep_later_launches_visible(self):
+        dynamic = 'orca orchestration $v --spec-file bad.md'
+        literal = 'orca orchestration "task-create" --spec-file bad.md'
+        for prefix, invocation, hint in (
+            ("time -- -- case a in", dynamic, verb_hint),
+            ("time -- -- case a in", literal, "spec file 'bad.md'"),
+            ("time -- -- case a in", f"bash -c '{literal}'", nested_hint),
+            ("time -- -p case a in", dynamic, verb_hint),
+            ("time -- -p case a in", literal, "spec file 'bad.md'"),
+            ("time -p -p case a in", dynamic, verb_hint),
+            ("time -p -p case a in", literal, "spec file 'bad.md'"),
+        ):
+            with self.subTest(prefix=prefix, invocation=invocation):
+                self.deny("linux", f"{prefix}; {invocation}", hint)
+
+    def test_leading_redirection_before_case_keeps_later_launches_visible(self):
+        dynamic = 'orca orchestration $v --spec-file bad.md'
+        literal = 'orca orchestration "task-create" --spec-file bad.md'
+        for command, hint in (
+            (f"> /dev/null case a in; {dynamic}", verb_hint),
+            (f"> /dev/null case a in; {literal}", "spec file 'bad.md'"),
+            (f"> /dev/null case a in; bash -c '{literal}'", nested_hint),
+            (f"< /dev/null case a in; {literal}", "spec file 'bad.md'"),
+            (f"2>/dev/null case a in; {literal}", "spec file 'bad.md'"),
+            (f"2>&1 case a in; {literal}", "spec file 'bad.md'"),
+            (f"<<<a case a in; {literal}", "spec file 'bad.md'"),
+            (f"if true; then > /dev/null case a in; {literal}; fi", "spec file 'bad.md'"),
+        ):
+            with self.subTest(command=command):
+                self.deny("linux", command, hint)
+
+    def test_bundled_shell_flags_are_checked(self):
+        for command in (
+            """bash -lc 'o=or""ca; v=task-""create; $o orchestration $v'""",
+            """bash -lc 'o=or''ca; v=task-create; $o orchestration $v'""",
+        ):
+            with self.subTest(command=command):
+                self.deny("linux", command, nested_hint)
+
+    def test_staged_shell_command_options_are_checked(self):
+        assignment = """cmd='orca orchestration "task-create" --spec-file bad.md'"""
+        for command in (
+            f'{assignment}; bash -c "$cmd"',
+            """export CMD='orca orchestration "task-create" --spec-file bad.md'; sh -c 'eval "$CMD"'""",
+            f'{assignment}; bash -lc "$cmd"',
+            f'{assignment}; zsh -c "$cmd"',
+        ):
+            with self.subTest(command=command):
+                self.deny("linux", command, nested_hint)
+
+    def test_script_files_are_checked(self):
+        staged = """printf 'orca orchestration "task-create" --spec-file bad.md\\n' > /tmp/s.sh"""
+        ps_staged = "Set-Content s.ps1 'orca orchestration ''task-create'' --spec-file bad.md'"
+        for reader, command in (
+            *(("linux", f"{staged}; {invoker} /tmp/s.sh")
+              for invoker in ("sh", "bash -e", "bash --", ".", "source",
+                              "ksh -oerrexit", "ksh +oerrexit", "ksh -eoerrexit")),
+            *((reader, f"{ps_staged}; {invoker} s.ps1")
+              for reader in readers for invoker in ("pwsh -File", "powershell -File", "pwsh -f")),
+            *((reader, f"{ps_staged}; {invocation}") for reader in readers for invocation in (
+                "pwsh s.ps1", "powershell s.ps1", "pwsh -NoProfile s.ps1", "powershell.exe ./s.ps1",
+                "pwsh -fi s.ps1", "pwsh -FiL s.ps1", "pwsh -File:s", "pwsh -f:s",
+                "pwsh -File:s.ps1", "pwsh -f:s.ps1", "pwsh -fi:s.ps1", "pwsh -File=s.ps1",
+                "pwsh -ExecutionPolicy Bypass s.ps1",
+            )),
+            *(("win32", f"{ps_staged}; {invocation}") for invocation in (r". .\s.ps1", ". s.ps1")),
+        ):
+            with self.subTest(reader=reader, command=command):
+                self.deny(reader, command, nested_hint)
+
+    def test_everyday_shell_commands_stay_allowed(self):
+        for command in (
+            "source .venv/bin/activate", ". .venv/bin/activate",
+            "source .venv/bin/activate && orca orchestration check --json",
+            "bash -lc 'echo hi'; orca orchestration check --json",
+            "bash --version", "sh --help",
+            f"{absolute} || bash -o noclobber",
+            f"{absolute} || bash -O extglob",
+            f"{absolute} || zsh -onoclobber",
+            f"{absolute} || bash --",
+            f"{absolute} || ksh -onoclobber",
+            f"{absolute} || ksh +o noclobber",
+        ):
+            with self.subTest(command=command):
+                self.allow("linux", command)
+        for reader in readers:
+            for options in (
+                "-Version", "--version", "-Help", "-NoProfile", "-SSHServerMode",
+                "-ExecutionPolicy Bypass", "-WorkingDirectory dir", "-WindowStyle Hidden",
+                "-InputFormat Text", "-OutputFormat Text", "-ConfigurationName name",
+                "-SettingsFile config.psd1", "-CustomPipeName name",
+            ):
+                with self.subTest(reader=reader, options=options):
+                    self.allow(reader, f"{absolute}; pwsh {options}")
+
     def test_documented_launches_and_literal_other_verbs(self):
         task = relative + " --environment local --task-title 'T1 write: example' --json"
         existing = "orca orchestration worker-start --environment local --task task_x --terminal term_x --json"

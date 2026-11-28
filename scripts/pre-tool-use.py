@@ -18,7 +18,15 @@ SURFACE_SCRIPT = PLUGIN_ROOT / "skills" / "odd-flow" / "scripts" / "surface.py"
 EDIT_PATH_FIELDS = {"Edit": "file_path", "Write": "file_path", "NotebookEdit": "notebook_path"}
 LAUNCHES = {"task-create", "worker-start"}
 EVAL_COMMANDS = {"eval", "invoke-expression", "iex"}
-NESTED_SHELLS = {"powershell", "pwsh", "cmd", "bash", "sh", "zsh", "dash", "ksh"} | EVAL_COMMANDS
+POSIX_SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+POWERSHELLS = {"powershell", "pwsh"}
+NESTED_SHELLS = POWERSHELLS | {"cmd"} | POSIX_SHELLS | EVAL_COMMANDS
+SHELL_COMMAND_OPTIONS = {"-c", "-command", "/c"}
+POWERSHELL_FILE_OPTION = re.compile(r"-f(?:i(?:l(?:e)?)?)?(?:[:=].*)?", re.IGNORECASE)
+POWERSHELL_VALUE_OPTIONS = {
+    "-executionpolicy", "-workingdirectory", "-windowstyle", "-inputformat", "-outputformat",
+    "-configurationname", "-settingsfile", "-custompipename",
+}
 DIRECTORY_CHANGES = {"cd", "set-location", "push-location", "pop-location", "pushd", "popd", "sl", "chdir"}
 POSIX_PREFIXES = {"{", "!", "if", "then", "do", "else", "elif", "while", "until", "time", "function", "coproc"}
 COMMAND_WRAPPERS = {"env", "command", "exec", "builtin", "nohup", "nice", "timeout"}
@@ -42,14 +50,15 @@ VALUE_FLAGS = {
 
 # Tokenize the literal launch forms, not the evaluated shell program. Keep quoted
 # operators and newlines inside their words, and never run a command to find a spec.
-WORD_FRAGMENT = re.compile(r"""(?:'[^']*'|\\[\s\S]|\$(?!\()|[^\s;&|()<>'"`\\$])+|\$\(|""" r'["`]')
+ANSI_C_QUOTE = r"\$'(?:\\[\s\S]|[^'\\])*'"
+WORD_FRAGMENT = re.compile(rf"""(?:\$\$|{ANSI_C_QUOTE}|'[^']*'|\\[\s\S]|\$(?!\()|[^\s;&|()<>'"`\\$])+|\$\(|""" r'["`]')
 SHELL_TOKEN = re.compile(
     r"""(?P<space>[ \t]+|\\\n)|(?P<comment>\#[^\n]*)|"""
     r"""(?P<redirect>[0-9]*(?:<<<|<<-?|<>|>>|>&|<&|>\||[<>]))|"""
     r"""(?P<operator>;;&|;;|;&|&&|\|\||\|&|[\n;&|()])|"""
     rf"(?P<word>{WORD_FRAGMENT.pattern})"
 )
-WORD_PART = re.compile(r"""'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[\s\S]|[^'"\\]+""")
+WORD_PART = re.compile(rf"""\$\$|{ANSI_C_QUOTE}|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[\s\S]|(?:[^'"\\$]|\$(?!['$]))+""")
 DOUBLE_QUOTE_PART = re.compile(r"\\[$`\"\\\n]|(?P<expansion>[$`])")
 QUOTED_FRAGMENT = re.compile(r'\\[\s\S]|\$\(|["`]|[^"`\\$]+|\$')
 BACKTICK_BODY = re.compile(r'((?:\\[\s\S]|[^\\`])*)`')
@@ -85,7 +94,11 @@ def shell_word(raw):
     parts = []
     dynamic = False
     for part in WORD_PART.findall(raw):
-        if part.startswith("'"):
+        if part.startswith("$'"):
+            inner = part[2:-1]
+            dynamic |= any(char not in "'\\" for char in re.findall(r"\\([\s\S])", inner))
+            parts.append(re.sub(r"\\(['\\])", r"\1", inner))
+        elif part.startswith("'"):
             parts.append(part[1:-1])
         elif part.startswith('"'):
             inner = part[1:-1]
@@ -117,22 +130,41 @@ def program_name(word):
     return name.removesuffix(".exe").removesuffix(".cmd")
 
 
-def command_start(words, *, posix):
+def posix_prefix_end(raw_words, start=0):
+    """Skip shell syntax prefixes, not assignments or executable wrappers."""
+    while start < len(raw_words) and (word := raw_words[start]) in POSIX_PREFIXES:
+        start += 1
+        if word == "time":
+            if start < len(raw_words) and raw_words[start] == "-p":
+                start += 1
+            if start < len(raw_words) and raw_words[start] == "--":
+                start += 1
+        elif word == "function":
+            start += 1  # Skip the function name, not the body.
+        elif (word == "coproc" and start + 1 < len(raw_words)
+              and re.fullmatch(r"[a-zA-Z_]\w*", raw_words[start])
+              and raw_words[start + 1] in {"{", "if", "while", "until", "for", "case"}):
+            start += 1
+    return start
+
+
+def command_start(words, *, posix, raw_words=None):
     """Locate the invoked program and collect wrapper cwd and re-parsing effects."""
     start = 0
     changes_cwd = reparses = False
-    allow_assignment = posix
+    shell_assignment, env_assignment = posix, False
+    if posix and raw_words is None:
+        raw_words = [word for word, _ in words]
     while start < len(words):
+        if posix:
+            start = posix_prefix_end(raw_words, start)
+            if start >= len(words):
+                break
         word = words[start][0]
-        if posix and word in POSIX_PREFIXES:
-            start += 1
-            if word == "time":
-                while start < len(words) and words[start][0] in {"-p", "--"}:
-                    start += 1
-            elif word == "function":
-                start += 1  # Skip the function name, not the body.
-            continue
-        if allow_assignment and re.match(r"[a-zA-Z_]\w*=", word):
+        # A shell assignment needs a bare name and equals sign, but its value may be quoted.
+        # env instead interprets the dequoted arguments it receives.
+        if ((shell_assignment and re.match(r"[a-zA-Z_]\w*=", raw_words[start]))
+                or (env_assignment and re.match(r"[a-zA-Z_]\w*=", word))):
             start += 1
             continue
         wrapper = program_name(word)
@@ -162,7 +194,7 @@ def command_start(words, *, posix):
                 start += 1
         if wrapper == "timeout":
             start += 1  # Skip the duration before unwrapping the command.
-        allow_assignment = wrapper == "env"
+        shell_assignment, env_assignment = False, wrapper == "env"
     return start, changes_cwd, reparses
 
 
@@ -170,17 +202,85 @@ def mentions_orchestration(raw, words):
     return bool(ORCHESTRATION_ARG.search(raw)) or any(ORCHESTRATION_ARG.search(word) for word, _ in words)
 
 
+def command_locations(words, *, posix, raw_words):
+    location = command_start(words, posix=posix, raw_words=raw_words)
+    yield location
+    if posix and raw_words != (dequoted := [word for word, _ in words]):
+        # Keep the conservative scan of dequoted prefixes as a denial backstop.
+        conservative = command_start(words, posix=True, raw_words=dequoted)
+        if conservative != location:
+            yield conservative
+
+
 def command_launch(words, raw, directory_changed, scan, *, posix=False,
-                   stdin_script=False, pipeline_mentions_orchestration=False, scope_positions=()):
+                   stdin_script=False, pipeline_mentions_orchestration=False, scope_positions=(), raw_words=None):
     """Classify a literal command without evaluating shell input."""
-    start, wrapper_cwd, reparses = command_start(words, posix=posix)
+
+    def classify(where, state, scopes):
+        return resolved_command_launch(
+            words, raw, directory_changed, state, where, posix=posix, stdin_script=stdin_script,
+            pipeline_mentions_orchestration=pipeline_mentions_orchestration, scope_positions=scopes,
+        )
+
+    locations = command_locations(words, posix=posix, raw_words=raw_words)
+    current, changed = classify(next(locations), scan, scope_positions)
+    for conservative in locations:
+        # Do not use speculative commands to account for non-launches.
+        hazards = LaunchScan()
+        alternate, alternate_changed = classify(conservative, hazards, ())
+        scan.nested_script |= hazards.nested_script
+        if alternate and (not current or alternate[2]):
+            current = alternate
+        changed |= alternate_changed
+    return current, changed
+
+
+def resolved_command_launch(words, raw, directory_changed, scan, location, *,
+                            posix, stdin_script, pipeline_mentions_orchestration, scope_positions):
+    start, wrapper_cwd, reparses = location
     program = program_name(words[start][0]) if start < len(words) else ""
-    nested_script = reparses or program in EVAL_COMMANDS
+    nested_script = (reparses or program in EVAL_COMMANDS
+                     or (start < len(words) and words[start][0] == ".")
+                     or (posix and start < len(words) and words[start][0] == "source"))
     nested_launch = False
     if program in NESTED_SHELLS:
         args = [word for word, _ in words[start + 1:]]
         command_line = " ".join(args)
-        nested_script |= stdin_script or any(arg.casefold() in {"-c", "-command", "/c"} for arg in args)
+        nested_script |= stdin_script
+        if program in POSIX_SHELLS:
+            options = iter(args)
+            for arg in options:
+                if arg == "--":
+                    nested_script |= next(options, None) is not None
+                    break
+                if arg in {"-", "+"} or not arg.startswith(("-", "+")):
+                    nested_script = True
+                    break
+                if arg.startswith("--"):
+                    continue
+                for index, flag in enumerate(arg[1:], 2):
+                    if flag == "o" or (program == "bash" and flag == "O"):
+                        # Zsh and ksh accept an attached option name; Bash takes a separate word.
+                        if program in {"zsh", "ksh"} and index < len(arg):
+                            break
+                        next(options, None)
+                    if arg[0] == "-" and flag == "c":
+                        nested_script = True
+                        break
+                if nested_script:
+                    break
+        elif program in POWERSHELLS:
+            options = iter(args)
+            for arg in options:
+                option = arg.casefold()
+                if (option in SHELL_COMMAND_OPTIONS or POWERSHELL_FILE_OPTION.fullmatch(arg)
+                        or not arg.startswith("-")):
+                    nested_script = True
+                    break
+                if option in POWERSHELL_VALUE_OPTIONS:
+                    next(options, None)
+        else:
+            nested_script |= any(arg.casefold() in SHELL_COMMAND_OPTIONS for arg in args)
         nested_launch = bool(ORCHESTRATION_ARG.search(command_line) and NESTED_LAUNCH_ARG.search(command_line))
     if nested_script:
         scan.nested_script = True
@@ -224,19 +324,21 @@ def backtick_launches(command, pos, directory_changed, scan, *, quoted=False):
 def launch_word(command, pos, directory_changed, scan):
     """Read one shell word and yield launches inside its substitutions."""
     parts = []
+    # Keep the substitution dynamic without letting a following quote form $'...'.
+    substitution_part = '"$"'
     while fragment := WORD_FRAGMENT.match(command, pos):
         pos = fragment.end()
         if fragment[0] == "$(":
             pos = yield from bash_launches(command, pos, substitution=True,
                                            directory_changed=directory_changed, scan=scan)
-            parts.append("$")
+            parts.append(substitution_part)
             continue
         if fragment[0] == "`":
             end = yield from backtick_launches(command, pos, directory_changed, scan)
             if end is None:
                 return None, pos
             pos = end
-            parts.append("$")
+            parts.append(substitution_part)
             continue
         if fragment[0] != '"':
             parts.append(fragment[0])
@@ -266,6 +368,7 @@ def launch_word(command, pos, directory_changed, scan):
 def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed=False):
     """Yield direct launches, including each command in a parallel batch."""
     words = []
+    raw_words = []
     scope_positions = set()
     depth = int(substitution)
     redirected = False
@@ -273,10 +376,15 @@ def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed
     pipe_orchestration = False
     cases = []
     start = pos
+
+    def has_launch():
+        return any(launch(words, posix=True, start=location[0])
+                   for location in command_locations(words, posix=True, raw_words=raw_words))
+
     while pos < len(command):
         token = SHELL_TOKEN.match(command, pos)
         if token is None:
-            if launch(words, posix=True, start=command_start(words, posix=True)[0]) or substitution:
+            if has_launch() or substitution:
                 raise LaunchError("cannot parse the orchestration launch arguments")
             # An unrelated malformed shell command is for Bash to handle.
             return
@@ -288,36 +396,46 @@ def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed
         elif kind == "word":
             word, pos = yield from launch_word(command, token.start(), directory_changed, scan)
             if word is None:
-                if launch(words, posix=True, start=command_start(words, posix=True)[0]) or substitution:
+                if has_launch() or substitution:
                     raise LaunchError("cannot parse the orchestration launch arguments")
                 return
+            raw_word = command[token.start():pos]
+            if not redirected and cases and cases[-1] == "in" and raw_word != "in":
+                # An invalid case header must not consume later commands.
+                cases.pop()
             if redirected:
                 redirected = False
             elif cases and cases[-1] == "subject":
                 cases[-1] = "in"
             elif cases and cases[-1] == "in":
-                if value == "in":
-                    cases[-1] = "pattern"
-                    words = []
-                    scope_positions.clear()
-            elif not words and value == "esac" and word[0] == "esac" and cases:
+                cases[-1] = "pattern"
+                words = []
+                raw_words.clear()
+                scope_positions.clear()
+            elif not words and raw_word == "esac" and cases:
                 cases.pop()
             elif cases and cases[-1] == "pattern":
                 continue
             else:
-                if value == "case" and word[0] == "case" and all(w in POSIX_PREFIXES for w, _ in words):
+                if raw_word == "case" and all(w in POSIX_PREFIXES for w in raw_words):
                     cases.append("subject")
                 # Only a scope spelt contiguously can account for a raw occurrence.
-                if word[0] == "orchestration" and "orchestration" in command[token.start():pos]:
+                if word[0] == "orchestration" and "orchestration" in raw_word:
                     scope_positions.add(len(words))
                 words.append(word)
+                raw_words.append(raw_word)
         elif kind == "operator":
+            if cases and cases[-1] in {"subject", "in"} and value != "\n":
+                cases.pop()
             # Pattern delimiters are not subshell parentheses or pipelines.
             if cases and cases[-1] == "pattern":
                 if value == ")":
                     cases[-1] = "body"
                     start = pos
-                continue
+                    continue
+                if value in {"(", "|", "\n"}:
+                    continue
+                cases.pop()
             if value == "\n" and stdin_pipe and not words and not stdin_redirect:
                 continue  # A newline after a pipe continues the pipeline.
             segment = command[start:token.start()]
@@ -325,6 +443,7 @@ def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed
                 words, segment, directory_changed, scan,
                 posix=True, stdin_script=stdin_redirect or stdin_pipe,
                 pipeline_mentions_orchestration=pipe_orchestration, scope_positions=scope_positions,
+                raw_words=raw_words,
             )
             if current:
                 if redirected:
@@ -333,6 +452,7 @@ def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed
             stdin_pipe = value in {"|", "|&"}
             pipe_orchestration = bool(stdin_pipe and (pipe_orchestration or mentions_orchestration(segment, words)))
             words = []
+            raw_words.clear()
             scope_positions.clear()
             start = pos
             redirected = False
@@ -350,7 +470,7 @@ def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed
         raise LaunchError("cannot parse the orchestration launch substitution")
     current, _ = command_launch(
         words, command[start:], directory_changed, scan, posix=True, stdin_script=stdin_redirect or stdin_pipe,
-        pipeline_mentions_orchestration=pipe_orchestration, scope_positions=scope_positions,
+        pipeline_mentions_orchestration=pipe_orchestration, scope_positions=scope_positions, raw_words=raw_words,
     )
     if current:
         if redirected:
@@ -400,7 +520,10 @@ def powershell_launches(command, *, scan):
         if value == "--%" or (kind == "bare" and value.startswith("~")):
             raise LaunchError(error)
         if kind == "bare" and value.startswith("-") and not value.startswith("--") and "." in value:
-            raise LaunchError(error)
+            program, _, _ = command_start(words, posix=False)
+            if (program >= len(words) or program_name(words[program][0]) not in POWERSHELLS
+                    or not POWERSHELL_FILE_OPTION.fullmatch(value)):
+                raise LaunchError(error)
         if value.endswith("\\") and any(char.isspace() for char in value):
             raise LaunchError(error)
         words.append((value, False))
