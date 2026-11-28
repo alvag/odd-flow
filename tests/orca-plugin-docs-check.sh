@@ -46,7 +46,7 @@ require_text "$readme" 'falls back to the Orca preamble or first-line `# Role:` 
 require_text "$readme" 'An older hook leaves the record to expire and be pruned.'
 require_text "$readme" 'relative `ODD_FLOW_STATE_DIR`'
 require_text "$readme" 'directory (not a symlink), mode `0700`, and owned by the running user.'
-require_text README.md '#install-from-the-github-catalog'
+require_text README.md '(orca-plugin/README.md#install-from-the-github-catalog)'
 
 require_text "$manifest" '"key": "Mod+Alt+Shift+O"'
 if grep -nE '(^|[^[:alnum:]_])[TSL][0-9]+([^[:alnum:]_]|$)' "$readme" README.md CHANGELOG.md; then

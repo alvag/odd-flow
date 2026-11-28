@@ -115,11 +115,12 @@ if object_type.stdout.strip() != b"commit":
     sys.exit(f"{catalog_path}: release {version}: {commit} is not a commit")
 
 if orca_plugin == version:
-    tracked = git("diff", "--quiet", commit, "--", "orca-plugin")
+    worktree = git("diff", "--quiet", commit, "--", "orca-plugin")
+    index = git("diff", "--cached", "--quiet", commit, "--", "orca-plugin")
     untracked = git("ls-files", "--others", "--exclude-standard", "--", "orca-plugin")
-    if tracked.returncode not in (0, 1) or untracked.returncode:
+    if any(diff.returncode not in (0, 1) for diff in (worktree, index)) or untracked.returncode:
         sys.exit(f"orca-plugin: cannot compare shipped files with release {version} ({commit})")
-    if tracked.returncode == 1 or untracked.stdout:
+    if worktree.returncode == 1 or index.returncode == 1 or untracked.stdout:
         sys.exit(f"orca-plugin: shipped files differ from release {version} ({commit}); "
                  f"bump the version in {orca_manifest}")
 PY

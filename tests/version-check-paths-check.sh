@@ -38,6 +38,7 @@ version_check = "version-check.sh"
 docs_check = "orca-plugin-docs-check.sh"
 heading = "### Install from the GitHub catalog"
 anchor = "#install-from-the-github-catalog"
+catalog_link = "(orca-plugin/README.md#install-from-the-github-catalog)"
 marker = "not-yet-verified-live"
 failed = False
 
@@ -75,6 +76,8 @@ for path in (readme, plugin_readme, compatibility):
 check("valid docs with CRLF", docs_check)
 edit_and_check(plugin_readme, heading, "### Catalog", "missing catalog heading", heading)
 edit_and_check(readme, anchor, "#catalog", "missing catalog anchor", anchor)
+edit_and_check(readme, catalog_link, "(orca-plugin/README.md#install-from-the-github-catalog-extra)",
+               "suffixed catalog anchor", catalog_link)
 edit_and_check(compatibility, "| tests only |", f"| {marker} |", "obsolete docs marker", marker)
 
 git_exe = shutil.which("git")
@@ -107,7 +110,10 @@ check("clean release contents", version_check)
 original = plugin_readme.read_bytes()
 plugin_readme.write_bytes(original + b"\nA change to a shipped file.\n")
 check("tracked shipped-file change without a bump", version_check, "fail", version, release_commit)
+git("add", "--", "orca-plugin/README.md")
 plugin_readme.write_bytes(original)
+check("staged-only shipped-file change without a bump", version_check, "fail", version, release_commit)
+git("reset", "--quiet", release_commit, "--", "orca-plugin/README.md")
 
 untracked = repo / "orca-plugin/new-file.txt"
 untracked.write_text("A new shipped file.\n", encoding="utf-8")
