@@ -305,7 +305,7 @@ def resolve_persistent_mode(init):
 def check_init_blocks(warnings):
     try:
         init = runpy.run_path(Path(__file__).with_name("init.py"))
-        mode, source = init["resolve_mode"](None)
+        mode, source, profile_source = init["resolve_mode_state"](None)
     except Exception:
         # Init-block diagnostics must not prevent the install report or change its exit code.
         return {"status": "unreadable", "reason": "cannot resolve orchestrator mode"}
@@ -315,8 +315,7 @@ def check_init_blocks(warnings):
         return {"status": "unreadable", "reason": "cannot read checkout core blocks"}
 
     session = {}
-    # The same sources init.py's warn_if_session_only treats as session-only.
-    if source == "env ODD_ORCHESTRATOR_MODE" or source.startswith("session ("):
+    if init["is_session_only"](source, profile_source):
         session = {"session_only": True, "session_mode": mode, "session_mode_source": source}
         try:
             mode, source = resolve_persistent_mode(init)

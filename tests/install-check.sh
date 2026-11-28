@@ -811,6 +811,26 @@ grep -Fx "  Codex: mode differs [$shown_codex_file] (installed mode: organic; ex
 grep -Fx 'Warning: Codex init block: installed for organic mode, but the persistent mode is full-delegation; the current organic mode is session-only' out
 refute_output 're-run|init\.py'
 
+printf '{"default":"p","profiles":{"p":{},"p_org":{},"p_implicit":{}},"workflow":{"p":{"orchestratorMode":"full-delegation"},"p_org":{"orchestratorMode":"organic"}}}\n' \
+    > "$ODD_FLOW_HOME/profiles.json"
+
+check_session_profile() {
+    local selection=$1 source=$2
+    check "session-profile-$selection" 0 --json
+    assert_session mode-differs "$source"
+    check "human-session-profile-$selection" 0
+    grep -Fx "  Current mode: organic ($source) is session-only; comparing against persistent mode: full-delegation (profile p)" out
+    grep -Fx "  Codex: mode differs [$shown_codex_file] (installed mode: organic; expected mode: full-delegation)" out
+    grep -Fx 'Warning: Codex init block: installed for organic mode, but the persistent mode is full-delegation; the current organic mode is session-only' out
+    refute_output 're-run /odd-flow init|init\.py'
+}
+
+ODD_PROFILE=p_org check_session_profile env 'profile p_org'
+CLAUDE_CODE_SESSION_ID=profile-test "$python" -I "$root/skills/odd-flow/scripts/profile.py" use p_org > /dev/null
+CLAUDE_CODE_SESSION_ID=profile-test check_session_profile binding 'profile p_org'
+CLAUDE_CODE_SESSION_ID=profile-test "$python" -I "$root/skills/odd-flow/scripts/profile.py" use p_implicit > /dev/null
+CLAUDE_CODE_SESSION_ID=profile-test check_session_profile implicit default
+
 printf '<!-- odd-flow:core -->\nedited by hand\n<!-- /odd-flow:core -->\n' > "$HOME/.codex/AGENTS.md"
 ODD_ORCHESTRATOR_MODE=organic check session-block-differs 0 --json
 assert_session block-differs "$env_source"
