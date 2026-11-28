@@ -1,4 +1,5 @@
 import { assert, test } from 'orca/testing'
+import { attentionItems, workerRows } from '../dashboard'
 import type { Agent, Dashboard, State, WorkerRow } from '../protocol'
 import { render, type RenderUi } from './render'
 
@@ -370,6 +371,31 @@ test('renders two-line worker rows, badge tones, and folded finished workers', (
   assert.match(html, /codex\/gpt-6-luna · <span[^>]*>1m<\/span>/)
   assert.match(html, /took 2m/)
   assert.match(html, /1 finished earlier/)
+})
+
+test('lists a waiting worker but not working or done workers in Needs you', () => {
+  const states = ['waiting', 'working', 'done'] as const
+  const { workers } = workerRows({
+    dispatches: states.map((state) => ({ dispatchId: state, taskId: state, state: 'running', terminal: state, workspace: 'workspace' })),
+    tasks: states.map((state) => ({
+      id: state, task_title: `Worker ${state}`, status: 'dispatched', created_at: new Date(started).toISOString(),
+      completed_at: null, created_by_terminal_handle: 'coordinator', run_id: null, result: null
+    })),
+    agents: states.map((state) => ({
+      state, terminalId: state, title: null, agent: null, sessionId: null, stateStartedAt: now - 5000
+    })),
+    coordinator: 'coordinator',
+    runs: [],
+    hidden: { runs: new Set() }
+  })
+  const state = dashboardFixture({ workers })
+  state.dashboards!.coordinator.attention = attentionItems(state.agents[0], workers)
+
+  const html = render(state, ui())
+  assert.match(html, /Needs you<\/div><div class="callout-item">Worker waiting · <span[^>]*>5s<\/span><\/div><\/div>/)
+  assert.match(html, /badge-warning">needs you<\/span><span class="t">Worker waiting<\/span>/)
+  assert.match(html, /Worker working/)
+  assert.match(html, /Worker done/)
 })
 
 test('shows section errors without hiding other sections', () => {

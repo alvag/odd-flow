@@ -1,4 +1,4 @@
-import { attentionItems, isActiveDispatch } from '../dashboard'
+import { attentionItems } from '../dashboard'
 import {
   isAgentKind,
   MODES,
@@ -295,7 +295,7 @@ function renderWorkerLine(worker: WorkerRow, now: number): string {
   const line2 = worker.agent ? `${escapeHtml(worker.agent)} · ${time}` : time
   return [
     '<div class="it">',
-    `<div class="l1">${orcaWorkBadge(worker.state, isActiveDispatch(worker.state), worker.needsYou)}<span class="t">${escapeHtml(worker.title)}</span></div>`,
+    `<div class="l1">${orcaWorkBadge(worker.state, worker.active, worker.active && worker.needsYou)}<span class="t">${escapeHtml(worker.title)}</span></div>`,
     `<div class="l2">${line2}</div>`,
     '</div>'
   ].join('')

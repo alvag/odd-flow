@@ -872,6 +872,7 @@ const agentEvent = { workspaceId: null, paneKey: 'pane', state: 'waiting', recei
 async function controlsFixture(
   agents: () => ReturnType<typeof agent>[],
   options: {
+    capabilities?: MockHostOptions['capabilities']
     settings?: MockHostOptions['settings']
     env?: main.WorkerOptions['env']
     run?: main.Runner
@@ -879,13 +880,15 @@ async function controlsFixture(
     commandSignal?: AbortSignal
     log?: (line: string) => void
     updateStatus?: () => HostMethods['statusBar.update']['result']
+    showNotification?: () => Promise<HostMethods['notifications.show']['result']>
   } = {}
 ) {
   const host = mockHost({
-    capabilities: ['agent:read', 'workspace:read', 'settings:own'],
+    capabilities: options.capabilities ?? ['agent:read', 'workspace:read', 'settings:own'],
     settings: { profileScript: currentScript, ...options.settings },
     results: {
       ...statusHostResults, 'agents.list': () => ({ agents: agents() }),
+      'notifications.show': options.showNotification ?? { delivered: true },
       ...(options.updateStatus ? { 'statusBar.update': options.updateStatus } : {})
     }
   })
@@ -2047,8 +2050,193 @@ test('alerts for a blocked worker terminal in the focused workspace', async () =
   }
 })
 
+const notificationCapabilities = ['agent:read', 'workspace:read', 'settings:own', 'notifications:show']
+const activeWorkerDispatch = {
+  dispatchId: 'active-worker', terminal: dispatched.terminalId, state: 'ready', agent: 'claude/test'
+}
+
+test('shows already blocked or waiting workers at startup without sending notifications', async (t) => {
+  const now = 1_800_000_000_000
+  t.mock.method(Date, 'now', () => now)
+  for (const state of ['blocked', 'waiting'] as const) {
+    const row = { ...dispatched, state, stateStartedAt: now - 5000 }
+    const fixture = await controlsFixture(() => [agent('codex'), row], {
+      capabilities: notificationCapabilities,
+      runExecutable: async () => cliOk({ workers: [activeWorkerDispatch] })
+    })
+    try {
+      await fixture.tick()
+      assert.equal(fixture.status()?.text, 'odd: ⚠ needs you', state)
+      assert.equal(fixture.status()?.tooltip, `${task.title} — claude/test, ${state} 5s`)
+      assert.equal(fixture.worker.host.callsOf('notifications.show').length, 0)
+    } finally {
+      await fixture.worker.deactivate()
+    }
+  }
+})
+
+test('notifies once after the status update when a worker starts needing attention', async (t) => {
+  const now = 1_800_000_000_000
+  t.mock.method(Date, 'now', () => now)
+  const cases: { state: Agent['state']; flag?: string; detail: string }[] = [
+    { state: 'waiting', detail: ', waiting 5s' },
+    { state: 'blocked', detail: ', blocked 5s' },
+    { state: 'working', flag: 'input', detail: ', needs input' },
+    { state: 'working', flag: 'escalation', detail: ', escalated' }
+  ]
+  for (const { state, flag, detail } of cases) {
+    const row = { ...dispatched, state: 'working' as Agent['state'], stateStartedAt: now - 5000 }
+    let attention: string[] = []
+    const fixture = await controlsFixture(() => [agent('codex'), row], {
+      capabilities: notificationCapabilities,
+      runExecutable: async () => cliOk({ workers: [
+        { ...activeWorkerDispatch, attention },
+        { dispatchId: 'older-active', terminal: row.terminalId, state: 'ready', agent: 'claude/older' }
+      ] })
+    })
+    try {
+      await fixture.tick()
+      assert.equal(fixture.status()?.text, 'odd: test · organic')
+      row.state = state
+      if (flag) attention = [flag]
+      await fixture.tick()
+      assert.equal(fixture.status()?.text, 'odd: ⚠ needs you', detail)
+      const label = `${task.title} — claude/test`
+      assert.equal(fixture.status()?.tooltip, flag ? label : label + detail)
+      assert.deepEqual(fixture.worker.host.callsOf('notifications.show'), [
+        { title: 'Worker needs you', body: label + detail }
+      ])
+      const methods = fixture.worker.host.calls.map(({ method }) => method)
+      assert.deepEqual(methods.slice(-2), ['statusBar.update', 'notifications.show'])
+    } finally {
+      await fixture.worker.deactivate()
+    }
+  }
+})
+
+test('deduplicates an ongoing wait across a failed worker scan and alerts again after the wait ends', async () => {
+  const row = { ...dispatched, state: 'working' as Agent['state'], stateStartedAt: Date.now() }
+  let failWorkerCheck = false
+  const fixture = await controlsFixture(() => [agent('codex'), row], {
+    capabilities: notificationCapabilities,
+    runExecutable: async () => {
+      if (failWorkerCheck) throw new Error('Orca CLI unavailable')
+      return cliOk({ workers: [activeWorkerDispatch] })
+    }
+  })
+  try {
+    await fixture.tick()
+    row.state = 'waiting'
+    await fixture.tick()
+    await fixture.tick()
+    assert.equal(fixture.worker.host.callsOf('notifications.show').length, 1)
+
+    failWorkerCheck = true
+    await fixture.tick()
+    assert.equal(fixture.status()?.text, 'odd: worker check failed')
+    failWorkerCheck = false
+    await fixture.tick()
+    assert.equal(fixture.status()?.text, 'odd: ⚠ needs you')
+    assert.equal(fixture.worker.host.callsOf('notifications.show').length, 1)
+
+    for (const state of ['done', 'working'] as const) {
+      row.state = state
+      await fixture.tick()
+      assert.equal(fixture.status()?.text, 'odd: test · organic')
+    }
+    row.state = 'waiting'
+    // Keep the start time to prove the complete attention-free snapshots reset dedupe.
+    await fixture.tick()
+    assert.equal(fixture.worker.host.callsOf('notifications.show').length, 2)
+  } finally {
+    await fixture.worker.deactivate()
+  }
+})
+
+test('deduplicates a still-active wait across workspace focus changes', async () => {
+  const row = { ...dispatched, state: 'working' as Agent['state'], stateStartedAt: Date.now() }
+  const workspaceA = [agent('codex'), row]
+  let focusedAgents = workspaceA
+  const fixture = await controlsFixture(() => focusedAgents, {
+    capabilities: notificationCapabilities,
+    runExecutable: async () => cliOk({ workers: [activeWorkerDispatch] })
+  })
+  try {
+    await fixture.tick()
+    row.state = 'waiting'
+    await fixture.tick()
+    assert.equal(fixture.worker.host.callsOf('notifications.show').length, 1)
+
+    for (const workspaceB of [[], [{ ...agent('codex', 'other-coordinator'), terminalId: 'other-terminal' }]]) {
+      focusedAgents = workspaceB
+      await fixture.tick()
+      assert.equal(fixture.status()?.visible, workspaceB.length > 0)
+      focusedAgents = workspaceA
+      await fixture.tick()
+      assert.equal(fixture.worker.host.callsOf('notifications.show').length, 1)
+    }
+
+    row.state = 'working'
+    await fixture.tick()
+    row.state = 'waiting'
+    await fixture.tick()
+    assert.equal(fixture.worker.host.callsOf('notifications.show').length, 2)
+  } finally {
+    await fixture.worker.deactivate()
+  }
+})
+
+test('keeps the status bar updated when the notifications capability is denied', async () => {
+  const row = { ...dispatched, state: 'working' as Agent['state'] }
+  const fixture = await controlsFixture(() => [agent('codex'), row], {
+    runExecutable: async () => cliOk({ workers: [activeWorkerDispatch] })
+  })
+  try {
+    await fixture.tick()
+    row.state = 'blocked'
+    await fixture.tick()
+    await nextTurn()
+    assert.equal(fixture.status()?.text, 'odd: ⚠ needs you')
+    assert.deepEqual(fixture.worker.host.refusals.map(({ method, code }) => [method, code]), [
+      ['notifications.show', 'capability_denied']
+    ])
+  } finally {
+    await fixture.worker.deactivate()
+  }
+})
+
+test('does not wait for notification delivery before later status updates and redacts private host errors', {
+  timeout: 5000
+}, async (t) => {
+  const row = { ...dispatched, state: 'working' as Agent['state'] }
+  let failDelivery!: (error: Error) => void
+  const pendingDelivery = new Promise<never>((_resolve, reject) => { failDelivery = reject })
+  void pendingDelivery.catch(() => undefined)
+  t.after(() => failDelivery(new Error('Fixture cleanup')))
+  const fixture = await controlsFixture(() => [agent('codex'), row], {
+    capabilities: notificationCapabilities,
+    runExecutable: async () => cliOk({ workers: [activeWorkerDispatch] }),
+    showNotification: () => pendingDelivery
+  })
+  try {
+    await fixture.tick()
+    row.state = 'blocked'
+    await fixture.tick()
+    assert.equal(fixture.status()?.text, 'odd: ⚠ needs you')
+    assert.equal(fixture.worker.host.callsOf('notifications.show').length, 1)
+    row.state = 'working'
+    await fixture.tick()
+    assert.equal(fixture.status()?.text, 'odd: test · organic')
+    failDelivery(hostError('unavailable', 'Private reason\nworker-sid'))
+    await nextTurn()
+    assert.deepEqual(fixture.worker.logs, ['Could not show odd-flow worker notification: [redacted]'])
+  } finally {
+    await fixture.worker.deactivate()
+  }
+})
+
 test('alerts for pending worker attention until the existing scan reports it resolved', async () => {
-  const workers = [agent('input'), agent('escalation')]
+  const workers = [agent('input'), agent('escalation')].map((row) => ({ ...row, state: 'working' as const }))
   const cursors: (string | undefined)[] = []
   let complete = false
   const fixture = await controlsFixture(() => [agent('codex'), ...workers], {
@@ -2074,7 +2262,7 @@ test('alerts for pending worker attention until the existing scan reports it res
 })
 
 test("keeps today's status when nothing needs the user", async () => {
-  const fixture = await controlsFixture(() => [agent('codex'), dispatched], {
+  const fixture = await controlsFixture(() => [agent('codex'), { ...dispatched, state: 'working' }], {
     runExecutable: async () => cliOk({ workers: [
       { dispatchId: 'other-workspace', terminal: 'elsewhere', state: 'ready', attention: ['input'] },
       { dispatchId: 'active', terminal: dispatched.terminalId, state: 'ready',

@@ -5,6 +5,8 @@ import { homedir } from 'node:os'
 import { basename, delimiter, isAbsolute, join, resolve, win32 } from 'node:path'
 import type { HostMethods } from 'orca/host'
 import type { OrcaWorkerApi } from 'orca/worker'
+import { createBlockedAlertTracker, deliverBlockedAlerts, formatWaitDuration, hasWorkerAttention, isNeedsHumanState,
+  type BlockedAlertCandidate } from './blocked-alert'
 import { attentionItems, currentWork, featureOwners, hiddenDashboardWork, isActiveDispatch, parseGit, parseOrcaTime, selectFeatureDoc,
   workerRows, type FeatureOwnership, type RawDispatch, type RawRun, type RawTask } from './dashboard'
 import { promptWithWorkerMarker } from './prompt-hook'
@@ -250,35 +252,42 @@ function tooltipLines(first: string, second?: string, limit = STATUS_TOOLTIP_LIM
   return `${ellipsize(first, firstLimit)}\n${ellipsize(second, budget - firstLimit)}`
 }
 
-function blockedDuration(since: number | undefined): string {
-  if (!Number.isFinite(since) || !since) return ''
-  const seconds = Math.max(0, Math.floor((Date.now() - since) / 1000))
-  if (seconds < 60) return ` ${seconds}s`
-  if (seconds < 3600) return ` ${Math.floor(seconds / 60)}m`
-  if (seconds < 86400) return ` ${Math.floor(seconds / 3600)}h`
-  return ` ${Math.floor(seconds / 86400)}d`
-}
-
-function statusAttention(rows: Agent[], agents: Agent[], activeDispatches: StatusDispatch[]): string[] {
-  const labels = rows.flatMap((row) => attentionItems(row, []).map(({ label }) => label))
+function workerAttention(agents: Agent[], activeDispatches: StatusDispatch[]): BlockedAlertCandidate[] {
+  const workers: BlockedAlertCandidate[] = []
   const byTerminal = new Map(agents.map((agent) => [agent.terminalId, agent]))
   const seenTerminals = new Set<string>()
-  for (const { terminal, agent, attention } of activeDispatches) {
+  for (const { dispatchId, terminal, agent, attention } of activeDispatches) {
     if (!terminal) continue
     const row = byTerminal.get(terminal)
     if (!row) continue
-    const blocked = !seenTerminals.has(terminal) && row.state === 'blocked'
+    const state = seenTerminals.has(terminal) ? undefined : row.state
     seenTerminals.add(terminal)
-    if (!blocked && !(Array.isArray(attention) &&
-        attention.some((item) => item === 'input' || item === 'escalation'))) continue
-    const title = row.task?.title || row.title || 'Worker'
-    const provider = typeof agent === 'string' && agent ? agent : row.agent
-    labels.push(`${title}${provider ? ` — ${provider}` : ''}${blocked ? `, blocked${blockedDuration(row.stateStartedAt)}` : ''}`)
+    const flags = Array.isArray(attention) ? attention : undefined
+    if (!isNeedsHumanState(state) && !hasWorkerAttention(flags)) continue
+    workers.push({
+      dispatchId, state, stateStartedAt: row.stateStartedAt, attention: flags,
+      title: row.task?.title || row.title || 'Worker',
+      agent: typeof agent === 'string' && agent ? agent : row.agent
+    })
   }
-  return labels
+  return workers
 }
 
-function statusFor({ snapshot, activeDispatches = [] }: StatusSnapshot, panelOpenError?: string): Status {
+function statusAttention(rows: Agent[], workers: BlockedAlertCandidate[]): string[] {
+  return [
+    ...rows.flatMap((row) => attentionItems(row, []).map(({ label }) => label)),
+    ...workers.map(({ title, agent, state, stateStartedAt }) => {
+      const label = `${title}${agent ? ` — ${agent}` : ''}`
+      if (!isNeedsHumanState(state)) return label
+      const duration = formatWaitDuration(stateStartedAt)
+      return `${label}, ${state}${duration ? ` ${duration}` : ''}`
+    })
+  ]
+}
+
+function statusFor(
+  snapshot: State, rows: ReturnType<typeof coordinators>, workers: BlockedAlertCandidate[], panelOpenError?: string
+): Status {
   const warning = (text: string, tooltip: string, tone: 'warning' | 'danger' = 'warning'): Status =>
     ({ visible: true, text, tooltip, tone })
   if (snapshot.workerCheckError) {
@@ -286,9 +295,8 @@ function statusFor({ snapshot, activeDispatches = [] }: StatusSnapshot, panelOpe
     return warning('odd: worker check failed', detail, 'danger')
   }
   if (snapshot.error) return warning('odd: status unavailable', snapshot.error, 'danger')
-  const rows = coordinators(snapshot)
   if (!rows.length) return { visible: false, tone: 'neutral', text: '', tooltip: '' }
-  const attention = statusAttention(rows, snapshot.agents, activeDispatches)
+  const attention = statusAttention(rows, workers)
   if (attention.length) {
     const scriptError = 'error' in snapshot.script ? snapshot.script.error : undefined
     // When both warnings are present, reserve enough room for both inside the second part.
@@ -393,6 +401,16 @@ export function createWorker({
     function containsPrivateValue(text: string): boolean {
       return SESSION_UUID.test(text) ||
         Object.values(env).some((value) => value && (text === value || (value.length >= 8 && text.includes(value))))
+    }
+
+    function logHostFailure(prefix: string, error: unknown, agents: Agent[]) {
+      logDiagnostic(() => {
+        // Use the host message, not the subprocess-oriented stderr fallback.
+        const reason = (error instanceof Error ? error.message : String(error)).replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, '')
+        const privateReason = containsPrivateValue(reason) ||
+          agents.some(({ sessionId }) => sessionId && reason.includes(sessionId))
+        return `${prefix} ${privateReason ? '[redacted]' : ellipsize(reason, LOG_HOST_REASON_LIMIT)}`
+      })
     }
 
     function loggedPluginKey(key: string | undefined): string {
@@ -501,7 +519,7 @@ export function createWorker({
             if (includeAttention) {
               if (!cursor) head.add(dispatchId)
               unseenActive.delete(dispatchId)
-              if (terminal && typeof state === 'string' && isActiveDispatch(state)) activeDispatches.set(dispatchId, row)
+              if (typeof state === 'string' && isActiveDispatch(state)) activeDispatches.set(dispatchId, row)
             }
           }
           cursor = page.nextCursor
@@ -794,6 +812,7 @@ export function createWorker({
     }
 
     const lifetime = new AbortController()
+    const blockedAlerts = createBlockedAlertTracker()
     let panelOpenError: string | undefined
     let refreshing: Promise<void> | undefined
     let refreshAgain = false
@@ -813,20 +832,32 @@ export function createWorker({
             const current = await (snapshot ?? readState(signal, false, false, true))
             snapshot = undefined
             if (signal.aborted) return
-            const status = statusFor(current, panelOpenError)
+            const { activeDispatches } = current
+            const { agents, error, workerCheckError } = current.snapshot
+            const rows = coordinators(current.snapshot)
+            const complete = !error && !workerCheckError && activeDispatches !== undefined
+            const workers = complete && rows.length ? workerAttention(agents, activeDispatches) : []
+            const status = statusFor(current.snapshot, rows, workers, panelOpenError)
             try {
               await orca.host.call('statusBar.update', {
                 id: STATUS_ID, ...status,
                 text: ellipsize(status.text, STATUS_TEXT_LIMIT), tooltip: ellipsize(status.tooltip, STATUS_TOOLTIP_LIMIT)
               }, { signal })
             } catch (error) {
-              if (!signal.aborted) logDiagnostic(() => {
-                // Use the host message, not the subprocess-oriented stderr fallback.
-                const reason = (error instanceof Error ? error.message : String(error)).replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, '')
-                const privateReason = containsPrivateValue(reason) ||
-                  current.snapshot.agents.some(({ sessionId }) => sessionId && reason.includes(sessionId))
-                return `Could not update odd-flow status: ${privateReason ? '[redacted]' : ellipsize(reason, LOG_HOST_REASON_LIMIT)}`
-              })
+              if (!signal.aborted) logHostFailure('Could not update odd-flow status:', error, agents)
+            }
+            if (complete && !signal.aborted) {
+              const visibleTerminals = new Set(agents.flatMap(({ terminalId }) => terminalId === null ? [] : [terminalId]))
+              const retain = new Set<string>()
+              for (const { dispatchId, terminal } of activeDispatches) {
+                if (!rows.length || !terminal || !visibleTerminals.has(terminal)) retain.add(dispatchId)
+              }
+              const notifications = blockedAlerts.update(workers, undefined, retain)
+              if (notifications.length) {
+                void deliverBlockedAlerts(orca.host, notifications, {
+                  signal, onError: (error) => logHostFailure('Could not show odd-flow worker notification:', error, agents)
+                })
+              }
             }
             if (!refreshAgain) break
           }

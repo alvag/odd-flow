@@ -137,6 +137,7 @@ The manifest requests `agent:read` for agent status events and
 `workspace:read` to list agents in the focused workspace and receive
 workspace change events. `settings:own` allows the plugin to read and
 change its own settings; the plugin uses it to read the values below.
+Desktop worker alerts use `notifications:show`.
 It uses `trusted-worker` execution: Node, the Orca CLI, and the selected Python
 script run with your account's access on the Orca host. The status item and
 commands add no capability grants.
@@ -274,8 +275,8 @@ session** or that session closes. **Needs you** still lists attention
 items across all sessions so blocked agents in other tabs remain visible.
 
 Each coordinator's dashboard starts with **Needs you** when the session is
-blocked or an active worker is blocked, has a pending question, or has
-escalated. An idle or turn-finished session instead shows **waiting for you** on its session
+blocked or an active worker is waiting, blocked, has a pending question, or
+has escalated. An idle or turn-finished session instead shows **waiting for you** on its session
 card. The card also shows the effective profile, role routing, and mode, with
 their sources. It refreshes on agent status and workspace changes. Use
 **Refresh** to re-read values on demand.
@@ -342,6 +343,15 @@ It changes odd-flow bindings only through `profile.py use`,
 `profile.py session-mode`, and `profile.py clear`. It never edits
 `profiles.json`, creates or changes saved profiles, sets the file default,
 sends a prompt, or launches an agent.
+
+## Worker desktop alerts
+
+In the focused workspace, ODD Flow sends a desktop notification when an active
+worker enters `waiting` or `blocked`, or when its dispatch reports `input` or
+`escalation`. Each wait episode alerts once; a worker that resumes and later
+needs attention can alert again. The first refresh records existing waits
+without notifying. If `notifications:show` is unavailable or denied, the
+panel still lists the workers under **Needs you**.
 
 ## Status bar and mode shortcut
 

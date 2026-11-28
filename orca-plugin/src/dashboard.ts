@@ -1,3 +1,4 @@
+import { hasWorkerAttention, isNeedsHumanState } from './blocked-alert'
 import type { Agent, Attention, CurrentWork, FeatureDoc, FeatureTask, GitSummary, WorkerRow } from './protocol'
 
 export type RawTask = {
@@ -247,7 +248,7 @@ export function workerRows(input: {
   const { dispatches, tasks, agents, coordinator, runs, hidden } = input
   const runIds = new Set(runs.filter((run) => run.coordinator_handle === coordinator).map((run) => run.id))
   const taskById = new Map(tasks.map((task) => [task.id, task]))
-  const blockedTerminals = new Map(agents.filter((agent) => agent.state === 'blocked')
+  const waitingTerminals = new Map(agents.filter((agent) => isNeedsHumanState(agent.state))
     .map((agent) => [agent.terminalId, agent]))
   const candidates = dispatches.map((dispatch) => {
     const task = taskById.get(dispatch.taskId)
@@ -266,19 +267,19 @@ export function workerRows(input: {
     if (task.run_id && hidden.runs.has(task.run_id)) continue
     if (!active && beforeSession(startedAt, input.sessionBoundary)) continue
 
-    const blocked = newestActive ? blockedTerminals.get(terminal ?? null) : undefined
+    const waiting = newestActive ? waitingTerminals.get(terminal ?? null) : undefined
     // Orca projects pending questions as input, not as a question category.
-    const needsYou = active && (!!blocked || (dispatch.attention?.some((item) => item === 'input' || item === 'escalation') ?? false))
+    const needsYou = active && (!!waiting || hasWorkerAttention(dispatch.attention))
     workers.push({
       dispatchId: dispatch.dispatchId,
       title: task.task_title,
       agent: dispatch.agent ?? null,
-      state: blocked ? 'blocked' : dispatch.state,
+      state: waiting?.state ?? dispatch.state,
       active,
       needsYou,
       startedAt,
       endedAt: active ? null : parseOrcaTime(task.completed_at),
-      ...(blocked?.stateStartedAt != null ? { attentionSince: blocked.stateStartedAt } : {})
+      ...(waiting?.stateStartedAt != null ? { attentionSince: waiting.stateStartedAt } : {})
     })
   }
   return { workers, workspaceCandidates }

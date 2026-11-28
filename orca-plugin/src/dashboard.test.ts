@@ -105,6 +105,23 @@ test('never alerts on unverifiable or root_completion attention', () => {
   assert.deepEqual(workers.map(({ needsYou }) => needsYou), [false, true, true, false])
 })
 
+test('only alerting agent states add attention to active dispatches', () => {
+  const workers = rows([
+    dispatch('waiting'), dispatch('working'), dispatch('done'),
+    dispatch('finished', { state: 'succeeded', attention: ['input'] })
+  ], ['waiting', 'working', 'done', 'finished'].map((id) => task(id)), [
+    agent('waiting', 'waiting'), agent('working', 'working'),
+    agent('done', 'done'), agent('finished', 'waiting')
+  ])
+
+  assert.deepEqual(workers.map(({ state, active, needsYou }) => [state, active, needsYou]), [
+    ['waiting', true, true], ['ready', true, false], ['ready', true, false], ['succeeded', false, false]
+  ])
+  assert.deepEqual(attentionItems(agent('coordinator', 'working'), workers), [
+    { label: 'Task waiting', since: 123 }
+  ])
+})
+
 test('maps worker agent from the dispatch agent field', () => {
   const workers = rows([
     dispatch('tagged', { agent: 'codex/gpt-6-luna' }), dispatch('no-agent')
