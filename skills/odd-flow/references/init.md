@@ -17,7 +17,7 @@ The runtime is detected from the session variables; pass `--runtime` or `--targe
 3. Wait for an explicit yes. Then run the apply command printed by the plan, including `--mode` and any `--runtime` or `--target` arguments. On Windows, the plan prints a PowerShell line and a bash line. Run the line for your shell: for example, bash for Claude Code in Git Bash, or PowerShell for Codex and Orca terminals. Report the backup path it prints.
 4. To uninstall, run `init.py remove` with the same runtime or target arguments, without `--mode`.
 
-The installed block is static. Re-run init after a lasting mode change, such as `/odd-flow --profile-mode` or a profile default change that selects a different mode. A session-only `/odd-flow --mode` is not a reason to re-run init.
+The installed block is static. Re-run init after a lasting mode change, such as `/odd-flow --profile-mode` or a profile default change that selects a different mode. A session-only `/odd-flow --profile` or `/odd-flow --mode` is not a reason to re-run init.
 
 ## Rules
 

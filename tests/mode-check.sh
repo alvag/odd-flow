@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Behavioral checks for the orchestrator mode in odd-flow scripts/profile.py, run against an isolated ODD_FLOW_HOME.
+# Behavioral checks for the orchestrator mode in odd-flow scripts/profile.py, run against isolated state.
 set -u
 P="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/skills/odd-flow/scripts/profile.py"
 T=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX") || exit 1
 trap 'rm -rf -- "$T"' EXIT
 pass=0; fail=0
-run() { env -i HOME="$HOME" PATH="$PATH" ODD_FLOW_HOME="$T" "$@" python3 -I "$P" ${ARGS} 2>&1; }
+run() { env -i HOME="$T/home" PATH="$PATH" ODD_FLOW_HOME="$T" "$@" python3 -I "$P" ${ARGS} 2>&1; }
 expect() { # name, expected substring, actual, expected exit, actual exit
   if [[ "$3" == *"$2"* && "$4" == "$5" ]]; then pass=$((pass+1)); echo "PASS $1";
   else fail=$((fail+1)); echo "FAIL $1"; echo "  want exit $4 and: $2"; echo "  got  exit $5: $3"; fi
@@ -37,9 +37,15 @@ TWO='{
 ARGS="show"; out=$(run CLAUDE_CODE_SESSION_ID=s1); ec=$?
 expect "no file: organic by default" "mode: organic (default)" "$out" 0 $ec
 
+ARGS="mode --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1); ec=$?
+expect "mode --json reports no profile source when none applies" '"profile_source": "none"' "$out" 0 $ec
+
 write "$TWO"
 ARGS="show"; out=$(run CLAUDE_CODE_SESSION_ID=s1); ec=$?
 expect "profile without workflow entry: organic" "mode: organic (default)" "$out" 0 $ec
+
+ARGS="mode --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1); ec=$?
+expect "mode --json reports the file default profile source" '"profile_source": "file default"' "$out" 0 $ec
 
 ARGS="show"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_PROFILE=B); ec=$?
 expect "workflow entry gives full delegation" "mode: full-delegation (profile B)" "$out" 0 $ec
@@ -49,6 +55,10 @@ expect "env override wins over the profile" "mode: organic (env ODD_ORCHESTRATOR
 
 ARGS="mode --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_PROFILE=B ODD_ORCHESTRATOR_MODE=organic); ec=$?
 expect "mode --json with the override still names the profile" '"profile": "B"' "$out" 0 $ec
+expect "mode --json with the override reports the environment profile source" '"profile_source": "env ODD_PROFILE"' "$out" 0 $ec
+expect "mode --json preserves the mode override" '"mode": "organic"' "$out" 0 $ec
+expect "mode --json preserves the mode source" '"source": "env ODD_ORCHESTRATOR_MODE"' "$out" 0 $ec
+expect "mode --json preserves the rules reference" '"rules": "references/mode-organic.md"' "$out" 0 $ec
 
 ARGS="show"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_ORCHESTRATOR_MODE=full); ec=$?
 expect "unknown env mode fails, no silent fallback" "ODD_ORCHESTRATOR_MODE: unknown mode 'full'" "$out" 2 $ec
@@ -60,12 +70,18 @@ expect "list shows organic profiles too" "A (default): write | mode: organic" "$
 ARGS="use B"; out=$(run CLAUDE_CODE_SESSION_ID=s1); ec=$?
 expect "use reports the new mode and its reference" "mode: full-delegation (profile B); rules: references/mode-full-delegation.md" "$out" 0 $ec
 
+ARGS="mode --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1); ec=$?
+expect "mode --json reports the session profile source" '"profile_source": "session (CLAUDE_CODE_SESSION_ID)"' "$out" 0 $ec
+
 ARGS="resolve write --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1); ec=$?
 expect "resolve still works with a workflow map" '"profile": "B"' "$out" 0 $ec
 
 write '{"profiles":{"A":{}},"workflow":{"A":{"orchestratorMode":"full"}}}'
 ARGS="list"; out=$(run CLAUDE_CODE_SESSION_ID=s9); ec=$?
 expect "unknown mode value rejected" "workflow 'A': unknown orchestratorMode 'full' (known: organic, full-delegation)" "$out" 2 $ec
+
+ARGS="mode --json"; out=$(run ODD_ORCHESTRATOR_MODE=organic); ec=$?
+expect "mode --json reports null profile source when the override bypasses an invalid file" '"profile_source": null' "$out" 0 $ec
 
 write '{"profiles":{"A":{}},"workflow":{"Z":{"orchestratorMode":"organic"}}}'
 ARGS="list"; out=$(run CLAUDE_CODE_SESSION_ID=s9); ec=$?

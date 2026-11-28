@@ -73,8 +73,13 @@ def target_path(runtime, explicit):
 
 
 def resolve_mode(override):
+    mode, source, _ = resolve_mode_state(override)
+    return mode, source
+
+
+def resolve_mode_state(override):
     if override is not None:
-        return override, "--mode"
+        return override, "--mode", None
     try:
         done = subprocess.run(
             [sys.executable, "-I", "-X", "utf8", PROFILE_SCRIPT, "mode", "--json"],
@@ -88,13 +93,21 @@ def resolve_mode(override):
             raise ValueError(f"unknown mode {mode!r}")
         if not isinstance(source, str) or not source:
             raise ValueError("missing mode source")
-        return mode, source
+        profile_source = state.get("profile_source")
+        if profile_source is not None and (not isinstance(profile_source, str) or not profile_source):
+            raise ValueError("invalid profile source")
+        return mode, source, profile_source
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
         raise InitError(f"cannot resolve mode ({exc}); pass --mode organic|full-delegation") from exc
 
 
-def warn_if_session_only(source):
-    if source == "env ODD_ORCHESTRATOR_MODE" or source.startswith("session ("):
+def warn_if_session_only(source, profile_source=None):
+    if (
+        source == "env ODD_ORCHESTRATOR_MODE"
+        or source.startswith("session (")
+        or profile_source == "env ODD_PROFILE"
+        or (isinstance(profile_source, str) and profile_source.startswith("session ("))
+    ):
         print("warning: the resolved mode is session-only, but the installed block is persistent")
 
 
@@ -164,7 +177,7 @@ def cmd_plan(args):
     path = target_path(args.runtime, args.target)
     current = read_current(path)
     match = existing_block(current)
-    mode, source = resolve_mode(args.mode)
+    mode, source, profile_source = resolve_mode_state(args.mode)
     block = rendered_block(mode)
     new = updated_content(current, block, match)
     print(f"target: {path} ({'exists' if os.path.exists(path) else 'will be created'})")
@@ -176,7 +189,7 @@ def cmd_plan(args):
             "unknown",
         )
         print(f"installed mode: {installed}")
-    warn_if_session_only(source)
+    warn_if_session_only(source, profile_source)
     command = [sys.executable, os.path.abspath(__file__), "apply", "--mode", mode]
     if args.runtime is not None:
         command.extend(["--runtime", args.runtime])
@@ -213,7 +226,7 @@ def cmd_apply(args):
     path = target_path(args.runtime, args.target)
     current = read_current(path)
     match = existing_block(current)
-    mode, source = resolve_mode(args.mode)
+    mode, source, profile_source = resolve_mode_state(args.mode)
     new = updated_content(current, rendered_block(mode), match)
     if new == current:
         print(f"{path}: up to date, nothing written")
@@ -225,7 +238,7 @@ def cmd_apply(args):
         write_atomic(path, new)
         print(f"{path}: odd-flow block written" + (f"; backup: {backup}" if backup else " (new file)"))
     print(f"mode: {mode}; block: assets/{CORE_BLOCKS[mode]}")
-    warn_if_session_only(source)
+    warn_if_session_only(source, profile_source)
 
 
 def cmd_remove(args):
