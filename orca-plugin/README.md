@@ -286,10 +286,10 @@ current branch as a fallback, with completed tasks folded. Hidden runs do not
 establish document ownership, but the branch fallback can still show their
 documents. Without a matching feature document, **Current work** shows the
 newest visible Orca run for that coordinator, its tasks, and the latest result.
-A run is finished when its tasks have loaded, all have a completion timestamp,
-and it has no active dispatches. The panel hides finished runs when the newest
-of the run's creation time and its tasks' creation and completion times is more
-than 12 hours old.
+A run is finished when its tasks and workers have loaded, every task has a
+completion timestamp, and there are no active dispatches. The panel hides
+finished runs when the newest of the run's creation time and its tasks'
+creation and completion times is more than 12 hours old.
 When Orca reports a different session ID on the same terminal, the panel uses
 the last sighting of the old ID as the cutoff. **Current work** hides finished
 runs created before that second, and **Workers** hides finished dispatches

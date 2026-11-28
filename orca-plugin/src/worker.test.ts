@@ -1813,11 +1813,13 @@ async function sessionDashboardFixture(
   tasks: {
     id: string; seconds: number; spec?: string; finished?: boolean; attention?: string[]; dispatchState?: string | null
   }[] = [],
-  failTasks = false
+  failingCommand?: 'task-list' | 'worker-list'
 ) {
   const root = await temp(t)
   let now = sessionSighting - 10_000
   let sessionId: string | null = 'session-a'
+  let terminalPresent = true
+  let newerRuns = 0
   let refresh: (() => Promise<void>) | undefined
   t.mock.method(Date, 'now', () => now)
   const worker = await fixture({ profileScript: currentScript }, [], {
@@ -1830,24 +1832,32 @@ async function sessionDashboardFixture(
         return { stdout: argv.includes('branch') ? 'main\n' : argv.includes('status') ? '' : 'abc123\x001764086400\n', stderr: '' }
       }
       if (argv[1] === 'run-list') return cliOk({ runs: [
-        { id: 'run', objective: 'Dashboard work', coordinator_handle: 'codex', created_at: sessionWorkTime(runSeconds) }
+        { id: 'run', objective: 'Dashboard work', coordinator_handle: 'codex', created_at: sessionWorkTime(runSeconds) },
+        ...Array.from({ length: newerRuns }, (_, index) => ({
+          id: `newer-${index}`, objective: 'Newer work', coordinator_handle: 'codex',
+          created_at: sessionWorkTime(runSeconds + index + 1)
+        }))
       ] })
+      const run = argv[argv.indexOf('--run') + 1]
       if (argv[1] === 'task-list') {
-        if (failTasks) throw new Error('Task list failed')
-        return cliOk({ tasks: tasks.map(({ id, seconds, spec, finished }) => ({
+        if (failingCommand === 'task-list') throw new Error('Task list failed')
+        return cliOk({ tasks: run !== 'run' ? [] : tasks.map(({ id, seconds, spec, finished }) => ({
           id, task_title: id, status: finished ? 'completed' : 'dispatched', created_at: sessionWorkTime(seconds),
           completed_at: finished ? sessionWorkTime(seconds) : null,
           created_by_terminal_handle: 'codex', run_id: 'run', result: null, spec
         })) })
       }
+      if (run === 'run' && failingCommand === 'worker-list') {
+        throw Object.assign(new Error('Worker list failed'), { stderr: 'Worker list failed' })
+      }
       const workers = tasks.filter(({ dispatchState }) => dispatchState !== null)
         .map(({ id, finished, attention, dispatchState }) => ({
           dispatchId: id, taskId: id, state: dispatchState ?? (finished ? 'succeeded' : 'running'), attention
         }))
-      return cliOk({ workers: argv.includes('--run') ? workers : [] })
+      return cliOk({ workers: run === 'run' ? workers : [] })
     }
   }, {
-    'agents.list': () => ({ agents: [agent('codex', sessionId)] }),
+    'agents.list': () => ({ agents: terminalPresent ? [agent('codex', sessionId)] : [] }),
     'workspace.readContext': { workspaceId: 'focus', branch: 'main', displayName: 'Dashboard', terminals: [{ id: 'codex' }] },
     'workspace.list': {
       workspaces: [{ id: 'focus', kind: 'worktree', name: 'Dashboard', path: root, branch: 'main', hostId: 'local' }],
@@ -1858,15 +1868,23 @@ async function sessionDashboardFixture(
   return {
     root,
     dashboard: async () => (await worker.request('state')).dashboards?.codex,
-    switchSession: async () => {
+    addNewerRuns: (count: number) => { newerRuns = count },
+    switchSession: async (terminalDisappears = false) => {
       await worker.request('state')
       now = sessionSighting + 500
       await refresh?.()
       now += 10_000
       sessionId = ''
       await refresh?.()
+      sessionId = '  '
+      await refresh?.()
       sessionId = null
       await refresh?.()
+      if (terminalDisappears) {
+        terminalPresent = false
+        await refresh?.()
+        terminalPresent = true
+      }
       now += 10_000
       sessionId = 'session-b'
     }
@@ -1874,10 +1892,49 @@ async function sessionDashboardFixture(
 }
 
 test('keeps an old run visible when its task list fails and a worker is still running', async (t) => {
-  const session = await sessionDashboardFixture(t, -13 * 60 * 60, [{ id: 'running', seconds: -1 }], true)
+  const session = await sessionDashboardFixture(t, -13 * 60 * 60, [{ id: 'running', seconds: -1 }], 'task-list')
   const dashboard = await session.dashboard()
   assert.match(dashboard?.errors.workers ?? '', /Could not load all Orca work/)
   assert.equal(dashboard?.current?.objective, 'Dashboard work')
+})
+
+test('keeps a cached old run current with its active dispatch past the refresh limit', async (t) => {
+  const old = -13 * 60 * 60
+  const session = await sessionDashboardFixture(t, old, [
+    { id: 'running', seconds: old, finished: true, dispatchState: 'running' }
+  ])
+  assert.equal((await session.dashboard())?.current?.objective, 'Dashboard work')
+
+  session.addNewerRuns(10)
+  const dashboard = await session.dashboard()
+  assert.equal(dashboard?.current?.objective, 'Dashboard work')
+  assert.deepEqual(dashboard?.workers.map(({ dispatchId, state }) => ({ dispatchId, state })), [
+    { dispatchId: 'running', state: 'running' }
+  ])
+})
+
+test('keeps an old run with completed tasks visible when its worker list fails', async (t) => {
+  const old = -13 * 60 * 60
+  const session = await sessionDashboardFixture(t, old, [
+    { id: 'finished', seconds: old, finished: true }
+  ], 'worker-list')
+  const dashboard = await session.dashboard()
+  assert.match(dashboard?.errors.workers ?? '', /worker-list: Worker list failed/)
+  assert.equal(dashboard?.current?.objective, 'Dashboard work')
+})
+
+test('keeps session sightings for live blank terminals but forgets absent terminals', async (t) => {
+  await t.test('a live terminal keeps its last sighting through blank session IDs', async (t) => {
+    const session = await sessionDashboardFixture(t, -1)
+    await session.switchSession()
+    assert.equal((await session.dashboard())?.current, null)
+  })
+
+  await t.test('a reappearing terminal has no stale session boundary', async (t) => {
+    const session = await sessionDashboardFixture(t, -1)
+    await session.switchSession(true)
+    assert.equal((await session.dashboard())?.current?.objective, 'Dashboard work')
+  })
 })
 
 test('hides a run created before the old session was last seen by a status refresh', async (t) => {

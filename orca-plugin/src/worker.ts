@@ -443,12 +443,18 @@ export function createWorker({
       const { agents } = await orca.host.call('agents.list', undefined, { signal })
       const now = Date.now()
       const sessionBoundaries = new Map<string, number>()
+      const liveTerminalIds = new Set<string>()
       for (const { terminalId, sessionId } of agents) {
-        if (!terminalId || !sessionId?.trim()) continue
+        if (!terminalId) continue
+        liveTerminalIds.add(terminalId)
+        if (!sessionId?.trim()) continue
         const previous = terminalSessions.get(terminalId)
         const boundary = previous?.sessionId === sessionId ? previous.boundary : previous?.lastSeen
         terminalSessions.set(terminalId, { sessionId, lastSeen: now, boundary })
         if (boundary !== undefined) sessionBoundaries.set(terminalId, boundary)
+      }
+      for (const terminalId of terminalSessions.keys()) {
+        if (!liveTerminalIds.has(terminalId)) terminalSessions.delete(terminalId)
       }
       return { agents, sessionBoundaries }
     }
@@ -589,7 +595,7 @@ export function createWorker({
             runCache.delete(id)
             return null
           }
-          if (!runTasks || runWorkers?.some(({ state }) => isActiveDispatch(state))) unsettledRunIds.add(id)
+          if (!runTasks || !runWorkers || runWorkers.some(({ state }) => isActiveDispatch(state))) unsettledRunIds.add(id)
           const data = { tasks: runTasks ?? [], dispatches: runWorkers ?? [] }
           if (runTasks && runWorkers) runCache.set(id, data)
           else if (row.coordinator_handle && !failed.has(row.coordinator_handle)) {
@@ -614,7 +620,8 @@ export function createWorker({
           if (!cached) continue
           runs.push(row)
           tasks.push(...cached.tasks)
-          dispatches.push(...cached.dispatches.filter(({ state }) => !isActiveDispatch(state)))
+          dispatches.push(...cached.dispatches)
+          if (cached.dispatches.some(({ state }) => isActiveDispatch(state))) unsettledRunIds.add(row.id)
         }
         const listedIds = new Set(listed.map(({ id }) => id))
         for (const id of runCache.keys()) if (!listedIds.has(id)) runCache.delete(id)
