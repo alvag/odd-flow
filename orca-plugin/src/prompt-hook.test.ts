@@ -271,6 +271,11 @@ test('evaluates shared Windows SDDL DACL fixtures', () => {
   if (!nullDacl.ok) assert.match(nullDacl.reason, /null DACL/i)
 })
 
+test('rejects non-ASCII Windows DACL allow trustees', () => {
+  const verdict = evaluateWindowsDaclSddl('D:(A;;FA;;;\u017fy)', WINDOWS_ACL_FIXTURE.userSid)
+  assert.equal(verdict.ok, false)
+})
+
 test('prunes stale ACL scratch directories but preserves fresh ones', (t) => {
   const { dir, issue } = fixture(t)
   mkdirSync(dir, { mode: 0o700 })

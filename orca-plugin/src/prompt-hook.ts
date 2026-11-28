@@ -70,7 +70,7 @@ export function evaluateWindowsDaclSddl(sddl: string, userSid: string): WindowsD
     if (parts.length !== 6 || !parts[5]) {
       return { ok: false, reason: 'worker-tokens has an unparsable DACL' }
     }
-    if (!allowedSids.has(parts[5].toUpperCase())) {
+    if (/[^\x00-\x7f]/.test(parts[5]) || !allowedSids.has(parts[5].toUpperCase())) {
       return { ok: false, reason: `worker-tokens DACL grants access to ${parts[5]}` }
     }
   }

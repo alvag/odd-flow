@@ -99,7 +99,7 @@ def evaluate_windows_dacl_sddl(sddl, user_sid):
             return False
         if len(parts) != 6 or not parts[5]:
             return False
-        if parts[5].upper() not in allowed_sids:
+        if not parts[5].isascii() or parts[5].upper() not in allowed_sids:
             return False
 
     return True
