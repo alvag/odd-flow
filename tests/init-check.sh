@@ -8,7 +8,7 @@ trap 'rm -rf -- "$T"' EXIT
 pass=0; fail=0
 ok() { pass=$((pass+1)); echo "PASS $1"; }
 ko() { fail=$((fail+1)); echo "FAIL $1: $2"; }
-isolated() { env -i HOME="$T/home" PATH="$PATH" ODD_FLOW_HOME="$T/profiles" "$@" 2>&1; }
+isolated() { env -i HOME="$T/home" USERPROFILE="$T/home" PATH="$PATH" ODD_FLOW_HOME="$T/profiles" "$@" 2>&1; }
 run() { isolated python3 -I "$I" "$@"; }
 
 assets="$(dirname "$I")/../assets"
@@ -183,24 +183,50 @@ out=$(run apply --target "$f"); [[ "$out" == *"up to date"* ]] && ok "apply is i
 
 g="$T/user.md"; printf '# Mine\n\nKeep this line.\n' > "$g"; cp "$g" "$T/user.orig"
 run apply --target "$g" >/dev/null
-head -3 "$g" | cmp -s - "$T/user.orig" && ok "user text above block preserved byte for byte" || ko "preserve prefix" "$(head -3 "$g")"
+head -3 "$g" | tr -d '\r' | cmp -s - "$T/user.orig" && ok "user text above block preserved byte for byte" || ko "preserve prefix" "$(head -3 "$g")"
 ls "$T"/user.md.bak-odd-flow-* >/dev/null 2>&1 && ok "backup created before write" || ko "backup" "none"
 
 printf '\nTrailing user text.\n' >> "$g"
-python3 -I -c 'import sys,re; p=sys.argv[1]; s=open(p).read(); s=s.replace("## ODD workflow (odd-flow)","## OLD BLOCK"); open(p,"w").write(s)' "$g"
-run apply --target "$g" >/dev/null
+python3 -I -c 'import sys
+from pathlib import Path
+p = Path(sys.argv[1])
+text = p.read_text(encoding="utf-8")
+with p.open("w", encoding="utf-8", newline="\n") as handle:
+    handle.write(text.replace("## ODD workflow (odd-flow)", "## OLD BLOCK"))' "$g" &&
+grep -q '## OLD BLOCK' "$g" &&
+run apply --target "$g" >/dev/null &&
 [[ $(grep -c '<!-- odd-flow:core -->' "$g") == 1 && $(grep -c 'OLD BLOCK' "$g") == 0 && $(grep -c 'Trailing user text.' "$g") == 1 && $(grep -c 'Keep this line.' "$g") == 1 ]] && ok "stale block replaced in place, text after it kept" || ko "replace" "$(grep -n 'odd-flow\|OLD\|Trailing\|Keep' "$g")"
 
 d="$T/dup.md"; cat "$g" "$g" > "$d"
 out=$(run apply --target "$d"); [[ $? == 2 && "$out" == *"more than one odd-flow block"* ]] && ok "two blocks refused" || ko "dup" "$out"
 u="$T/unbal.md"; printf 'x\n<!-- odd-flow:core -->\nbody\n' > "$u"
 out=$(run apply --target "$u"); [[ $? == 2 && "$out" == *"unbalanced"* ]] && ok "unbalanced marker refused" || ko "unbal" "$out"
-ln -s "$g" "$T/link.md"
-out=$(run apply --target "$T/link.md"); [[ $? == 2 && "$out" == "odd-flow init: $T/link.md is a symlink; pass --target with the real file" ]] && ok "symlink target refused" || ko "symlink" "$out"
+windows=false
+if python3 -I -c 'import os, sys; sys.exit(os.name != "nt")'; then windows=true; fi
+native_path() { python3 -I -c 'import os, sys; sys.stdout.write(os.path.abspath(sys.argv[1]))' "$1"; }
 
-mkdir -p "$T/home/.claude"
+link="$T/link.md"
+python3 -I -c 'import os, sys
+try:
+    os.symlink(sys.argv[1], sys.argv[2])
+except OSError as exc:
+    if getattr(exc, "winerror", None) == 1314:
+        sys.exit(77)
+    raise' "$g" "$link"; ec=$?
+if [[ $ec == 77 ]]; then
+    echo "SKIP symlink: symlinks require elevated privilege on Windows"
+elif [[ $ec == 0 ]]; then
+    out=$(run apply --target "$link")
+    [[ $? == 2 && "${out%$'\r'}" == "odd-flow init: $(native_path "$link") is a symlink; pass --target with the real file" ]] &&
+        ok "symlink target refused" || ko "symlink" "$out"
+else
+    ko "symlink" "could not create a symlink"
+fi
+
+mkdir -p "$T/home/.claude" || exit 1
 fifo="$T/home/.claude/CLAUDE.md"
-if mkfifo "$fifo"; then
+if mkfifo "$fifo" 2>/dev/null &&
+    python3 -I -c 'import os, stat, sys; sys.exit(not stat.S_ISFIFO(os.lstat(sys.argv[1]).st_mode))' "$fifo"; then
     out=$(isolated python3 -I -c '
 import subprocess, sys
 try:
@@ -208,25 +234,40 @@ try:
 except subprocess.TimeoutExpired:
     sys.exit("init timed out opening a FIFO")
 ' "$I" plan --runtime claude --mode organic); ec=$?
-    [[ $ec == 2 && "$out" == "odd-flow init: $fifo is not a regular file" ]] &&
+    [[ $ec == 2 && "${out%$'\r'}" == "odd-flow init: $(native_path "$fifo") is not a regular file" ]] &&
         ok "FIFO target refused without blocking" ||
         ko "FIFO target refused without blocking" "exit $ec: $out"
-    rm -f -- "$fifo"
+elif $windows; then
+    echo "SKIP FIFO target refused without blocking: mkfifo is not supported on Windows"
 else
     ko "FIFO target refused without blocking" "could not create FIFO"
 fi
+rm -f -- "$fifo"
 
-if [[ $(id -u) == 0 ]]; then
-    echo "SKIP inaccessible instructions directory (running as root)"
+inaccessible="inaccessible instructions directory is not treated as absent"
+if ! $windows && [[ $(id -u) == 0 ]]; then
+    echo "SKIP $inaccessible: running as root"
 else
     printf 'Personal rules.\n' > "$fifo"
     trap 'chmod 700 "$T/home/.claude"; rm -rf -- "$T"' EXIT
     chmod 000 "$T/home/.claude"
-    out=$(isolated LC_ALL=C python3 -I "$I" plan --runtime claude --mode organic); ec=$?
+    if $windows && python3 -I -c 'import os, sys; os.listdir(sys.argv[1])' "$T/home/.claude" 2>/dev/null; then
+        echo "SKIP $inaccessible: POSIX chmod 000 does not restrict access on Windows"
+    else
+        out=$(isolated LC_ALL=C python3 -I "$I" plan --runtime claude --mode organic); ec=$?
+        [[ $ec == 2 && "$out" == "odd-flow init: "*"Permission denied"* && "$out" != *Traceback* ]] &&
+            ok "$inaccessible" || ko "$inaccessible" "exit $ec: $out"
+    fi
     chmod 700 "$T/home/.claude"
-    [[ $ec == 2 && "$out" == "odd-flow init: "*"Permission denied"* && "$out" != *Traceback* ]] &&
-        ok "inaccessible instructions directory is not treated as absent" ||
-        ko "inaccessible instructions directory is not treated as absent" "exit $ec: $out"
+fi
+
+file_mode() {
+    python3 -I -c 'import os, stat, sys; sys.stdout.write(format(stat.S_IMODE(os.stat(sys.argv[1]).st_mode), "o"))' "$1"
+}
+mode_skip=false
+if $windows && touch "$T/mode-probe" && chmod 640 "$T/mode-probe" &&
+    [[ $(file_mode "$T/mode-probe") == 666 ]]; then
+    mode_skip=true
 fi
 
 chmod 600 "$g"
@@ -237,17 +278,29 @@ if ! cmp -s "$T/before-remove" "$T/remove-link"; then
     ko "remove uses atomic replacement" "the hard link's content changed"
 elif [[ $(grep -c 'odd-flow:core' "$g") != 0 ]]; then
     ko "remove uses atomic replacement" "the target still has the block"
-elif [[ $(python3 -I -c 'import os, stat, sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)))' "$g") != 0o600 ]]; then
-    ko "remove uses atomic replacement" "the target mode changed"
 elif [[ -n $(find "$T" -name '.odd-flow-*' -print) ]]; then
     ko "remove uses atomic replacement" "a temporary file remains"
+elif $mode_skip; then
+    ok "remove replaces the inode and leaves no temporary files"
+    echo "SKIP remove uses atomic replacement mode check: POSIX file mode 640 is not supported on Windows"
+elif [[ $(file_mode "$g") != 600 ]]; then
+    ko "remove uses atomic replacement" "the target mode changed"
 else
     ok "remove replaces the inode, preserves mode and leaves no temporary files"
 fi
 
 out=$(run plan); [[ $? == 2 && "$out" == *"cannot detect the agent runtime"* ]] && ok "no runtime detected: refuses" || ko "detect" "$out"
-out=$(isolated CODEX_THREAD_ID=x python3 -I "$I" plan); [[ "$out" == *"$T/home/.codex/AGENTS.md"* ]] && ok "codex detected from session var" || ko "codex detect" "$out"
-out=$(isolated ANTIGRAVITY_CONVERSATION_ID=x python3 -I "$I" plan); [[ "$out" == *"$T/home/.gemini/GEMINI.md"* ]] && ok "antigravity detected from session var" || ko "agy detect" "$out"
+target_is() {
+    local line expected
+    line="${2%%$'\n'*}"
+    line="${line%$'\r'}"
+    expected=$(native_path "$1")
+    [[ "${line//\\//}" == "target: ${expected//\\//} (will be created)" ]]
+}
+out=$(isolated CODEX_THREAD_ID=x python3 -I "$I" plan)
+[[ $? == 0 ]] && target_is "$T/home/.codex/AGENTS.md" "$out" && ok "codex detected from session var" || ko "codex detect" "$out"
+out=$(isolated ANTIGRAVITY_CONVERSATION_ID=x python3 -I "$I" plan)
+[[ $? == 0 ]] && target_is "$T/home/.gemini/GEMINI.md" "$out" && ok "antigravity detected from session var" || ko "agy detect" "$out"
 
 # failure during the atomic write must leave the target intact and no temp
 h="$T/fail.md"; printf 'x\n<!-- odd-flow:core -->\nold\n<!-- /odd-flow:core -->\n' > "$h"; cp "$h" "$T/fail.orig"
@@ -257,7 +310,17 @@ init.os.replace=boom; sys.exit(init.main(["remove","--target",sys.argv[2]]))' "$
 [[ $? == 2 && "$out" == *"injected"* ]] && cmp -s "$h" "$T/fail.orig" && [[ -z $(find "$T" -name '.odd-flow-*' -print) ]] && ok "failed write keeps the target and leaves no temp" || ko "failed write" "$out"
 # a block-only file is emptied, mode kept
 o="$T/only.md"; run apply --target "$o" >/dev/null; chmod 640 "$o"
-out=$(run remove --target "$o"); [[ $? == 0 && ! -s "$o" && $(python3 -I -c 'import os, stat, sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode))[2:])' "$o") == 640 ]] && ok "block-only file emptied, mode kept" || ko "block-only" "$out"
+out=$(run remove --target "$o")
+if [[ $? != 0 || ! -f "$o" || -s "$o" ]]; then
+    ko "block-only" "$out"
+elif $mode_skip; then
+    ok "block-only file emptied"
+    echo "SKIP block-only file emptied, mode kept mode check: POSIX file mode 640 is not supported on Windows"
+elif [[ $(file_mode "$o") == 640 ]]; then
+    ok "block-only file emptied, mode kept"
+else
+    ko "block-only" "the target mode changed"
+fi
 
 echo "passed=$pass failed=$fail"
 [[ $fail == 0 ]]

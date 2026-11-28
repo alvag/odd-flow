@@ -45,14 +45,14 @@ FULL='{"default":"A","profiles":{"A":{},"B":{}},"workflow":{"A":{"orchestratorMo
 printf '%s' "$FULL" > "$T/profiles.json"
 hook() { # script, payload, env...
   local script="$1" payload="$2"; shift 2
-  printf '%s' "$payload" | env -i HOME="$HOME" PATH="$PATH" ODD_FLOW_HOME="$T" CLAUDE_PLUGIN_ROOT="$R" "$@" python3 -I "$R/scripts/$script" 2>&1
+  printf '%s' "$payload" | env -i HOME="$HOME" USERPROFILE="${USERPROFILE:-$HOME}" PATH="$PATH" ODD_FLOW_HOME="$T" CLAUDE_PLUGIN_ROOT="$R" "$@" python3 -I "$R/scripts/$script" 2>&1
 }
-ctx() { python3 -I -c 'import json,sys; d=sys.stdin.read(); print(json.loads(d)["hookSpecificOutput"]["additionalContext"] if d.strip() else "")'; }
+ctx() { python3 -I -c 'import json,sys; d=sys.stdin.read(); print(json.loads(d)["hookSpecificOutput"]["additionalContext"] if d.strip() else "")' | tr -d '\r'; }
 
 out=$(hook session-start.py '{"source":"startup","session_id":"s1"}' ODD_PROFILE=B | ctx)
-has 'organic SessionStart delivers the continuity section' "$(cat "$T/core-block.md")" "$out"
+has 'organic SessionStart delivers the continuity section' "$(tr -d '\r' < "$T/core-block.md")" "$out"
 out=$(hook session-start.py '{"source":"startup","session_id":"s2"}' | ctx)
-has 'full-delegation SessionStart delivers the continuity section' "$(cat "$T/core-block-full-delegation.md")" "$out"
+has 'full-delegation SessionStart delivers the continuity section' "$(tr -d '\r' < "$T/core-block-full-delegation.md")" "$out"
 
 has 'odd-protocol: independent work continues' 'independent authorized work continues' "$(cat "$S/references/odd-protocol.md")"
 

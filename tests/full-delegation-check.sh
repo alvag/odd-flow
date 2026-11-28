@@ -16,16 +16,16 @@ FULL='{"default":"A","profiles":{"A":{},"B":{}},"workflow":{"A":{"orchestratorMo
 printf '%s' "$FULL" > "$T/profiles.json"
 hook() { # script, payload, env...
   local script="$1" payload="$2"; shift 2
-  printf '%s' "$payload" | env -i HOME="$HOME" PATH="$PATH" ODD_FLOW_HOME="$T" CLAUDE_PLUGIN_ROOT="$R" "$@" python3 -I "$R/scripts/$script" 2>&1
+  printf '%s' "$payload" | env -i HOME="$HOME" USERPROFILE="${USERPROFILE:-$HOME}" PATH="$PATH" ODD_FLOW_HOME="$T" CLAUDE_PLUGIN_ROOT="$R" "$@" python3 -I "$R/scripts/$script" 2>&1
 }
-ctx() { python3 -I -c 'import json,sys; d=sys.stdin.read(); print(json.loads(d)["hookSpecificOutput"]["additionalContext"] if d.strip() else "")'; }
+ctx() { python3 -I -X utf8 -c 'import json,sys; d=sys.stdin.read(); print(json.loads(d)["hookSpecificOutput"]["additionalContext"] if d.strip() else "")' | tr -d '\r'; }
 
 # --- organic keeps its expected core block and routing ---
-[[ "$(shasum -a 256 "$S/assets/core-block.md" | cut -d' ' -f1)" == "d7a080f49575286a009f1a217791e9781cabd4f5b9b2bbe14203fa1fcc60df6e" ]] \
+[[ "$(tr -d '\r' < "$S/assets/core-block.md" | shasum -a 256 | cut -d' ' -f1)" == "d7a080f49575286a009f1a217791e9781cabd4f5b9b2bbe14203fa1fcc60df6e" ]] \
   && ok "organic core block matches expected bytes" || ko "organic core block matches expected bytes"
 
 out=$(hook session-start.py '{"source":"startup","session_id":"s1"}' ODD_PROFILE=B | ctx)
-[[ "$out" == "$(cat "$S/assets/core-block.md")"* ]] && ok "organic session starts with the organic core block" || ko "organic session starts with the organic core block" "${out:0:200}"
+[[ "$out" == "$(tr -d '\r' < "$S/assets/core-block.md")"* ]] && ok "organic session starts with the organic core block" || ko "organic session starts with the organic core block" "${out:0:200}"
 has "organic session reports its mode" "mode: organic (default); rules: references/mode-organic.md" "$out"
 
 out=$(hook prompt-submit.py '{"session_id":"s1","prompt":"hi"}' ODD_PROFILE=B)
@@ -48,7 +48,7 @@ do has "organic keeps: ${rule:0:60}" "$rule" "$organic"; done
 
 # --- full delegation gets its own rules ---
 out=$(hook session-start.py '{"source":"startup","session_id":"s2"}' | ctx)
-[[ "$out" == "$(cat "$S/assets/core-block-full-delegation.md" 2>/dev/null)"* && -s "$S/assets/core-block-full-delegation.md" ]] \
+[[ "$out" == "$(tr -d '\r' 2>/dev/null < "$S/assets/core-block-full-delegation.md")"* && -s "$S/assets/core-block-full-delegation.md" ]] \
   && ok "full delegation session starts with its own core block" || ko "full delegation session starts with its own core block" "${out:0:200}"
 has "full delegation session reports its mode" "mode: full-delegation (profile A); rules: references/mode-full-delegation.md" "$out"
 lacks "full delegation session start holds no organic core" "Work inline by default" "$out"
@@ -98,7 +98,7 @@ out=$(hook prompt-submit.py "$sid" CLAUDE_PLUGIN_DATA="$data" | ctx)
 hook session-start.py '{"source":"startup","session_id":"worker"}' CLAUDE_PLUGIN_DATA="$data" >/dev/null
 hook prompt-submit.py '{"session_id":"worker","prompt":"# Role: write"}' CLAUDE_PLUGIN_DATA="$data" >/dev/null
 
-env -i HOME="$HOME" PATH="$PATH" ODD_FLOW_HOME="$T" CLAUDE_CODE_SESSION_ID=claude-switch \
+env -i HOME="$HOME" USERPROFILE="${USERPROFILE:-$HOME}" PATH="$PATH" ODD_FLOW_HOME="$T" CLAUDE_CODE_SESSION_ID=claude-switch \
   python3 -I "$S/scripts/profile.py" session-mode organic >/dev/null
 out=$(hook prompt-submit.py "$sid" CLAUDE_PLUGIN_DATA="$data" | ctx)
 [[ "$out" == "$switch_line" ]] && ok "Claude organic switch emits exactly the notice" || ko "Claude organic switch emits exactly the notice" "$out"
@@ -161,7 +161,7 @@ for role in write explore verify review refute; do
 done
 
 # --- closure: nothing a full delegation session can load carries an organic routing rule ---
-show=$(env -i HOME="$HOME" PATH="$PATH" ODD_FLOW_HOME="$T" CLAUDE_CODE_SESSION_ID=s2 python3 -I "$S/scripts/profile.py" show 2>&1)
+show=$(env -i HOME="$HOME" USERPROFILE="${USERPROFILE:-$HOME}" PATH="$PATH" ODD_FLOW_HOME="$T" CLAUDE_CODE_SESSION_ID=s2 python3 -I "$S/scripts/profile.py" show 2>&1)
 reach=("$S/assets/core-block-full-delegation.md" "$S/SKILL.md" "$S/references/mode-full-delegation.md" "$S/assets/spec-template.md")
 for f in "$S"/references/*.md "$S"/assets/roles/*.md; do
   case "$f" in */mode-organic.md|*/init.md) ;; *) reach+=("$f");; esac
@@ -187,7 +187,7 @@ has "full delegation names its feature-document routes" '`orca:<role>`, `subagen
 cp "$T/profiles.json" "$T/profiles.json.bak"
 printf '{bad' > "$T/profiles.json"
 out=$(hook session-start.py '{"source":"startup","session_id":"s4"}' ODD_ORCHESTRATOR_MODE=full-delegation | ctx)
-[[ "$out" == "$(cat "$S/assets/core-block-full-delegation.md")"* ]] \
+[[ "$out" == "$(tr -d '\r' < "$S/assets/core-block-full-delegation.md")"* ]] \
   && ok "env full-delegation survives an invalid profiles file" || ko "env full-delegation survives an invalid profiles file" "${out:0:200}"
 out=$(hook prompt-submit.py '{"session_id":"s4"}' ODD_ORCHESTRATOR_MODE=full-delegation | ctx)
 has "per-turn line with env override and invalid file" "odd-flow mode: full-delegation" "$out"
