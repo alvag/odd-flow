@@ -292,23 +292,30 @@ test('prunes stale ACL scratch directories but preserves fresh ones', (t) => {
   assert.equal(existsSync(fresh), true)
 })
 
-for (const [name, readOwner, reason] of [
-  ['matching SID', () => currentWindowsSid().toLowerCase(), undefined],
-  ['different SID', () => 'S-1-5-18', 'not owned by the current user'],
+const privateDacl = 'D:(A;;FA;;;SY)(A;;FA;;;BA)'
+for (const [name, readSnapshot, reason] of [
+  ['matching SID and private DACL', (sid: string) => `${sid.toLowerCase()}\r\n${privateDacl}\r\n`, undefined],
+  ['different SID', () => `S-1-5-18\n${privateDacl}\n`, 'not owned by the current user'],
   ['non-zero exit', () => { throw Object.assign(new Error('private stderr'), { status: 1 }) }, 'exited with status 1'],
   ['timeout', () => { throw Object.assign(new Error(), { code: 'ETIMEDOUT' }) }, 'timed out'],
+  ['could not run', () => { throw Object.assign(new Error('private path'), { code: 'ENOENT' }) }, 'could not run'],
   ['empty output', () => '', 'returned no owner SID'],
-  ['malformed output', () => 'private output', 'returned a malformed owner SID']
+  ['missing DACL line', (sid: string) => `${sid}\n`, 'returned no DACL line'],
+  ['extra blank line', (sid: string) => `${sid}\r\n${privateDacl}\r\n\r\n`, 'returned extra lines'],
+  ['malformed owner', () => `private output\n${privateDacl}`, 'returned a malformed owner SID'],
+  ['empty DACL line', (sid: string) => `${sid}\r\n\r\n`, 'has a null DACL'],
+  ['disallowed ACE', (sid: string) => `${sid}\nD:(A;;FA;;;WD)`, 'DACL grants access to WD']
 ] as const) {
-  test(`checks Windows token directory ownership: ${name}`, {
-    skip: process.platform !== 'win32' && 'Windows owner check only runs on win32'
+  test(`checks Windows token directory owner and DACL: ${name}`, {
+    skip: process.platform !== 'win32' && 'Windows ACL check only runs on win32'
   }, (t) => {
     const { dir, issue, logs } = fixture(t)
+    const sid = currentWindowsSid()
     const run = childProcess.execFileSync
     const powerShell = windowsSystemExe(join('WindowsPowerShell', 'v1.0', 'powershell.exe'))
     const mock = t.mock.method(childProcess, 'execFileSync', (file: string, args: string[], options: {
       env?: NodeJS.ProcessEnv; timeout?: number; windowsHide?: boolean
-    }) => file === powerShell ? readOwner() : run(file, args, options))
+    }) => file === powerShell ? readSnapshot(sid) : run(file, args, options))
     syncBuiltinESMExports()
     t.after(() => { mock.mock.restore(); syncBuiltinESMExports() })
 
@@ -329,28 +336,15 @@ for (const [name, readOwner, reason] of [
     if (!args || !options) throw new Error('Expected PowerShell arguments and execution options')
     assert.deepEqual(args.slice(0, 3), ['-NoProfile', '-NonInteractive', '-Command'])
     assert.equal(args.length, 4)
+    assert.equal(args[3].match(/\bGetAccessControl\(/g)?.length, 1)
+    assert.match(args[3], /\$acl\.GetOwner\(/)
+    assert.match(args[3], /\$acl\.GetSecurityDescriptorSddlForm\(/)
     assert.ok(!args[3].includes(dir))
     assert.equal(options.env?.ODD_FLOW_TOKEN_DIR, dir)
     assert.equal(options.timeout, 5000)
     assert.equal(options.windowsHide, true)
   })
 }
-
-test('logs a Windows ACL scratch creation failure without leaking the error message', {
-  skip: process.platform !== 'win32' && 'Windows scratch directory only used on win32'
-}, (t) => {
-  const { dir, issue, logs } = fixture(t)
-  const mock = t.mock.method(fs, 'mkdtempSync', () => {
-    throw Object.assign(new Error('private scratch path'), { code: 'EACCES' })
-  })
-  syncBuiltinESMExports()
-  t.after(() => { mock.mock.restore(); syncBuiltinESMExports() })
-  assert.equal(issue('# Role: write'), undefined)
-  assert.deepEqual(readdirSync(dir), [])
-  assertIssuanceFailure(logs, dir, 'could not create ACL scratch directory (EACCES)')
-  assert.ok(!logs[0].includes('could not save token record'))
-  assert.ok(!logs[0].includes('private scratch path'))
-})
 
 test('issues a token and writes its record in a fresh private temp state dir on Windows', {
   skip: process.platform !== 'win32' && 'Windows ACL check only runs on win32'
@@ -363,25 +357,22 @@ test('issues a token and writes its record in a fresh private temp state dir on 
   assert.deepEqual(logs, [])
 })
 
-test('places the icacls scratch directory under worker-tokens rather than tmpdir on Windows', {
+test('issues a Windows token without creating an ACL scratch directory', {
   skip: process.platform !== 'win32' && 'Windows ACL check only runs on win32'
 }, (t) => {
-  const { stateDir, dir, issue, logs } = fixture(t)
-  const prevTemp = process.env.TEMP
-  const prevTmp = process.env.TMP
-  process.env.TEMP = join(stateDir, 'missing-temp')
-  process.env.TMP = join(stateDir, 'missing-temp')
-  try {
-    const original = '# Role: write\nTask body'
-    assert.equal(issue(original), original + `\n\nodd-flow-worker: write ${TOKEN}\n`)
-    assert.deepEqual(readdirSync(dir), [recordName(TOKEN)])
-    assert.deepEqual(logs, [])
-  } finally {
-    if (prevTemp === undefined) delete process.env.TEMP
-    else process.env.TEMP = prevTemp
-    if (prevTmp === undefined) delete process.env.TMP
-    else process.env.TMP = prevTmp
-  }
+  const { dir, issue } = fixture(t)
+  const tempScratch = () => readdirSync(tmpdir(), { withFileTypes: true })
+    .filter(entry => entry.isDirectory() && entry.name.startsWith('odd-flow-acl-'))
+    .map(entry => entry.name).sort()
+  const before = tempScratch()
+  const mock = t.mock.method(fs, 'mkdtempSync')
+  syncBuiltinESMExports()
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports() })
+
+  assert.match(issue('# Role: write') ?? '', /odd-flow-worker: write/)
+  assert.equal(mock.mock.callCount(), 0)
+  assert.deepEqual(readdirSync(dir), [recordName(TOKEN)])
+  assert.deepEqual(tempScratch(), before)
 })
 
 test('rejects and logs a Windows token dir with an extra grant to Everyone', {
