@@ -212,9 +212,51 @@ class LaunchGuardCheck(unittest.TestCase):
             'case "$x" in\n  a|\n  b)\n    orca orchestration check --json\n    ;;\nesac',
             f"case a in a|b) {absolute};; esac",
             f"X=$(case a in a|b) {absolute};; esac)",
+            'X="$(case a in esac)"',
+            'X="$(coproc job case a in (a|\nb) echo ok;; esac)"',
         ):
             with self.subTest(command=command):
                 self.allow("linux", command)
+
+    def test_case_pattern_recovery_preserves_command_words(self):
+        hook = runpy.run_path(str(script))
+        for text, expected in (
+            ("printf '%s' value;", ("printf", "'%s'", "value")),
+            ("printf;", ("printf",)),
+            ("printf > file;", ("printf",)),
+        ):
+            with self.subTest(text=text):
+                segments = []
+
+                def record_segment(words, segment, directory_changed, scan, **kwargs):
+                    segments.append((segment, tuple(kwargs["raw_words"])))
+                    return None, directory_changed
+
+                scan = hook["bash_launches"]
+                with patch.dict(scan.__globals__, command_launch=record_segment):
+                    list(scan(f"case a in\n{text}", scan=hook["LaunchScan"]()))
+                self.assertIn((text.removesuffix(";"), expected), segments)
+
+    def test_case_recovery_preserves_redirection_and_substitution_boundaries(self):
+        hook = runpy.run_path(str(script))
+        segments = []
+
+        def record_segment(words, segment, directory_changed, scan, **kwargs):
+            segments.append((segment, tuple(kwargs["raw_words"])))
+            return None, directory_changed
+
+        scan = hook["bash_launches"]
+        with patch.dict(scan.__globals__, command_launch=record_segment):
+            list(scan("case a in\n< file printf;", scan=hook["LaunchScan"]()))
+        self.assertIn(("case a in\n< file printf", ("printf",)), segments)
+
+        for command in (
+            'X="$(coproc MYPROC case a in a) printf inside;; esac)"',
+            'X="$(coproc MYPROC case a in a)"\nprintf outside\necho "; esac)"',
+        ):
+            with self.subTest(command=command):
+                with self.assertRaises(hook["LaunchError"]):
+                    list(scan(command, scan=hook["LaunchScan"]()))
 
     def test_case_after_prefix_arguments_keeps_newline_commands_visible(self):
         literal = 'orca orchestration "task-create" --spec-file bad.md'
@@ -226,6 +268,32 @@ class LaunchGuardCheck(unittest.TestCase):
             ):
                 with self.subTest(prefix=prefix, invocation=invocation):
                     self.deny("linux", f"{prefix} case a in\n{invocation}", hint)
+
+    def test_named_coproc_case_substitution_fails_closed(self):
+        dynamic = "orca orchestration $v --spec-file bad.md"
+        literal = 'orca orchestration "task-create" --spec-file bad.md'
+        nested = "bash -c 'echo orchestration'"
+        for command in (
+            f'X="$(coproc MYPROC case a in a) {dynamic};; esac)"',
+            f'X="$(coproc MYPROC case a in a) {literal};; esac)"',
+            f"""X="$(coproc MYPROC case a in a) echo '"';; esac)"\n{dynamic}""",
+            f"""X="$(coproc MYPROC case a in a) echo '"';; esac)"\n{literal}""",
+            f"""X="$(coproc MYPROC case a in a) echo '"';; esac)"\n{nested}""",
+            f"""X="$(coproc MYPROC case a in a) echo "'";; esac)"\n{dynamic}""",
+            f"""X="$(coproc MYPROC case a in a) echo '`';; esac)"\n{dynamic}""",
+            f'X="$(coproc MYPROC case a in a) {absolute};; esac)"',
+            f'X="$(coproc job case a in a) {nested};; esac)"',
+            'X="$(coproc job case a in a) bash -c \'echo "$message" orchestration\';; esac)"',
+            'X="$(coproc job case a in a) echo orchestration;; esac',
+        ):
+            with self.subTest(command=command):
+                self.deny("linux", command,
+                          "cannot parse the orchestration launch inside a named coproc case substitution")
+
+    def test_prefix_arguments_keep_newline_commands_visible(self):
+        for prefix in ("coproc job", "time --", "time -p", "function f"):
+            with self.subTest(prefix=prefix):
+                self.deny("linux", f"{prefix} case a in\nbash -c 'echo orchestration'", nested_hint)
 
     def test_repeated_time_options_before_case_keep_later_launches_visible(self):
         dynamic = 'orca orchestration $v --spec-file bad.md'
@@ -257,6 +325,39 @@ class LaunchGuardCheck(unittest.TestCase):
         ):
             with self.subTest(command=command):
                 self.deny("linux", command, hint)
+
+    def test_leading_redirection_before_case_keeps_newline_commands_visible(self):
+        for redirect in ("> /dev/null", "< /dev/null", "2>/dev/null", "2>&1", "<<<a"):
+            with self.subTest(redirect=redirect):
+                self.deny("linux", f"{redirect} case a in\nbash -c 'echo orchestration'", nested_hint)
+
+    def test_bash_startup_files_and_dynamic_shell_options_are_nested_scripts(self):
+        for option in ("--rcfile", "--init-file"):
+            for separator in ("=", " "):
+                with self.subTest(option=option, separator=separator):
+                    self.deny("linux", f"echo orchestration; bash {option}{separator}startup.sh -i",
+                              nested_hint)
+        for command in (
+            '''echo orchestration; f=c; bash -"$f" -s < notes.sh''',
+            """f=c; bash -"$f" 'echo orchestration'""",
+            '''opt=version; bash --"$opt" orchestration''',
+            '''echo orchestration; f=c; bash -"$f" -s''',
+            '''echo orchestration; opt=rcfile; bash --"$opt"=startup.sh -i''',
+            '''echo orchestration; f=c; sh -"$f" -s''',
+        ):
+            with self.subTest(command=command):
+                self.deny("linux", command, nested_hint)
+        for option in ("--version", "--norc", "--noprofile"):
+            with self.subTest(option=option):
+                self.allow("linux", f"echo orchestration; bash {option}")
+
+    def test_dash_and_sh_attached_option_names_leave_the_script_operand_visible(self):
+        for shell in ("dash", "sh"):
+            for sign in ("-", "+"):
+                with self.subTest(shell=shell, sign=sign):
+                    self.deny("linux", f"echo orchestration; {shell} {sign}oerrexit notes.sh", nested_hint)
+            with self.subTest(shell=shell):
+                self.allow("linux", f"echo orchestration; {shell} -o errexit")
 
     def test_bundled_shell_flags_are_checked(self):
         for command in (
