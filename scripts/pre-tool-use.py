@@ -22,8 +22,13 @@ POSIX_SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
 POWERSHELLS = {"powershell", "pwsh"}
 NESTED_SHELLS = POWERSHELLS | {"cmd"} | POSIX_SHELLS | EVAL_COMMANDS
 SHELL_COMMAND_OPTIONS = {"-c", "-command", "/c"}
-POWERSHELL_COMMAND_OPTION = re.compile(r"-c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?(?:[:=].*)?", re.IGNORECASE)
-POWERSHELL_FILE_OPTION = re.compile(r"-f(?:i(?:l(?:e)?)?)?(?:[:=].*)?", re.IGNORECASE)
+POWERSHELL_COMMAND_OPTION = re.compile(
+    r"-(?:cwa|c(?:o(?:m(?:m(?:a(?:n(?:d(?:w(?:i(?:t(?:h(?:a(?:r(?:g(?:s)?)?)?)?)?)?)?)?)?)?)?)?)?)?)"
+    r"(?:[:=].*)?", re.IGNORECASE | re.DOTALL,
+)
+POWERSHELL_FILE_OPTION = re.compile(r"-f(?:i(?:l(?:e)?)?)?(?:[:=].*)?", re.IGNORECASE | re.DOTALL)
+ORCA_BATCH_PROGRAMS = {"orca.cmd", "orca.bat"}
+CMD_METACHARACTERS = '^%!"&|<>\r\n'
 POWERSHELL_UNICODE_DASHES = ("\u2013", "\u2014", "\u2015")
 POWERSHELL_VALUE_OPTIONS = {
     "-executionpolicy", "-workingdirectory", "-windowstyle", "-inputformat", "-outputformat",
@@ -86,9 +91,10 @@ class LaunchError(ValueError):
 class LaunchScan:
     # Shared by substitutions and their enclosing scan so hazards also apply
     # when the direct launch appears earlier or in a different segment.
-    def __init__(self):
+    def __init__(self, *, mentions_orca_batch=False):
         self.nested_script = False
         self.literal_nonlaunches = 0
+        self.mentions_orca_batch = mentions_orca_batch
 
 
 def shell_word(raw):
@@ -127,9 +133,12 @@ def launch(words, *, posix=False, start=0):
     return None
 
 
+def program_basename(word):
+    return re.split(r"[/\\]", word)[-1].casefold()
+
+
 def program_name(word):
-    name = re.split(r"[/\\]", word)[-1].casefold()
-    return name.removesuffix(".exe").removesuffix(".cmd")
+    return program_basename(word).removesuffix(".exe").removesuffix(".cmd").removesuffix(".bat")
 
 
 def normalize_powershell_dash(word):
@@ -239,7 +248,7 @@ def command_launch(words, raw, directory_changed, scan, *, posix=False,
     current, changed = classify(next(locations), scan, scope_positions)
     for conservative in locations:
         # Do not use speculative commands to account for non-launches.
-        hazards = LaunchScan()
+        hazards = LaunchScan(mentions_orca_batch=scan.mentions_orca_batch)
         alternate, alternate_changed = classify(conservative, hazards, ())
         scan.nested_script |= hazards.nested_script
         if alternate and (not current or alternate[2]):
@@ -252,6 +261,13 @@ def resolved_command_launch(words, raw, directory_changed, scan, location, *,
                             posix, stdin_script, pipeline_mentions_orchestration, scope_positions):
     start, wrapper_cwd, reparses = location
     program = program_name(words[start][0]) if start < len(words) else ""
+    windows_git_bash = posix and sys.platform == "win32" and not (CODEX or ANTIGRAVITY)
+    if windows_git_bash and start < len(words):
+        executable, dynamic = words[start]
+        if (program_basename(executable) in ORCA_BATCH_PROGRAMS or (dynamic and scan.mentions_orca_batch)):
+            if any(char in raw for char in CMD_METACHARACTERS):
+                raise LaunchError('invoke orca directly instead of orca.cmd or orca.bat, or '
+                                  'run the launch without cmd.exe metacharacters (^ % ! " & | < > or newlines)')
     nested_script = (reparses or program in EVAL_COMMANDS
                      or (start < len(words) and words[start][0] == ".")
                      or (posix and start < len(words) and words[start][0] == "source"))
@@ -308,8 +324,7 @@ def resolved_command_launch(words, raw, directory_changed, scan, location, *,
         scan.nested_script = True
         nested_launch |= pipeline_mentions_orchestration or mentions_orchestration(raw, words)
     current = None if nested_launch else launch(words, posix=posix, start=start)
-    if (posix and sys.platform == "win32" and not (CODEX or ANTIGRAVITY)
-            and len(words) > start + 2 and (program == "orca" or words[start][1])
+    if (windows_git_bash and len(words) > start + 2 and (program == "orca" or words[start][1])
             and words[start + 1][0] == "orchestration"):
         verb = words[start + 2][0]
         if any(char in verb for char in "^%!") or (
@@ -882,12 +897,14 @@ def denial_reason(payload, *, read_launches=bash_launches):
             read_launches = powershell_launches
         command_text = command.casefold() if read_launches is powershell_launches else command
         orchestration_count = command_text.count("orchestration")
-        if not orchestration_count:
+        mentions_orca_batch = (tool == "Bash" and sys.platform == "win32" and not (CODEX or ANTIGRAVITY)
+                               and any(name in command.casefold() for name in ORCA_BATCH_PROGRAMS))
+        if not (orchestration_count or mentions_orca_batch):
             return None
         surface = None
         launches = []
         try:
-            scan = LaunchScan()
+            scan = LaunchScan(mentions_orca_batch=mentions_orca_batch)
             launches.extend(read_launches(command, scan=scan))
             if scan.nested_script and (launches or orchestration_count > scan.literal_nonlaunches):
                 raise LaunchError(NESTED_SHELL_ERROR)

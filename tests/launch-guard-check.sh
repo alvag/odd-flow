@@ -85,6 +85,16 @@ class LaunchGuardCheck(unittest.TestCase):
             with self.subTest(issue="#106", dash=dash):
                 self.deny("win32", f"echo orchestration; pwsh {dash}File:s.ps1", nested_hint)
                 self.allow("win32", f"pwsh {dash}WindowStyle Hidden; {relative}")
+        options = runpy.run_path(str(script))
+        command_option = options["POWERSHELL_COMMAND_OPTION"]
+        file_option = options["POWERSHELL_FILE_OPTION"]
+        for option in ("-cwa", *("-CommandWithArgs"[:end] for end in range(9, 17))):
+            with self.subTest(issue="#106", option=option):
+                self.assertIsNotNone(command_option.fullmatch(option))
+        for option, pattern in (("-c", command_option), ("-File", file_option)):
+            for separator in (":", "="):
+                with self.subTest(issue="#106", option=option, separator=separator):
+                    self.assertIsNotNone(pattern.fullmatch(f"{option}{separator}\nsample"))
 
     def test_powershell_slash_path_after_directory_change_99(self):
         with self.subTest(issue="#99"):
@@ -95,7 +105,7 @@ class LaunchGuardCheck(unittest.TestCase):
             ("cmd /v:on /c " + launch + "its!.md", "run the launch without !"),
             (launch + "its!.md", "run the launch without !"),
             *((launch + dash + "its.md", "quote dotted arguments")
-              for dash in ("\u2013", "\u2014", "\u2015")),
+              for dash in ("\u2013", "\u2014", "\u2015", "\u2013-")),
         ):
             with self.subTest(issue="#91", command=command):
                 self.deny("win32", command, hint)
@@ -119,7 +129,13 @@ class LaunchGuardCheck(unittest.TestCase):
                 command = "orca.cmd orchestration task-create --spec-file " + name
                 self.deny("win32", command, "run the launch without", runtime="claude")
                 self.allow("linux", command, runtime="claude")
+        for command in ('orca.cmd --help "usage"', "./OrCa.BaT --help 'usage!'",
+                        'O=orca.cmd; $O --help "usage"'):
+            with self.subTest(issue="#78", command=command):
+                self.deny("win32", command, "invoke orca directly", runtime="claude")
+                self.allow("linux", command, runtime="claude")
         for command in ("git log --format=%h", "echo hi!", "git show HEAD^", relative,
+                        "orca.cmd orchestration check",
                         'orca orchestration send --subject "done!"',
                         f"git log --format=%h; {relative}"):
             self.allow("win32", command, runtime="claude")

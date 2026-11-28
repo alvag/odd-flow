@@ -415,7 +415,7 @@ check("S7 internal resolution error denies once mode is known", edit("bad\0path"
 
 hooks = json.loads((root / "hooks/hooks.json").read_text())["hooks"]
 matched = {tool for entry in hooks["PreToolUse"] for tool in entry["matcher"].split("|")}
-if not {"Agent", "Task", "Bash", "Edit", "Write", "NotebookEdit"} <= matched:
+if not {"Agent", "Task", "Bash", "PowerShell", "Edit", "Write", "NotebookEdit"} <= matched:
     failed += 1
     print(f"FAIL S5 matcher: {matched}")
 else:
