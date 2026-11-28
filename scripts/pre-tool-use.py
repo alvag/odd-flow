@@ -371,7 +371,7 @@ def launch_word(command, pos, directory_changed, scan):
     return shell_word("".join(parts)), pos
 
 
-def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed=False):
+def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed=False, initial_cases=()):
     """Yield direct launches, including each command in a parallel batch."""
     words = []
     raw_words = []
@@ -381,7 +381,7 @@ def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed
     seen_redirection = False
     stdin_redirect = stdin_pipe = False
     pipe_orchestration = False
-    cases = []
+    cases = list(initial_cases)
     start = pos
 
     def has_launch():
@@ -420,6 +420,8 @@ def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed
                 saved_word, saved_raw_word, start = pattern_word
                 append_word(saved_word, saved_raw_word)
         if kind == "redirect":
+            if cases and cases[-1] == "pattern":
+                cases.pop()
             redirected = True
             seen_redirection = True
             stdin_redirect |= value.startswith(("<", "0<"))
@@ -450,12 +452,18 @@ def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed
                 pattern_word = word, raw_word, token.start()
             else:
                 if raw_word == "case" and not seen_redirection:
-                    # Only substitutions need to disambiguate a pattern's ')' from their own.
-                    if (all(w in POSIX_PREFIXES for w in raw_words)
-                            or (substitution and raw_words[-2:-1] == ["coproc"]
-                                and re.fullmatch(r"[a-zA-Z_]\w*", raw_words[-1])
-                                and all(w in POSIX_PREFIXES for w in raw_words[:-2]))):
+                    if all(w in POSIX_PREFIXES for w in raw_words):
                         cases.append("subject")
+                    elif (substitution and raw_words[-2:-1] == ["coproc"]
+                          and re.fullmatch(r"[a-zA-Z_]\w*", raw_words[-1])
+                          and all(w in POSIX_PREFIXES for w in raw_words[:-2])):
+                        # Bash can read this as a case body; other shells can close $() at the pattern.
+                        alt_scan = LaunchScan()
+                        yield from bash_launches(
+                            command, pos, scan=alt_scan, substitution=True,
+                            directory_changed=directory_changed, initial_cases=("subject",),
+                        )
+                        scan.nested_script |= alt_scan.nested_script
                 append_word(word, raw_word)
         elif kind == "operator":
             if cases and cases[-1] in {"subject", "in"} and value != "\n":

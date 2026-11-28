@@ -237,6 +237,25 @@ class LaunchGuardCheck(unittest.TestCase):
                     list(scan(f"case a in\n{text}", scan=hook["LaunchScan"]()))
                 self.assertIn((text.removesuffix(";"), expected), segments)
 
+    def test_case_recovery_preserves_redirection_and_substitution_boundaries(self):
+        hook = runpy.run_path(str(script))
+        for command, expected_segment, expected_words in (
+            ("case a in\n< file printf;", "case a in\n< file printf", ("printf",)),
+            ('X="$(coproc MYPROC case a in a) printf inside;; esac)"', " printf inside", ("printf", "inside")),
+            ('X="$(coproc MYPROC case a in a)"\nprintf outside\necho "; esac)"', "printf outside", ("printf", "outside")),
+        ):
+            with self.subTest(command=command):
+                segments = []
+
+                def record_segment(words, segment, directory_changed, scan, **kwargs):
+                    segments.append((segment, tuple(kwargs["raw_words"])))
+                    return None, directory_changed
+
+                scan = hook["bash_launches"]
+                with patch.dict(scan.__globals__, command_launch=record_segment):
+                    list(scan(command, scan=hook["LaunchScan"]()))
+                self.assertIn((expected_segment, expected_words), segments)
+
     def test_case_after_prefix_arguments_keeps_newline_commands_visible(self):
         literal = 'orca orchestration "task-create" --spec-file bad.md'
         for prefix in ("time --", "time -p", "function f", "coproc MYPROC"):
