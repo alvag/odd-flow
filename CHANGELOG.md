@@ -15,6 +15,7 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Fixed
 
+- `tests/install-check.sh` isolates the Windows user profile so it never tests against real plugin installs or init files (#59).
 - `/odd-flow init` warns when the persistent block's mode comes from a session-only profile selection (#80).
 - The Orca plugin's outdated-script tooltip test passes regardless of checkout path length (#75).
 - Tests now resolve the checkout with `CDPATH` set (#97) and run the UTF-8 prompt check on Python 3.9 (#84). The read-only directory check skips as root (#68), and catalog history checks skip when the required commits are missing (#67).

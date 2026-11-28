@@ -125,11 +125,13 @@ def checkout_hashes(root):
 
 
 def list_plugins(cli):
-    if shutil.which(cli) is None:
+    resolved = shutil.which(cli)
+    if resolved is None:
         return []
     try:
         result = subprocess.run(
-            [cli, "plugin", "list", "--json"], capture_output=True, stdin=subprocess.DEVNULL,
+            [resolved if os.name == "nt" else cli, "plugin", "list", "--json"],
+            capture_output=True, stdin=subprocess.DEVNULL,
             check=True, timeout=PLUGIN_LIST_TIMEOUT_SECS,
         )
         data = json.loads(result.stdout)
@@ -163,6 +165,7 @@ def installations(runtime):
                 version_parts(version)
                 yield Path(path), version
     elif runtime == "codex":
+        # On Windows, Path.home() follows USERPROFILE, as the runtimes do.
         cache = directory(Path.home() / ".codex/plugins/cache/odd-flow/odd-flow")
         if cache is not None:
             for path in sorted(cache.iterdir()):
