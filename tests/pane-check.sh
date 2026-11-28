@@ -92,7 +92,7 @@ printf '%s\n' '{"default":"test","profiles":{"test":{"verify":{"agent":"claude"}
 # Test-only seam: fake the TTY probe and clock and optionally trace the
 # subprocess timeout while running the real CLI and pane lock against fake Orca.
 printf '%s\n' \
-  'import os, struct, sys, time' \
+  'import errno, os, struct, sys, time' \
   'if sys.platform == "win32":' \
   '    import msvcrt' \
   'else:' \
@@ -194,6 +194,8 @@ printf '%s\n' \
   '            return run_ps(argv, **kwargs)' \
   '        if tty == "invisible":' \
   '            raise pane.subprocess.CalledProcessError(1, argv)' \
+  '        if tty == "denied":' \
+  '            raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))' \
   '        parent = pid + 1 if pid - 2 < len(chain) - 1 else 1' \
   '        return SimpleNamespace(stdout=f"{parent} {tty}\n")' \
   '    def open_device(path, flags):' \
@@ -202,7 +204,8 @@ printf '%s\n' \
   '        return devices[path]' \
   '    def posix_cols():' \
   '        fake_os = SimpleNamespace(getppid=lambda: 2, open=open_device, close=lambda fd: None,' \
-  '                                  O_RDONLY=os.O_RDONLY, O_NOCTTY=os.O_NOCTTY)' \
+  '                                  O_RDONLY=os.O_RDONLY, O_NOCTTY=os.O_NOCTTY,' \
+  '                                  get_terminal_size=lambda *args: os.terminal_size((80, 24)))' \
   '        with patch.object(pane, "os", fake_os), \' \
   '             patch.object(pane.subprocess, "run", ps), \' \
   '             patch.object(fcntl, "ioctl", lambda fd, *args: struct.pack("HHHH", 0, fd, 0, 0)):' \
@@ -699,6 +702,18 @@ if [[ -z "$windows" ]]; then
   expect "POSIX: first ps lookup failure keeps the unknown-width tab" 0 "$ec" \
     '"placement": "tab", "handle": "term_tab", "parent": "term_parent", "target": null, "cols": null, "min_cols": 160, "reason": "parent terminal width is unknown"' \
     "$list_call$baseline_call$tab_call"
+
+  out=$(posix_ttys='denied ttys006:80' settle_ms=0 open_pane --role verify); ec=$?
+  expect "Antigravity: denied ps ignores the inner 80 columns and opens a tab" 0 "$ec" \
+    '"placement": "tab", "handle": "term_tab", "parent": "term_parent", "target": null, "cols": null, "min_cols": 160, "reason": "parent terminal width is unknown"' \
+    "$list_call$baseline_call$tab_call"
+
+  layout "$(split vertical "$p" "$r1")"
+  out=$(posix_ttys='denied ttys006:80' settle_ms=0 open_pane --role verify); ec=$?
+  expect "Antigravity: denied ps splits below when the right column exists" 0 "$ec" \
+    '"placement": "split-below", "handle": "term_new", "parent": "term_parent", "target": "term_r1", "cols": null, "min_cols": 160, "reason": "right column exists"' \
+    "$list_call$below_call$title_call"
+  layout "$p"
 
   printf '%s\n' '#!/bin/sh' 'exec sleep 5' >"$T/ps"
   chmod +x "$T/ps"
