@@ -469,14 +469,18 @@ def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed
                     if all(w in POSIX_PREFIXES for w in prefixes):
                         cases.append("subject")
                     elif substitution:
-                        if (prefixes[-2:-1] == ["coproc"] and re.fullmatch(r"[a-zA-Z_]\w*", prefixes[-1])
-                                and all(w in POSIX_PREFIXES for w in prefixes[:-2])):
-                            raise LaunchError("cannot parse the orchestration launch inside a named coproc case substitution")
-                        option_start = len(prefixes)
-                        while option_start and prefixes[option_start - 1].startswith("-"):
-                            option_start -= 1
-                        if (0 < option_start < len(prefixes) and prefixes[option_start - 1] == "time"
-                                and all(w in POSIX_PREFIXES for w in prefixes[:option_start - 1])):
+                        end = 0
+                        time_with_options = False
+                        while end < len(prefixes) and (prefix := prefixes[end]) in POSIX_PREFIXES:
+                            end += 1
+                            if prefix == "time":
+                                while end < len(prefixes) and prefixes[end].startswith("-"):
+                                    time_with_options = True
+                                    end += 1
+                            elif (prefix == "coproc" and end == len(prefixes) - 1
+                                  and re.fullmatch(r"[a-zA-Z_]\w*", prefixes[end])):
+                                raise LaunchError("cannot parse the orchestration launch inside a named coproc case substitution")
+                        if end == len(prefixes) and time_with_options:
                             raise LaunchError("cannot parse the orchestration launch inside a time case substitution with options")
                 append_word(word, raw_word)
         elif kind == "operator":

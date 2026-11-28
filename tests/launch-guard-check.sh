@@ -528,7 +528,7 @@ class LaunchGuardCheck(unittest.TestCase):
     def test_case_header_redirection_keeps_later_launches_visible(self):
         for header in ("case < /dev/null a in a)", "case a < /dev/null in a)"):
             with self.subTest(header=header):
-                command = f'X="$({header}\norca orchestration $v --spec-file bad.md\necho "hello)"'
+                command = f'X="$({header}"\norca orchestration $v --spec-file bad.md\necho "hello)"'
                 self.deny("linux", command, "cannot parse the orchestration launch after a redirection in a case header")
 
     def test_time_options_before_case_in_substitutions_fail_closed(self):
@@ -537,6 +537,15 @@ class LaunchGuardCheck(unittest.TestCase):
                 command = f'X="$(time {options} case a in a) orca orchestration $v --spec-file bad.md;; esac)"'
                 self.deny("linux", command, "cannot parse the orchestration launch inside a time")
                 self.deny("linux", command, "Write the launch as a plain command")
+        for prefix in ("! time -p", "time -p !", "time -- !", "time -p {"):
+            with self.subTest(prefix=prefix):
+                tail = "; }" if prefix.endswith("{") else ""
+                command = f'X="$({prefix} case a in a) orca orchestration $v --spec-file bad.md;; esac{tail})"'
+                self.deny("linux", command, "cannot parse the orchestration launch inside a time")
+        for prefix in ("! coproc MYPROC", "time -p coproc MYPROC"):
+            with self.subTest(prefix=prefix):
+                command = f'X="$({prefix} case a in a) orca orchestration $v --spec-file bad.md;; esac)"'
+                self.deny("linux", command, "cannot parse the orchestration launch inside a named coproc case substitution")
         self.allow("linux", 'X="$(time -p orca orchestration check --json)"')
         self.allow("linux", "time -p case a in a) orca orchestration check --json;; esac")
 
@@ -568,6 +577,11 @@ class LaunchGuardCheck(unittest.TestCase):
                 folded = keyword[:split] + continuation + keyword[split:]
                 self.deny("linux", command.replace(keyword, folded), "spec file 'bad.md'")
         self.deny("linux", f"ti{continuation}me bash -c 'echo orchestration'", nested_hint)
+        self.deny(
+            "linux",
+            f'X="$(case a in a) echo hi;; es{continuation}ac)"\norca orchestration $v --spec-file bad.md\necho "hello)"',
+            verb_hint,
+        )
         self.allow("linux", f'X="$(ca{continuation}se a i{continuation}n es{continuation}ac)"; '
                    f"orca {continuation}orchestration check --json")
         self.allow("linux", f'''X="$(case a in 'es{continuation}ac'|a) echo orchestration;; esac)"''')
