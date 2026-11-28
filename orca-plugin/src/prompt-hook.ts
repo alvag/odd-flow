@@ -100,7 +100,40 @@ function checkWindowsTokenDirectory(dir: string): WindowsDaclVerdict {
     return { ok: false, reason: 'could not determine current user SID' }
   }
 
-  const aclTempDir = mkdtempSync(join(dir, 'odd-flow-acl-'))
+  const ownerHelp = 'Fix ownership of worker-tokens; see orca-plugin/README.md.'
+  let ownerSid: string
+  try {
+    ownerSid = execFileSync(
+      join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      ['-NoProfile', '-NonInteractive', '-Command',
+        "$ErrorActionPreference = 'Stop'; [System.IO.Directory]::GetAccessControl($env:ODD_FLOW_TOKEN_DIR).GetOwner([System.Security.Principal.SecurityIdentifier]).Value"],
+      { encoding: 'utf8', windowsHide: true, timeout: WINDOWS_CMD_TIMEOUT_MS, env: { ...process.env, ODD_FLOW_TOKEN_DIR: dir } }
+    ).trim()
+  } catch (error) {
+    const { code, status } = error as NodeJS.ErrnoException & { status?: number }
+    const reason = code === 'ETIMEDOUT' ? 'timed out'
+      : typeof status === 'number' ? `exited with status ${status}`
+      : 'could not run'
+    return { ok: false, reason: `worker-tokens PowerShell owner check ${reason}. ${ownerHelp}` }
+  }
+  if (!ownerSid) {
+    return { ok: false, reason: `worker-tokens PowerShell owner check returned no owner SID. ${ownerHelp}` }
+  }
+  if (!/^S-1-[0-9-]+$/i.test(ownerSid)) {
+    return { ok: false, reason: `worker-tokens PowerShell owner check returned a malformed owner SID. ${ownerHelp}` }
+  }
+  if (ownerSid.toUpperCase() !== userSid.toUpperCase()) {
+    return { ok: false, reason: `worker-tokens is not owned by the current user. ${ownerHelp}` }
+  }
+
+  let aclTempDir: string
+  try {
+    aclTempDir = mkdtempSync(join(dir, 'odd-flow-acl-'))
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    const reason = code && /^E[A-Z0-9_]+$/.test(code) ? code : 'unknown filesystem error'
+    return { ok: false, reason: `could not create ACL scratch directory (${reason})` }
+  }
   try {
     const aclFile = join(aclTempDir, 'dacl.txt')
     execFileSync(
@@ -129,13 +162,20 @@ function checkWindowsTokenDirectory(dir: string): WindowsDaclVerdict {
 function pruneRecords(dir: string, cutoff: number): void {
   try {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (!entry.isFile() || !/^[0-9a-f]{64}$/.test(entry.name)) continue
       const path = join(dir, entry.name)
       try {
+        if (/^odd-flow-acl-/.test(entry.name)) {
+          const scratch = lstatSync(path)
+          if (scratch.isDirectory() && scratch.mtimeMs < cutoff) {
+            rmSync(path, { recursive: true, force: true })
+          }
+          continue
+        }
+        if (!entry.isFile() || !/^[0-9a-f]{64}$/.test(entry.name)) continue
         const record = JSON.parse(readFileSync(path, 'utf8'))
         if (typeof record?.issuedAt === 'number' && record.issuedAt < cutoff) unlinkSync(path)
       } catch {
-        // A consumer may already have removed the record. Pruning is best-effort.
+        // Pruning is best-effort; entries may disappear between listing and removal.
       }
     }
   } catch {

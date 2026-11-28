@@ -45,6 +45,12 @@ for case in fixtures["cases"]:
         f"expected {case['accept']!r}, got {actual!r}",
     )
 
+check(
+    "non-ASCII DACL flag rejected",
+    not prompt_submit.evaluate_windows_dacl_sddl(f"D:A\u0131(A;;FA;;;{user_sid})", user_sid),
+    "expected rejection, got acceptance",
+)
+
 owner_cases = (
     ("owner matches user SID", f"O:{user_sid}D:(A;;FA;;;{user_sid})", True),
     ("owner matches user SID case-insensitively", f"O:{user_sid.lower()}D:(A;;FA;;;{user_sid})", True),

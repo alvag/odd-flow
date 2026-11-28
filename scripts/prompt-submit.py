@@ -58,7 +58,7 @@ def evaluate_windows_dacl_sddl(sddl, user_sid):
         return False
 
     after_d = sddl[d_index + 2:]
-    flags_match = re.match(r"^((?:P|AI|AR)*)", after_d, re.IGNORECASE)
+    flags_match = re.match(r"^((?:P|AI|AR)*)", after_d, re.IGNORECASE | re.ASCII)
     flags = flags_match.group(1) if flags_match else ""
     after_flags = after_d[len(flags):]
     if after_flags == "NO_ACCESS_CONTROL" or after_flags.startswith("NO_ACCESS_CONTROL" + "S:"):

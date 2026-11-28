@@ -1,7 +1,10 @@
 import { execFileSync } from 'node:child_process'
+import childProcess from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { chownSync } from 'node:fs'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import fs, { utimesSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { test } from 'node:test'
@@ -266,6 +269,82 @@ test('evaluates shared Windows SDDL DACL fixtures', () => {
   const nullDacl = evaluateWindowsDaclSddl('D:PAINO_ACCESS_CONTROL', WINDOWS_ACL_FIXTURE.userSid)
   assert.equal(nullDacl.ok, false)
   if (!nullDacl.ok) assert.match(nullDacl.reason, /null DACL/i)
+})
+
+test('prunes stale ACL scratch directories but preserves fresh ones', (t) => {
+  const { dir, issue } = fixture(t)
+  mkdirSync(dir, { mode: 0o700 })
+  const stale = join(dir, 'odd-flow-acl-stale')
+  const fresh = join(dir, 'odd-flow-acl-fresh')
+  mkdirSync(stale)
+  mkdirSync(fresh)
+  writeFileSync(join(stale, 'dacl.txt'), 'leftover output')
+  const cutoff = NOW - LIFETIME
+  utimesSync(stale, new Date(cutoff - 60_000), new Date(cutoff - 60_000))
+  utimesSync(fresh, new Date(cutoff + 60_000), new Date(cutoff + 60_000))
+  assert.match(issue('# Role: write') ?? '', /odd-flow-worker: write/)
+  assert.equal(existsSync(stale), false)
+  assert.equal(existsSync(fresh), true)
+})
+
+for (const [name, readOwner, reason] of [
+  ['matching SID', () => currentWindowsSid().toLowerCase(), undefined],
+  ['different SID', () => 'S-1-5-18', 'not owned by the current user'],
+  ['non-zero exit', () => { throw Object.assign(new Error('private stderr'), { status: 1 }) }, 'exited with status 1'],
+  ['timeout', () => { throw Object.assign(new Error(), { code: 'ETIMEDOUT' }) }, 'timed out'],
+  ['empty output', () => '', 'returned no owner SID'],
+  ['malformed output', () => 'private output', 'returned a malformed owner SID']
+] as const) {
+  test(`checks Windows token directory ownership: ${name}`, {
+    skip: process.platform !== 'win32' && 'Windows owner check only runs on win32'
+  }, (t) => {
+    const { dir, issue, logs } = fixture(t)
+    const run = childProcess.execFileSync
+    const powerShell = windowsSystemExe(join('WindowsPowerShell', 'v1.0', 'powershell.exe'))
+    const mock = t.mock.method(childProcess, 'execFileSync', (file: string, args: string[], options: {
+      env?: NodeJS.ProcessEnv; timeout?: number; windowsHide?: boolean
+    }) => file === powerShell ? readOwner() : run(file, args, options))
+    syncBuiltinESMExports()
+    t.after(() => { mock.mock.restore(); syncBuiltinESMExports() })
+
+    const prompt = issue('# Role: write')
+    if (reason === undefined) {
+      assert.match(prompt ?? '', /odd-flow-worker: write/)
+      assert.deepEqual(logs, [])
+    } else {
+      assert.equal(prompt, undefined)
+      assert.deepEqual(readdirSync(dir), [])
+      assertIssuanceFailure(logs, dir, reason)
+      assert.match(logs[0], /see orca-plugin\/README\.md/i)
+      assert.ok(!logs[0].includes('private'))
+    }
+    const calls = mock.mock.calls.filter(call => call.arguments[0] === powerShell)
+    assert.equal(calls.length, 1)
+    const [, args, options] = calls[0].arguments
+    if (!args || !options) throw new Error('Expected PowerShell arguments and execution options')
+    assert.deepEqual(args.slice(0, 3), ['-NoProfile', '-NonInteractive', '-Command'])
+    assert.equal(args.length, 4)
+    assert.ok(!args[3].includes(dir))
+    assert.equal(options.env?.ODD_FLOW_TOKEN_DIR, dir)
+    assert.equal(options.timeout, 5000)
+    assert.equal(options.windowsHide, true)
+  })
+}
+
+test('logs a Windows ACL scratch creation failure without leaking the error message', {
+  skip: process.platform !== 'win32' && 'Windows scratch directory only used on win32'
+}, (t) => {
+  const { dir, issue, logs } = fixture(t)
+  const mock = t.mock.method(fs, 'mkdtempSync', () => {
+    throw Object.assign(new Error('private scratch path'), { code: 'EACCES' })
+  })
+  syncBuiltinESMExports()
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports() })
+  assert.equal(issue('# Role: write'), undefined)
+  assert.deepEqual(readdirSync(dir), [])
+  assertIssuanceFailure(logs, dir, 'could not create ACL scratch directory (EACCES)')
+  assert.ok(!logs[0].includes('could not save token record'))
+  assert.ok(!logs[0].includes('private scratch path'))
 })
 
 test('issues a token and writes its record in a fresh private temp state dir on Windows', {
