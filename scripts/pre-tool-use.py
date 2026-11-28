@@ -22,7 +22,9 @@ POSIX_SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
 POWERSHELLS = {"powershell", "pwsh"}
 NESTED_SHELLS = POWERSHELLS | {"cmd"} | POSIX_SHELLS | EVAL_COMMANDS
 SHELL_COMMAND_OPTIONS = {"-c", "-command", "/c"}
+POWERSHELL_COMMAND_OPTION = re.compile(r"-c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?(?:[:=].*)?", re.IGNORECASE)
 POWERSHELL_FILE_OPTION = re.compile(r"-f(?:i(?:l(?:e)?)?)?(?:[:=].*)?", re.IGNORECASE)
+POWERSHELL_UNICODE_DASHES = ("\u2013", "\u2014", "\u2015")
 POWERSHELL_VALUE_OPTIONS = {
     "-executionpolicy", "-workingdirectory", "-windowstyle", "-inputformat", "-outputformat",
     "-configurationname", "-settingsfile", "-custompipename",
@@ -67,7 +69,7 @@ POWERSHELL_TOKEN = re.compile(
     r"""(?:(?P<single>'(?:[^'"&|<>\r\n]|'')+')|(?P<double>"[^"$`&|<>\r\n]+")|"""
     r"""(?P<bare>[^\s;|&'"$`@{}()#<>,]+))(?=[ \t\r\n;|&]|\Z)"""
 )
-POWERSHELL_UNSUPPORTED = re.compile(r"[%^\x00\u2018-\u201e]|[^\S \t\r\n]|\r(?!\n)")
+POWERSHELL_UNSUPPORTED = re.compile(r"[%^!\x00\u2018-\u201e]|[^\S \t\r\n]|\r(?!\n)")
 PARSE_HINT = 'Write the launch as a plain command or in an unquoted $() substitution.'
 NESTED_SHELL_ERROR = ("cannot parse the orchestration launch inside a nested shell; "
                       "run orca orchestration directly without a nested shell")
@@ -128,6 +130,10 @@ def launch(words, *, posix=False, start=0):
 def program_name(word):
     name = re.split(r"[/\\]", word)[-1].casefold()
     return name.removesuffix(".exe").removesuffix(".cmd")
+
+
+def normalize_powershell_dash(word):
+    return "-" + word[1:] if word.startswith(POWERSHELL_UNICODE_DASHES) else word
 
 
 def uncontinued_word(raw_word):
@@ -288,9 +294,9 @@ def resolved_command_launch(words, raw, directory_changed, scan, location, *,
         elif program in POWERSHELLS:
             options = iter(args)
             for arg in options:
-                option = arg.casefold()
-                if (option in SHELL_COMMAND_OPTIONS or POWERSHELL_FILE_OPTION.fullmatch(arg)
-                        or not arg.startswith("-")):
+                option = normalize_powershell_dash(arg).casefold()
+                if (POWERSHELL_COMMAND_OPTION.fullmatch(option) or POWERSHELL_FILE_OPTION.fullmatch(option)
+                        or not option.startswith("-")):
                     nested_script = True
                     break
                 if option in POWERSHELL_VALUE_OPTIONS:
@@ -302,6 +308,12 @@ def resolved_command_launch(words, raw, directory_changed, scan, location, *,
         scan.nested_script = True
         nested_launch |= pipeline_mentions_orchestration or mentions_orchestration(raw, words)
     current = None if nested_launch else launch(words, posix=posix, start=start)
+    if (current and posix and sys.platform == "win32" and not (CODEX or ANTIGRAVITY)
+            and program == "orca" and len(words) > start + 2
+            and words[start + 1][0] == "orchestration" and words[start + 2][0] in LAUNCHES
+            and any(char in raw for char in "^%!")):
+        raise LaunchError("Windows Git Bash may reinterpret ^, %, or ! through cmd.exe; "
+                          "run the launch without those characters")
     if nested_launch or ((current or RAW_LAUNCH.search(raw)) and any(
         words[i][0] == "orchestration" and program_name(words[i - 1][0]) in NESTED_SHELLS
         for i in range(1, len(words))
@@ -539,7 +551,9 @@ def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed
 def powershell_launches(command, *, scan):
     """Read the literal PowerShell subset before checking any launch in the command."""
     error = "cannot parse the orchestration launch arguments"
-    if POWERSHELL_UNSUPPORTED.search(command):
+    if unsupported := POWERSHELL_UNSUPPORTED.search(command):
+        if unsupported[0] == "!":
+            raise LaunchError(f"{error}: run the launch without ! to avoid cmd.exe delayed expansion")
         raise LaunchError(error)
     launches = []
     words = []
@@ -577,11 +591,13 @@ def powershell_launches(command, *, scan):
         # Native binding honors even a quoted stop-parsing token.
         if value == "--%" or (kind == "bare" and value.startswith("~")):
             raise LaunchError(error)
-        if kind == "bare" and value.startswith("-") and not value.startswith("--") and "." in value:
-            program, _, _ = command_start(words, posix=False)
-            if (program >= len(words) or program_name(words[program][0]) not in POWERSHELLS
-                    or not POWERSHELL_FILE_OPTION.fullmatch(value)):
-                raise LaunchError(error)
+        if kind == "bare" and "." in value:
+            option = normalize_powershell_dash(value)
+            if option.startswith("-") and not option.startswith("--"):
+                program, _, _ = command_start(words, posix=False)
+                if (program >= len(words) or program_name(words[program][0]) not in POWERSHELLS
+                        or not POWERSHELL_FILE_OPTION.fullmatch(option)):
+                    raise LaunchError(f"{error}: quote dotted arguments that start with a dash")
         if value.endswith("\\") and any(char.isspace() for char in value):
             raise LaunchError(error)
         words.append((value, False))
@@ -856,10 +872,12 @@ def denial_reason(payload, *, read_launches=bash_launches):
                 return str(exc)
         except Exception:
             return "internal error while checking the writer launch; verify the edit-surface guard before retrying."
-    elif tool == "Bash":
+    elif tool == "Bash" or (tool == "PowerShell" and not (CODEX or ANTIGRAVITY)):
         command = tool_input.get("command")
         if not isinstance(command, str):
             return None
+        if tool == "PowerShell" or (CODEX and sys.platform == "win32"):
+            read_launches = powershell_launches
         command_text = command.casefold() if read_launches is powershell_launches else command
         orchestration_count = command_text.count("orchestration")
         if not orchestration_count:
@@ -885,10 +903,8 @@ def denial_reason(payload, *, read_launches=bash_launches):
                     if key == "--spec-file":
                         if dynamic or any(c in value for c in "$`") or glob.has_magic(value) or value == "-":
                             raise LaunchError(f"{value!r} is not a literal spec path")
-                        if directory_changed and not (
-                            Path(value).is_absolute()
-                            or (read_launches is powershell_launches and PureWindowsPath(value).is_absolute())
-                        ):
+                        path_type = PureWindowsPath if read_launches is powershell_launches else Path
+                        if directory_changed and not path_type(value).is_absolute():
                             raise LaunchError("pass an absolute --spec-file path or run the launch "
                                               "without changing directory")
                         source = f"spec file {value!r}"

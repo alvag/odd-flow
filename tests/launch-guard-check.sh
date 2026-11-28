@@ -24,9 +24,17 @@ sys.argv = sys.argv[2:]
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
 env = dict(os.environ, HOME=str(scratch), USERPROFILE=str(scratch),
-           XDG_CONFIG_HOME=str(scratch), ODD_FLOW_HOME=str(scratch))
+           XDG_CONFIG_HOME=str(scratch), ODD_FLOW_HOME=str(scratch),
+           CLAUDE_PLUGIN_ROOT=str(root), PLUGIN_ROOT=str(root))
 spec = scratch / "valid.md"
 spec.write_text("# Role: write\n\n## Allowed edit surfaces\nsrc/code.py\n", encoding="utf-8")
+for name in ("its!.md", "its^.md", "its%NAME%.md", "\u2013its.md", "\u2014its.md", "\u2015its.md"):
+    (scratch / name).write_bytes(spec.read_bytes())
+backslash_spec = r"folder\valid.md"
+(scratch / backslash_spec).parent.mkdir(exist_ok=True)
+(scratch / backslash_spec).write_bytes(spec.read_bytes())
+bad_backslash_spec = r"folder\bad.md"
+(scratch / bad_backslash_spec).write_text("# Role: write\n", encoding="utf-8")
 
 launch = "orca orchestration task-create --spec-file "
 relative = launch + "valid.md"
@@ -38,25 +46,90 @@ verb_hint = "write the literal orchestration verb"
 
 
 class LaunchGuardCheck(unittest.TestCase):
-    def decision(self, reader, command):
+    def decision(self, reader, command, *, runtime="antigravity", tool="Bash"):
         # Send the command as data to the hook; never execute it in a shell.
-        payload = {"cwd": str(scratch), "toolCall": {
-            "name": "run_command", "args": {"CommandLine": command},
-        }}
+        payload = {"cwd": str(scratch)}
+        if runtime == "antigravity":
+            payload["toolCall"] = {"name": "run_command", "args": {"CommandLine": command}}
+        else:
+            payload.update(tool_name=tool, tool_input={"command": command})
+        runtime_args = [] if runtime == "claude" else ["--runtime", runtime]
         result = subprocess.run(
-            [sys.executable, "-I", "-c", wrapper, reader, str(script), "--runtime", "antigravity"],
+            [sys.executable, "-I", "-c", wrapper, reader, str(script), *runtime_args],
             input=json.dumps(payload), cwd=scratch, env=env, capture_output=True, text=True, timeout=10,
         )
         self.assertEqual((result.returncode, result.stderr), (0, ""), result)
-        return json.loads(result.stdout)
+        if runtime == "antigravity":
+            return json.loads(result.stdout)
+        if not result.stdout:
+            return {"decision": "allow"}
+        output = json.loads(result.stdout)["hookSpecificOutput"]
+        return {"decision": output["permissionDecision"], "reason": output["permissionDecisionReason"]}
 
-    def deny(self, reader, command, hint):
-        output = self.decision(reader, command)
+    def deny(self, reader, command, hint, **runtime_options):
+        output = self.decision(reader, command, **runtime_options)
         self.assertEqual(output["decision"], "deny", output)
         self.assertIn(hint, output["reason"])
 
-    def allow(self, reader, command):
-        self.assertEqual(self.decision(reader, command), {"decision": "allow"})
+    def allow(self, reader, command, **runtime_options):
+        self.assertEqual(self.decision(reader, command, **runtime_options), {"decision": "allow"})
+
+    def test_powershell_command_prefixes_106(self):
+        for dash in ("-", "\u2013", "\u2014", "\u2015"):
+            for end in range(1, len("Command") + 1):
+                for separator in (" ", ":", "="):
+                    with self.subTest(issue="#106", dash=dash, end=end, separator=separator):
+                        option = dash + "Command"[:end] + separator
+                        payload = "'-1'" if separator == " " else "-1"
+                        self.deny("win32", f"echo orchestration; pwsh -NoProfile {option}{payload}", nested_hint)
+            with self.subTest(issue="#106", dash=dash):
+                self.deny("win32", f"echo orchestration; pwsh {dash}File:s.ps1", nested_hint)
+                self.allow("win32", f"pwsh {dash}WindowStyle Hidden; {relative}")
+
+    def test_powershell_slash_path_after_directory_change_99(self):
+        with self.subTest(issue="#99"):
+            self.deny("win32", "Set-Location folder; " + launch + "/valid.md", cwd_hint)
+
+    def test_powershell_unsafe_arguments_91(self):
+        for command, hint in (
+            ("cmd /v:on /c " + launch + "its!.md", "run the launch without !"),
+            (launch + "its!.md", "run the launch without !"),
+            *((launch + dash + "its.md", "quote dotted arguments")
+              for dash in ("\u2013", "\u2014", "\u2015")),
+        ):
+            with self.subTest(issue="#91", command=command):
+                self.deny("win32", command, hint)
+        self.allow("win32", relative + ' --task-title "T1 \u2014 fix"')
+
+    def test_claude_powershell_tool_78(self):
+        options = {"runtime": "claude", "tool": "PowerShell"}
+        with self.subTest(issue="#78", tool="PowerShell"):
+            self.deny("win32", launch + bad_backslash_spec, "Allowed edit surfaces", **options)
+            for command in (
+                relative, "Get-ChildItem", "git status", "python -m pytest",
+                "Set-Location sub; Get-ChildItem", "Get-ChildItem | Select-Object Name",
+                "powershell -Command 'Get-ChildItem'", "cmd /v:on /c echo hi!",
+                *(f"orca orchestration {verb}" for verb in ("check", "send", "worker-release")),
+            ):
+                self.allow("win32", command, **options)
+
+    def test_claude_git_bash_arguments_78(self):
+        for name in ("its^.md", "its%NAME%.md", "its!.md"):
+            with self.subTest(issue="#78", name=name):
+                command = "orca.cmd orchestration task-create --spec-file " + name
+                self.deny("win32", command, "run the launch without", runtime="claude")
+                self.allow("linux", command, runtime="claude")
+        for command in ("git log --format=%h", "echo hi!", "git show HEAD^", relative,
+                        f"git log --format=%h; {relative}"):
+            self.allow("win32", command, runtime="claude")
+
+    def test_codex_bash_reader_79(self):
+        with self.subTest(issue="#79", platform="win32"):
+            self.deny("win32", launch + bad_backslash_spec, "Allowed edit surfaces", runtime="codex")
+            self.allow("win32", launch + backslash_spec, runtime="codex")
+        for platform in ("darwin", "linux"):
+            with self.subTest(issue="#79", platform=platform):
+                self.allow(platform, f"TASK_ID=$({relative})", runtime="codex")
 
     def test_nested_shell_launches_require_direct_commands(self):
         for reader in readers:
@@ -89,6 +162,8 @@ class LaunchGuardCheck(unittest.TestCase):
 
     def test_absolute_file_after_directory_change(self):
         for reader in readers:
+            if reader == "win32" and os.name != "nt":
+                continue  # Synthetic Windows roots are covered with a mocked spec reader below.
             for change in ("cd folder", "Set-Location folder"):
                 with self.subTest(reader=reader, change=change):
                     self.allow(reader, f"{change}; {absolute}")
