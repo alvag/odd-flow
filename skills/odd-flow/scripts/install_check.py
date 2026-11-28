@@ -507,6 +507,7 @@ def print_report(report):
 
 
 def main():
+    runpy.run_path(Path(__file__).with_name("profile.py"))["configure_cli_output"]()
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--json", action="store_true", help="print one JSON report")
     args = parser.parse_args()

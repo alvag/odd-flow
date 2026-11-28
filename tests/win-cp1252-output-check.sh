@@ -19,6 +19,7 @@ case "$1 $2" in
   "terminal split") echo '{"ok":true,"result":{"split":{"handle":"term_new"}}}' ;;
   "terminal set-pane-title") printf 'title refused: %b\n' "$TEST_VALUE" >&2; exit 1 ;;
   "agent installed") printf '{"agents":[{"id":"claude"},{"id":"agent-%b"}]}\n' "$TEST_VALUE" ;;
+  "plugin list") printf '{"ok":true,"result":{"plugins":[{"pluginKey":"local.odd-flow-profiles","version":"%s","status":"errored","error":"plugin refused: marker-%b"}]}}\n' "$ORCA_VERSION" "$TEST_VALUE" ;;
   *) exit 99 ;;
 esac
 SH
@@ -43,6 +44,7 @@ env = {
 env.update(
     PATH=os.environ["PATH"], SystemRoot=os.environ["SYSTEMROOT"],
     ORCA_CLI_COMMAND=str(scratch / "orca.cmd"), ORCA_TERMINAL_HANDLE="term_parent",
+    ORCA_VERSION=json.loads((root / "orca-plugin/orca-plugin.json").read_bytes())["version"],
 )
 (scratch / "profiles.json").write_text(
     '{"default":"test","profiles":{"test":{"write":{"agent":"claude"}}}}', encoding="utf-8",
@@ -54,9 +56,9 @@ cp1252_cli = """
 import runpy
 import sys
 
-sys.stdout.reconfigure(encoding="cp1252", errors="strict")
-sys.stderr.reconfigure(encoding="cp1252", errors="strict")
-sys.argv = sys.argv[1:]
+sys.stdout.reconfigure(encoding="cp1252", errors=sys.argv[1])
+sys.stderr.reconfigure(encoding="cp1252", errors=sys.argv[2])
+sys.argv = sys.argv[3:]
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
 invalid = r"\0377"
@@ -66,15 +68,63 @@ pane = ("pane.py", "open", "--role", "write", "--title", "Worker", "--cols", "16
 
 
 class Cp1252OutputCheck(unittest.TestCase):
-    def run_cli(self, command, value, stdout=subprocess.PIPE):
+    def run_cli(self, command, value, stdout=subprocess.PIPE, *, extra_env=None,
+                handlers=("strict", "strict"), exit_code=0):
         done = subprocess.run(
-            [sys.executable, "-I", "-c", cp1252_cli, str(scripts / command[0]), *command[1:]],
-            cwd=scratch, env=dict(env, TEST_VALUE=value), stdout=stdout,
+            [sys.executable, "-I", "-c", cp1252_cli, *handlers,
+             str(scripts / command[0]), *command[1:]],
+            cwd=scratch, env=dict(env, TEST_VALUE=value, **(extra_env or {})), stdout=stdout,
             stderr=subprocess.PIPE, timeout=15,
         )
         self.assertNotIn(b"UnicodeEncodeError", done.stderr)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return done.stdout
+        self.assertEqual(done.returncode, exit_code, done.stderr)
+        return done.stderr if exit_code else done.stdout
+
+    def other_cli(self, name, character, value, *flags, **kwargs):
+        marker = "marker-" + character
+        if name == "init.py":
+            command = (name, "plan", "--mode", "organic", "--target", str(scratch / (marker + ".md")))
+        elif name == "install_check.py":
+            child_env = {**env, "PATH": str(scratch)}
+            return self.run_cli((name, *flags), value, extra_env=child_env, **kwargs)
+        elif name == "surface.py":
+            spec = scratch / "spec.md"
+            spec.write_text(f"## Allowed edit surfaces\n{marker}.md\n", encoding="utf-8")
+            command = (name, "check", str(spec))
+        else:
+            return self.run_cli((name, *flags), value, extra_env={"CODEX_THREAD_ID": marker}, **kwargs)
+        return self.run_cli(command, value, **kwargs)
+
+    def test_other_clis_replace_unencodable_text(self):
+        for name in ("init.py", "install_check.py", "surface.py", "context.py"):
+            with self.subTest(name=name):
+                self.assertIn(b"marker-?", self.other_cli(name, "\u23f0", clock))
+
+    def test_other_clis_keep_encodable_bytes_and_nonraising_handlers(self):
+        for name in ("init.py", "install_check.py", "surface.py", "context.py"):
+            with self.subTest(name=name):
+                self.assertIn(b"marker-\xe9", self.other_cli(name, "\xe9", accent))
+                self.assertIn(rb"marker-\u23f0", self.other_cli(
+                    name, "\u23f0", clock, handlers=("backslashreplace", "ignore"),
+                ))
+
+    def test_init_error_preserves_stderr_handler(self):
+        target = scratch / "marker-\u23f0"
+        target.mkdir()
+        command = ("init.py", "plan", "--target", str(target))
+        for handler, expected in (("strict", b"marker-?"), ("backslashreplace", rb"marker-\u23f0")):
+            with self.subTest(handler=handler):
+                stderr = self.run_cli(command, clock, handlers=("strict", handler), exit_code=2)
+                self.assertIn(expected + b" is not a regular file", stderr)
+
+    def test_other_clis_preserve_original_json_characters(self):
+        output = self.other_cli("install_check.py", "\u23f0", clock, "--json")
+        self.assertIn(rb"marker-\u23f0", output)
+        orca = next(row for row in json.loads(output.decode("ascii"))["installs"] if row["runtime"] == "orca")
+        self.assertEqual(orca["plugin_error"], "plugin refused: marker-\u23f0")
+        output = self.other_cli("context.py", "\u23f0", clock, "--json")
+        self.assertIn(rb"marker-\u23f0", output)
+        self.assertIn("no rollout for thread marker-\u23f0", json.loads(output.decode("ascii"))["reason"])
 
     def test_pane_replaces_unencodable_title_errors(self):
         for value in (invalid, clock):
