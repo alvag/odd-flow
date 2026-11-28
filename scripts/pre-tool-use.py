@@ -130,20 +130,27 @@ def program_name(word):
     return name.removesuffix(".exe").removesuffix(".cmd")
 
 
+def uncontinued_word(raw_word):
+    """Drop unquoted line continuations without dequoting shell syntax."""
+    if "\\\n" not in raw_word:
+        return raw_word
+    return WORD_PART.sub(lambda part: "" if part[0] == "\\\n" else part[0], raw_word)
+
+
 def posix_prefix_end(raw_words, start=0):
     """Skip shell syntax prefixes, not assignments or executable wrappers."""
-    while start < len(raw_words) and (word := raw_words[start]) in POSIX_PREFIXES:
+    while start < len(raw_words) and (word := uncontinued_word(raw_words[start])) in POSIX_PREFIXES:
         start += 1
         if word == "time":
-            if start < len(raw_words) and raw_words[start] == "-p":
+            if start < len(raw_words) and uncontinued_word(raw_words[start]) == "-p":
                 start += 1
-            if start < len(raw_words) and raw_words[start] == "--":
+            if start < len(raw_words) and uncontinued_word(raw_words[start]) == "--":
                 start += 1
         elif word == "function":
             start += 1  # Skip the function name, not the body.
         elif (word == "coproc" and start + 1 < len(raw_words)
-              and re.fullmatch(r"[a-zA-Z_]\w*", raw_words[start])
-              and raw_words[start + 1] in {"{", "if", "while", "until", "for", "case"}):
+              and re.fullmatch(r"[a-zA-Z_]\w*", uncontinued_word(raw_words[start]))
+              and uncontinued_word(raw_words[start + 1]) in {"{", "if", "while", "until", "for", "case"}):
             start += 1
     return start
 
@@ -269,7 +276,10 @@ def resolved_command_launch(words, raw, directory_changed, scan, location, *,
                         # An attached option name must not consume the script operand.
                         if program in {"zsh", "ksh", "dash", "sh"} and index < len(arg):
                             break
-                        next(options, None)
+                        opt_value = next(options, None)
+                        if opt_value and opt_value[1]:
+                            nested_script = True
+                            break
                     if arg[0] == "-" and flag == "c":
                         nested_script = True
                         break
@@ -407,7 +417,7 @@ def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed
         # Pattern delimiters are not subshell parentheses or pipelines.
         if cases and cases[-1] == "pattern_word":
             if kind == "operator" and value == "|":
-                cases[-1] = "pattern"
+                cases[-1] = "pattern_alt"
                 continue
             if kind == "operator" and value == ")":
                 cases[-1] = "body"
@@ -420,8 +430,9 @@ def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed
                 saved_word, saved_raw_word, start = pattern_word
                 append_word(saved_word, saved_raw_word)
         if kind == "redirect":
-            if cases and cases[-1] == "pattern":
-                cases.pop()
+            if cases and cases[-1] in {"subject", "in", "pattern", "pattern_alt"}:
+                if cases.pop() in {"subject", "in"} and substitution:
+                    raise LaunchError("cannot parse the orchestration launch after a redirection in a case header")
             redirected = True
             seen_redirection = True
             stdin_redirect |= value.startswith(("<", "0<"))
@@ -432,7 +443,8 @@ def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed
                     raise LaunchError("cannot parse the orchestration launch arguments")
                 return
             raw_word = command[token.start():pos]
-            if not redirected and cases and cases[-1] == "in" and raw_word != "in":
+            keyword = uncontinued_word(raw_word)
+            if not redirected and cases and cases[-1] == "in" and keyword != "in":
                 # An invalid case header must not consume later commands.
                 cases.pop()
             if redirected:
@@ -445,25 +457,36 @@ def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed
                 raw_words.clear()
                 scope_positions.clear()
                 seen_redirection = False
-            elif not words and raw_word == "esac" and cases:
+            elif (keyword == "esac" and not words and not seen_redirection
+                  and cases and cases[-1] in {"pattern", "body"}):
                 cases.pop()
-            elif cases and cases[-1] == "pattern":
+            elif cases and cases[-1] in {"pattern", "pattern_alt"}:
                 cases[-1] = "pattern_word"
                 pattern_word = word, raw_word, token.start()
             else:
-                if raw_word == "case" and not seen_redirection:
-                    if all(w in POSIX_PREFIXES for w in raw_words):
+                if keyword == "case" and not seen_redirection:
+                    prefixes = [uncontinued_word(w) for w in raw_words]
+                    if all(w in POSIX_PREFIXES for w in prefixes):
                         cases.append("subject")
-                    elif (substitution and raw_words[-2:-1] == ["coproc"]
-                          and re.fullmatch(r"[a-zA-Z_]\w*", raw_words[-1])
-                          and all(w in POSIX_PREFIXES for w in raw_words[:-2])):
-                        raise LaunchError("cannot parse the orchestration launch inside a named coproc case substitution")
+                    elif substitution:
+                        if (prefixes[-2:-1] == ["coproc"] and re.fullmatch(r"[a-zA-Z_]\w*", prefixes[-1])
+                                and all(w in POSIX_PREFIXES for w in prefixes[:-2])):
+                            raise LaunchError("cannot parse the orchestration launch inside a named coproc case substitution")
+                        option_start = len(prefixes)
+                        while option_start and prefixes[option_start - 1].startswith("-"):
+                            option_start -= 1
+                        if (0 < option_start < len(prefixes) and prefixes[option_start - 1] == "time"
+                                and all(w in POSIX_PREFIXES for w in prefixes[:option_start - 1])):
+                            raise LaunchError("cannot parse the orchestration launch inside a time case substitution with options")
                 append_word(word, raw_word)
         elif kind == "operator":
             if cases and cases[-1] in {"subject", "in"} and value != "\n":
                 cases.pop()
-            if cases and cases[-1] == "pattern":
-                if value in {"(", "\n"}:
+            if cases and cases[-1] in {"pattern", "pattern_alt"}:
+                if value == "(":
+                    cases[-1] = "pattern_alt"
+                    continue
+                if value == "\n":
                     continue
                 cases.pop()
             if value == "\n" and stdin_pipe and not words and not stdin_redirect:

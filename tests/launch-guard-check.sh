@@ -525,6 +525,53 @@ class LaunchGuardCheck(unittest.TestCase):
                 self.deny("linux", command, hint)
         self.allow("linux", f"X=$(case a in a)case b in b)({absolute});; esac;; esac)")
 
+    def test_case_header_redirection_keeps_later_launches_visible(self):
+        for header in ("case < /dev/null a in a)", "case a < /dev/null in a)"):
+            with self.subTest(header=header):
+                command = f'X="$({header}\norca orchestration $v --spec-file bad.md\necho "hello)"'
+                self.deny("linux", command, "cannot parse the orchestration launch after a redirection in a case header")
+
+    def test_time_options_before_case_in_substitutions_fail_closed(self):
+        for options in ("-p", "--", "-other", "-p --"):
+            with self.subTest(options=options):
+                command = f'X="$(time {options} case a in a) orca orchestration $v --spec-file bad.md;; esac)"'
+                self.deny("linux", command, "cannot parse the orchestration launch inside a time")
+                self.deny("linux", command, "Write the launch as a plain command")
+        self.allow("linux", 'X="$(time -p orca orchestration check --json)"')
+        self.allow("linux", "time -p case a in a) orca orchestration check --json;; esac")
+
+    def test_dynamic_shell_option_values_may_supply_script_operands(self):
+        for shell in ("bash", "dash", "sh"):
+            flags = ("-o", "+o", "-O", "+O") if shell == "bash" else ("-o", "+o")
+            for flag in flags:
+                with self.subTest(shell=shell, flag=flag):
+                    self.deny("linux", f'echo orchestration; x="errexit /tmp/e.sh"; {shell} {flag} $x',
+                              nested_hint)
+        self.allow("linux", "echo orchestration; bash -o errexit")
+        self.allow("linux", "bash -o errexit script.sh")
+
+    def test_esac_only_closes_at_a_case_boundary(self):
+        for head in ("case a in a|esac)", "case a in (esac)",
+                     "case b in a) > /dev/null esac;; b)"):
+            with self.subTest(head=head):
+                command = f'''X="$({head} orca orchestration 'task-create' --spec-file bad.md;; esac)"'''
+                self.deny("linux", command, "spec file 'bad.md'")
+        self.allow("linux", 'X="$(case a in esac); $(case a in a) echo orchestration;; esac)"')
+
+    def test_unquoted_line_continuations_in_shell_keywords(self):
+        continuation = "\\\n"
+        for keyword, split in (("case", 2), ("in", 1), ("esac", 2), ("coproc", 3), ("time", 2)):
+            with self.subTest(keyword=keyword):
+                prefix = f"{keyword} " if keyword in {"coproc", "time"} else ""
+                header = f"{prefix}case a in a)"
+                command = f'''X="$({header} orca orchestration 'task-create' --spec-file bad.md;; esac)"'''
+                folded = keyword[:split] + continuation + keyword[split:]
+                self.deny("linux", command.replace(keyword, folded), "spec file 'bad.md'")
+        self.deny("linux", f"ti{continuation}me bash -c 'echo orchestration'", nested_hint)
+        self.allow("linux", f'X="$(ca{continuation}se a i{continuation}n es{continuation}ac)"; '
+                   f"orca {continuation}orchestration check --json")
+        self.allow("linux", f'''X="$(case a in 'es{continuation}ac'|a) echo orchestration;; esac)"''')
+
     def test_shells_eval_and_compound_prefixes_are_checked(self):
         for shell in ("zsh", "dash", "ksh"):
             with self.subTest(shell=shell):
