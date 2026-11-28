@@ -19,7 +19,14 @@ EDIT_PATH_FIELDS = {"Edit": "file_path", "Write": "file_path", "NotebookEdit": "
 LAUNCHES = {"task-create", "worker-start"}
 EVAL_COMMANDS = {"eval", "invoke-expression", "iex"}
 POSIX_SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
-NESTED_SHELLS = {"powershell", "pwsh", "cmd"} | POSIX_SHELLS | EVAL_COMMANDS
+POWERSHELLS = {"powershell", "pwsh"}
+NESTED_SHELLS = POWERSHELLS | {"cmd"} | POSIX_SHELLS | EVAL_COMMANDS
+SHELL_COMMAND_OPTIONS = {"-c", "-command", "/c"}
+POWERSHELL_FILE_OPTION = re.compile(r"-f(?:i(?:l(?:e)?)?)?(?:[:=].*)?", re.IGNORECASE)
+POWERSHELL_VALUE_OPTIONS = {
+    "-executionpolicy", "-workingdirectory", "-windowstyle", "-inputformat", "-outputformat",
+    "-configurationname", "-settingsfile", "-custompipename",
+}
 DIRECTORY_CHANGES = {"cd", "set-location", "push-location", "pop-location", "pushd", "popd", "sl", "chdir"}
 POSIX_PREFIXES = {"{", "!", "if", "then", "do", "else", "elif", "while", "until", "time", "function", "coproc"}
 COMMAND_WRAPPERS = {"env", "command", "exec", "builtin", "nohup", "nice", "timeout"}
@@ -44,14 +51,14 @@ VALUE_FLAGS = {
 # Tokenize the literal launch forms, not the evaluated shell program. Keep quoted
 # operators and newlines inside their words, and never run a command to find a spec.
 ANSI_C_QUOTE = r"\$'(?:\\[\s\S]|[^'\\])*'"
-WORD_FRAGMENT = re.compile(rf"""(?:{ANSI_C_QUOTE}|'[^']*'|\\[\s\S]|\$(?!\()|[^\s;&|()<>'"`\\$])+|\$\(|""" r'["`]')
+WORD_FRAGMENT = re.compile(rf"""(?:\$\$|{ANSI_C_QUOTE}|'[^']*'|\\[\s\S]|\$(?!\()|[^\s;&|()<>'"`\\$])+|\$\(|""" r'["`]')
 SHELL_TOKEN = re.compile(
     r"""(?P<space>[ \t]+|\\\n)|(?P<comment>\#[^\n]*)|"""
     r"""(?P<redirect>[0-9]*(?:<<<|<<-?|<>|>>|>&|<&|>\||[<>]))|"""
     r"""(?P<operator>;;&|;;|;&|&&|\|\||\|&|[\n;&|()])|"""
     rf"(?P<word>{WORD_FRAGMENT.pattern})"
 )
-WORD_PART = re.compile(rf"""{ANSI_C_QUOTE}|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[\s\S]|(?:[^'"\\$]|\$(?!'))+""")
+WORD_PART = re.compile(rf"""\$\$|{ANSI_C_QUOTE}|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[\s\S]|(?:[^'"\\$]|\$(?!['$]))+""")
 DOUBLE_QUOTE_PART = re.compile(r"\\[$`\"\\\n]|(?P<expansion>[$`])")
 QUOTED_FRAGMENT = re.compile(r'\\[\s\S]|\$\(|["`]|[^"`\\$]+|\$')
 BACKTICK_BODY = re.compile(r'((?:\\[\s\S]|[^\\`])*)`')
@@ -186,7 +193,8 @@ def command_launch(words, raw, directory_changed, scan, *, posix=False,
     start, wrapper_cwd, reparses = command_start(words, posix=posix)
     program = program_name(words[start][0]) if start < len(words) else ""
     nested_script = (reparses or program in EVAL_COMMANDS
-                     or (posix and start < len(words) and words[start][0] in {".", "source"}))
+                     or (start < len(words) and words[start][0] == ".")
+                     or (posix and start < len(words) and words[start][0] == "source"))
     nested_launch = False
     if program in NESTED_SHELLS:
         args = [word for word, _ in words[start + 1:]]
@@ -205,8 +213,8 @@ def command_launch(words, raw, directory_changed, scan, *, posix=False,
                     continue
                 for index, flag in enumerate(arg[1:], 2):
                     if flag == "o" or (program == "bash" and flag == "O"):
-                        # Zsh accepts an attached option name; Bash takes a separate word.
-                        if program == "zsh" and index < len(arg):
+                        # Zsh and ksh accept an attached option name; Bash takes a separate word.
+                        if program in {"zsh", "ksh"} and index < len(arg):
                             break
                         next(options, None)
                     if arg[0] == "-" and flag == "c":
@@ -214,11 +222,18 @@ def command_launch(words, raw, directory_changed, scan, *, posix=False,
                         break
                 if nested_script:
                     break
+        elif program in POWERSHELLS:
+            options = iter(args)
+            for arg in options:
+                option = arg.casefold()
+                if (option in SHELL_COMMAND_OPTIONS or POWERSHELL_FILE_OPTION.fullmatch(arg)
+                        or not arg.startswith("-")):
+                    nested_script = True
+                    break
+                if option in POWERSHELL_VALUE_OPTIONS:
+                    next(options, None)
         else:
-            script_options = {"-c", "-command", "/c"}
-            if program in {"pwsh", "powershell"}:
-                script_options |= {"-file", "-f"}
-            nested_script |= any(arg.casefold() in script_options for arg in args)
+            nested_script |= any(arg.casefold() in SHELL_COMMAND_OPTIONS for arg in args)
         nested_launch = bool(ORCHESTRATION_ARG.search(command_line) and NESTED_LAUNCH_ARG.search(command_line))
     if nested_script:
         scan.nested_script = True
@@ -345,7 +360,8 @@ def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed
             elif cases and cases[-1] == "pattern":
                 continue
             else:
-                if value == "case" and word[0] == "case" and all(w in POSIX_PREFIXES for w, _ in words):
+                if (value == "case" and word[0] == "case"
+                        and command_start(words + [word], posix=True)[0] == len(words)):
                     cases.append("subject")
                 # Only a scope spelt contiguously can account for a raw occurrence.
                 if word[0] == "orchestration" and "orchestration" in command[token.start():pos]:
@@ -440,7 +456,10 @@ def powershell_launches(command, *, scan):
         if value == "--%" or (kind == "bare" and value.startswith("~")):
             raise LaunchError(error)
         if kind == "bare" and value.startswith("-") and not value.startswith("--") and "." in value:
-            raise LaunchError(error)
+            program, _, _ = command_start(words, posix=False)
+            if (program >= len(words) or program_name(words[program][0]) not in POWERSHELLS
+                    or not POWERSHELL_FILE_OPTION.fullmatch(value)):
+                raise LaunchError(error)
         if value.endswith("\\") and any(char.isspace() for char in value):
             raise LaunchError(error)
         words.append((value, False))

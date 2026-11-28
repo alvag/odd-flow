@@ -117,6 +117,13 @@ class LaunchGuardCheck(unittest.TestCase):
         for verb, hint in (("$v", verb_hint), ('"task-create"', "--spec-file")):
             with self.subTest(verb=verb):
                 self.deny("linux", f"{prefix}orca orchestration {verb} --spec-file bad.md", hint)
+        for command, hint in (
+            (r": $$'\'; orca orchestration 'task-create' --spec-file bad.md", "--spec-file"),
+            (r": $$'\'; orca orchestration $v --spec-file 'bad.md'", verb_hint),
+            (r": $$$'\''; orca orchestration 'task-create' --spec-file bad.md", "--spec-file"),
+        ):
+            with self.subTest(command=command):
+                self.deny("linux", command, hint)
 
     def test_substitution_before_single_quotes_stays_dynamic(self):
         hook = runpy.run_path(str(script))
@@ -129,6 +136,12 @@ class LaunchGuardCheck(unittest.TestCase):
 
     def test_named_coproc_keeps_the_command_visible(self):
         self.deny("linux", "coproc MYPROC { orca orchestration $v --spec-file bad.md; }", verb_hint)
+        for command in (
+            'X="$(coproc MYPROC case a in a) orca orchestration $v --spec-file bad.md;; esac)"',
+            "coproc MYPROC if orca orchestration $v --spec-file bad.md; then :; fi",
+        ):
+            with self.subTest(command=command):
+                self.deny("linux", command, verb_hint)
 
     def test_bundled_shell_flags_are_checked(self):
         for command in (
@@ -151,11 +164,20 @@ class LaunchGuardCheck(unittest.TestCase):
 
     def test_script_files_are_checked(self):
         staged = """printf 'orca orchestration "task-create" --spec-file bad.md\\n' > /tmp/s.sh"""
+        ps_staged = "Set-Content s.ps1 'orca orchestration ''task-create'' --spec-file bad.md'"
         for reader, command in (
             *(("linux", f"{staged}; {invoker} /tmp/s.sh")
-              for invoker in ("sh", "bash -e", "bash --", ".", "source")),
-            *((reader, f"Set-Content s.ps1 'orca orchestration ''task-create'' --spec-file bad.md'; {invoker} s.ps1")
+              for invoker in ("sh", "bash -e", "bash --", ".", "source",
+                              "ksh -oerrexit", "ksh +oerrexit", "ksh -eoerrexit")),
+            *((reader, f"{ps_staged}; {invoker} s.ps1")
               for reader in readers for invoker in ("pwsh -File", "powershell -File", "pwsh -f")),
+            *((reader, f"{ps_staged}; {invocation}") for reader in readers for invocation in (
+                "pwsh s.ps1", "powershell s.ps1", "pwsh -NoProfile s.ps1", "powershell.exe ./s.ps1",
+                "pwsh -fi s.ps1", "pwsh -FiL s.ps1", "pwsh -File:s", "pwsh -f:s",
+                "pwsh -File:s.ps1", "pwsh -f:s.ps1", "pwsh -fi:s.ps1", "pwsh -File=s.ps1",
+                "pwsh -ExecutionPolicy Bypass s.ps1",
+            )),
+            *(("win32", f"{ps_staged}; {invocation}") for invocation in (r". .\s.ps1", ". s.ps1")),
         ):
             with self.subTest(reader=reader, command=command):
                 self.deny(reader, command, nested_hint)
@@ -170,9 +192,20 @@ class LaunchGuardCheck(unittest.TestCase):
             f"{absolute} || bash -O extglob",
             f"{absolute} || zsh -onoclobber",
             f"{absolute} || bash --",
+            f"{absolute} || ksh -onoclobber",
+            f"{absolute} || ksh +o noclobber",
         ):
             with self.subTest(command=command):
                 self.allow("linux", command)
+        for reader in readers:
+            for options in (
+                "-Version", "--version", "-Help", "-NoProfile", "-SSHServerMode",
+                "-ExecutionPolicy Bypass", "-WorkingDirectory dir", "-WindowStyle Hidden",
+                "-InputFormat Text", "-OutputFormat Text", "-ConfigurationName name",
+                "-SettingsFile config.psd1", "-CustomPipeName name",
+            ):
+                with self.subTest(reader=reader, options=options):
+                    self.allow(reader, f"{absolute}; pwsh {options}")
 
     def test_documented_launches_and_literal_other_verbs(self):
         task = relative + " --environment local --task-title 'T1 write: example' --json"
