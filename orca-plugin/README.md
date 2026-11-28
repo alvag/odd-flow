@@ -187,18 +187,32 @@ relative `ODD_FLOW_STATE_DIR`. The `worker-tokens` directory must be a real
 directory (not a symlink), mode `0700`, and owned by the running user.
 The ODD Flow Orca plugin checks ownership on platforms that expose the user ID.
 On Windows, `worker-tokens` must be a real directory (not a symlink or
-junction) whose DACL allows only the current user, `SYSTEM` (`S-1-5-18`), and
-`Administrators` (`S-1-5-32-544`), and the plugin never modifies ACLs. If a
-non-default ACL blocks issuance, reset it from `cmd.exe` with:
+junction), be owned by the current user, and have a DACL that allows access
+only to the current user, `SYSTEM` (`S-1-5-18`), and `Administrators`
+(`S-1-5-32-544`). The plugin never modifies ACLs. To fix ownership and reset
+permissions, replace the example path with your existing `worker-tokens`
+directory. Run the commands as the account that issues tokens; if access is
+denied, open an elevated shell as that same account. In interactive `cmd.exe`:
 
 ```cmd
-icacls <dir> /inheritance:r /grant:r "%USERNAME%:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+set "TOKEN_DIR=C:\path\to\worker-tokens"
+for /f "tokens=2 delims=," %S in ('"%SystemRoot%\System32\whoami.exe" /user /fo csv /nh') do (
+    icacls "%TOKEN_DIR%" /setowner "*%~S" && icacls "%TOKEN_DIR%" /reset && icacls "%TOKEN_DIR%" /inheritance:r /grant:r "*%~S:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+)
 ```
 
 Or in PowerShell:
 
 ```powershell
-icacls <dir> /inheritance:r /grant:r "$($env:USERNAME):(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+$dir = 'C:\path\to\worker-tokens'
+$sid = (& "$env:SystemRoot\System32\whoami.exe" /user /fo csv /nh | ConvertFrom-Csv -Header Account,SID).SID
+if ($sid -notmatch '^S-1-[0-9-]+$') { throw 'Could not determine the current user SID.' }
+icacls $dir /setowner "*$sid"
+if ($LASTEXITCODE -ne 0) { throw 'Could not set worker-tokens ownership.' }
+icacls $dir /reset
+if ($LASTEXITCODE -ne 0) { throw 'Could not reset worker-tokens permissions.' }
+icacls $dir /inheritance:r /grant:r "*${sid}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+if ($LASTEXITCODE -ne 0) { throw 'Could not grant worker-tokens permissions.' }
 ```
 
 If the plugin cannot issue a token, it leaves the prompt unchanged and logs
