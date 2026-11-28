@@ -154,6 +154,12 @@ class CodexPreToolUseCheck(unittest.TestCase):
         self.patch(body, "code.py", agent_type="write", model="worker-model")
 
     def test_literal_orca_writer_launches_in_both_modes(self):
+        inline_launch = f"orca orchestration worker-start --spec={shlex.quote(valid)}"
+        valid_launch = inline_launch
+        if sys.platform == "win32":
+            valid_launch = "orca orchestration worker-start --spec-file 'valid spec.md'"
+            self.check("Bash", {"command": inline_launch}, "--spec-file")
+
         for session in ("parent", "organic"):
             with self.subTest(session=session):
                 self.check("Bash", {"command": "orca orchestration task-create --spec-file invalid.md"},
@@ -162,8 +168,7 @@ class CodexPreToolUseCheck(unittest.TestCase):
                            session=session)
                 self.check("Bash", {"command": f"orca orchestration worker-start --spec {shlex.quote(writer)}"},
                            "Allowed edit surfaces", session=session)
-                self.check("Bash", {"command": f"orca orchestration worker-start --spec={shlex.quote(valid)}"},
-                           session=session)
+                self.check("Bash", {"command": valid_launch}, session=session)
         self.check("Bash", {"command": "orca orchestration worker-start --task existing"})
         self.check("Bash", {"command": "printf x > code.py"})
 
