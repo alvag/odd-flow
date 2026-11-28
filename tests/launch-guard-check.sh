@@ -156,6 +156,62 @@ class LaunchGuardCheck(unittest.TestCase):
             with self.subTest(command=command):
                 self.deny("linux", command, hint)
 
+    def test_quoted_case_prefixes_keep_later_launches_visible(self):
+        dynamic = 'orca orchestration $v --spec-file bad.md'
+        literal = 'orca orchestration "task-create" --spec-file bad.md'
+        for prefix, invocation, hint in (
+            ("'coproc' MYPROC case a in", dynamic, verb_hint),
+            ("'coproc' MYPROC case a in", literal, "spec file 'bad.md'"),
+            ("'coproc' MYPROC case a in", f"bash -c '{literal}'", nested_hint),
+            ("'function' f case a in", dynamic, verb_hint),
+            ("'function' f case a in", literal, "spec file 'bad.md'"),
+            ("time '-p' case a in", dynamic, verb_hint),
+            ("time '-p' case a in", literal, "spec file 'bad.md'"),
+            ("time '--' case a in", dynamic, verb_hint),
+        ):
+            with self.subTest(prefix=prefix, invocation=invocation):
+                self.deny("linux", f"{prefix}; {invocation}", hint)
+
+        for keyword, rest in (
+            ("coproc", "MYPROC case a in"), ("function", "f case a in"),
+            ("time", "case a in"), ("case", "a in"),
+            *((keyword, "case a in") for keyword in ("!", "{", "if", "while", "until", "for", "select")),
+        ):
+            for spelling in (f"'{keyword}'", "\\" + keyword):
+                with self.subTest(spelling=spelling):
+                    self.deny("linux", f"{spelling} {rest}; {dynamic}", verb_hint)
+
+        for prefix in ('case"" a in', "case a 'in'", 'case a in""', r"case a \in",
+                       "coproc MYPROC 'case' a in", r"coproc MYPROC \case a in"):
+            with self.subTest(prefix=prefix):
+                self.deny("linux", f"{prefix}; {dynamic}", verb_hint)
+
+    def test_quoted_prefixes_preserve_conservative_launch_denials(self):
+        for prefix in (
+            "'if'", r"\if", "'function' f", "'time'", r"\time", "time '-p'", r"time \--",
+            "'FOO=1'", r"\FOO=1", "FOO='1'", "'env' 'FOO=1'", r"\env \FOO=1",
+        ):
+            with self.subTest(prefix=prefix):
+                self.deny("linux", f"{prefix} orca orchestration $v --spec-file bad.md", verb_hint)
+        self.deny("linux", """'if' bash -c 'orca orchestration "task-create" --spec-file bad.md'""", nested_hint)
+        self.deny("linux", f"'if' cd folder; {relative}", cwd_hint)
+
+    def test_unquoted_case_keywords_and_compound_prefixes_still_work(self):
+        invocation = 'orca orchestration $v --spec-file bad.md'
+        for command in (
+            f"coproc MYPROC case a in a) {invocation};; esac",
+            f"time -p case a in a) {invocation};; esac",
+            f"function f {{ {invocation}; }}",
+            f"if true; then {invocation}; fi",
+            f"for x in 1; do {invocation}; done",
+        ):
+            with self.subTest(command=command):
+                self.deny("linux", command, verb_hint)
+        for pattern in ("'esac'", 'esac""', r"\esac"):
+            with self.subTest(pattern=pattern):
+                self.allow("linux", f"X=$(case a in {pattern}|sh) ({absolute});; esac)")
+        self.allow("linux", "printf '%s\\n' case in esac")
+
     def test_bundled_shell_flags_are_checked(self):
         for command in (
             """bash -lc 'o=or""ca; v=task-""create; $o orchestration $v'""",
