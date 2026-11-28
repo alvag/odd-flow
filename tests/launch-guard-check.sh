@@ -227,6 +227,18 @@ class LaunchGuardCheck(unittest.TestCase):
                 with self.subTest(prefix=prefix, invocation=invocation):
                     self.deny("linux", f"{prefix} case a in\n{invocation}", hint)
 
+    def test_named_coproc_case_keeps_substitution_body_visible(self):
+        for invocation in ("""bash -c 'echo "$message" orchestration'""", "bash -c 'echo orchestration'"):
+            with self.subTest(invocation=invocation):
+                self.deny("linux", f'X="$(coproc job case a in a) {invocation};; esac)"', nested_hint)
+        self.deny("linux", 'X="$(coproc job case a in a) echo orchestration;; esac',
+                  "cannot parse the orchestration launch substitution")
+
+    def test_prefix_arguments_keep_newline_commands_visible(self):
+        for prefix in ("coproc job", "time --", "time -p", "function f"):
+            with self.subTest(prefix=prefix):
+                self.deny("linux", f"{prefix} case a in\nbash -c 'echo orchestration'", nested_hint)
+
     def test_repeated_time_options_before_case_keep_later_launches_visible(self):
         dynamic = 'orca orchestration $v --spec-file bad.md'
         literal = 'orca orchestration "task-create" --spec-file bad.md'
@@ -257,6 +269,36 @@ class LaunchGuardCheck(unittest.TestCase):
         ):
             with self.subTest(command=command):
                 self.deny("linux", command, hint)
+
+    def test_leading_redirection_before_case_keeps_newline_commands_visible(self):
+        for redirect in ("> /dev/null", "< /dev/null", "2>/dev/null", "2>&1", "<<<a"):
+            with self.subTest(redirect=redirect):
+                self.deny("linux", f"{redirect} case a in\nbash -c 'echo orchestration'", nested_hint)
+
+    def test_bash_startup_files_and_dynamic_shell_options_are_nested_scripts(self):
+        for option in ("--rcfile", "--init-file"):
+            for separator in ("=", " "):
+                with self.subTest(option=option, separator=separator):
+                    self.deny("linux", f"echo orchestration; bash {option}{separator}startup.sh -i",
+                              nested_hint)
+        for command in (
+            '''echo orchestration; f=c; bash -"$f" -s < notes.sh''',
+            """f=c; bash -"$f" 'echo orchestration'""",
+            '''opt=version; bash --"$opt" orchestration''',
+        ):
+            with self.subTest(command=command):
+                self.deny("linux", command, nested_hint)
+        for option in ("--version", "--norc", "--noprofile"):
+            with self.subTest(option=option):
+                self.allow("linux", f"echo orchestration; bash {option}")
+
+    def test_dash_and_sh_attached_option_names_leave_the_script_operand_visible(self):
+        for shell in ("dash", "sh"):
+            for sign in ("-", "+"):
+                with self.subTest(shell=shell, sign=sign):
+                    self.deny("linux", f"echo orchestration; {shell} {sign}oerrexit notes.sh", nested_hint)
+            with self.subTest(shell=shell):
+                self.allow("linux", f"echo orchestration; {shell} -o errexit")
 
     def test_bundled_shell_flags_are_checked(self):
         for command in (

@@ -248,8 +248,11 @@ def resolved_command_launch(words, raw, directory_changed, scan, location, *,
         command_line = " ".join(args)
         nested_script |= stdin_script
         if program in POSIX_SHELLS:
-            options = iter(args)
-            for arg in options:
+            options = iter(words[start + 1:])
+            for arg, dynamic in options:
+                if dynamic:
+                    nested_script = True
+                    break
                 if arg == "--":
                     nested_script |= next(options, None) is not None
                     break
@@ -257,11 +260,14 @@ def resolved_command_launch(words, raw, directory_changed, scan, location, *,
                     nested_script = True
                     break
                 if arg.startswith("--"):
+                    if program == "bash" and arg.partition("=")[0] in {"--rcfile", "--init-file"}:
+                        nested_script = True
+                        break
                     continue
                 for index, flag in enumerate(arg[1:], 2):
                     if flag == "o" or (program == "bash" and flag == "O"):
-                        # Zsh and ksh accept an attached option name; Bash takes a separate word.
-                        if program in {"zsh", "ksh"} and index < len(arg):
+                        # An attached option name must not consume the script operand.
+                        if program in {"zsh", "ksh", "dash", "sh"} and index < len(arg):
                             break
                         next(options, None)
                     if arg[0] == "-" and flag == "c":
@@ -372,6 +378,7 @@ def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed
     scope_positions = set()
     depth = int(substitution)
     redirected = False
+    seen_redirection = False
     stdin_redirect = stdin_pipe = False
     pipe_orchestration = False
     cases = []
@@ -392,6 +399,7 @@ def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed
         kind, value = token.lastgroup, token[0]
         if kind == "redirect":
             redirected = True
+            seen_redirection = True
             stdin_redirect |= value.startswith(("<", "0<"))
         elif kind == "word":
             word, pos = yield from launch_word(command, token.start(), directory_changed, scan)
@@ -412,13 +420,17 @@ def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed
                 words = []
                 raw_words.clear()
                 scope_positions.clear()
+                seen_redirection = False
             elif not words and raw_word == "esac" and cases:
                 cases.pop()
             elif cases and cases[-1] == "pattern":
                 continue
             else:
-                if raw_word == "case" and all(w in POSIX_PREFIXES for w in raw_words):
-                    cases.append("subject")
+                if raw_word == "case" and not seen_redirection:
+                    # Only substitutions need to disambiguate a pattern's ')' from their own.
+                    if (posix_prefix_end(raw_words + [raw_word]) == len(raw_words) if substitution
+                            else all(w in POSIX_PREFIXES for w in raw_words)):
+                        cases.append("subject")
                 # Only a scope spelt contiguously can account for a raw occurrence.
                 if word[0] == "orchestration" and "orchestration" in raw_word:
                     scope_positions.add(len(words))
@@ -432,6 +444,7 @@ def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed
                 if value == ")":
                     cases[-1] = "body"
                     start = pos
+                    seen_redirection = False
                     continue
                 if value in {"(", "|", "\n"}:
                     continue
@@ -456,6 +469,7 @@ def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed
             scope_positions.clear()
             start = pos
             redirected = False
+            seen_redirection = False
             stdin_redirect = False
             if cases and value in {";;", ";&", ";;&"}:
                 cases[-1] = "pattern"
