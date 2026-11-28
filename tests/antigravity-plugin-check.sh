@@ -29,6 +29,8 @@ env = {
     "CLAUDE_CODE_SESSION_ID": "wrong-claude-session",
     "CODEX_THREAD_ID": "wrong-codex-session",
 }
+if os.name == "nt":
+    env["SystemRoot"] = os.environ["SystemRoot"]
 
 
 def set_session_mode(mode):
@@ -138,7 +140,23 @@ class AntigravityPluginCheck(unittest.TestCase):
 
     def test_first_prompt_worker_marker(self):
         tokens = scratch / "worker-tokens"
-        tokens.mkdir(mode=0o700)
+        if os.name == "nt":
+            tokens.mkdir()
+            system32 = Path(os.environ["SystemRoot"]) / "System32"
+
+            def set_token_acl(*args):
+                subprocess.run([str(system32 / "icacls.exe"), str(tokens), *args],
+                               capture_output=True, timeout=10, check=True)
+
+            whoami = subprocess.run(
+                [str(system32 / "whoami.exe"), "/user", "/fo", "csv", "/nh"],
+                capture_output=True, timeout=10, check=True,
+            )
+            current_sid = whoami.stdout.strip().split(b'","')[1].rstrip(b'"').decode("ascii")
+            set_token_acl("/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F",
+                          "*S-1-5-32-544:(OI)(CI)F", f"*{current_sid}:(OI)(CI)F")
+        else:
+            tokens.mkdir(mode=0o700)
         hook_env = dict(env, ODD_FLOW_STATE_DIR=str(scratch), PLUGIN_DATA=str(scratch / "marker-data"),
                         ODD_ORCHESTRATOR_MODE="full-delegation")
         worker = ("You are a dispatched worker. Follow your spec's role rules, "
@@ -221,7 +239,10 @@ class AntigravityPluginCheck(unittest.TestCase):
 
         token = "0" * 32
         record = issue(token)
-        tokens.chmod(0o755)
+        if os.name == "nt":
+            set_token_acl("/grant", "*S-1-1-0:R")
+        else:
+            tokens.chmod(0o755)
         with self.subTest(scenario="loose-worker-tokens"):
             parent(marker_context("loose-worker-tokens", f"odd-flow-worker: review {token}"))
             self.assertTrue(record.is_file())

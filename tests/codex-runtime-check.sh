@@ -7,6 +7,11 @@ trap 'rm -rf -- "$tmp"' EXIT
 fail=0
 check() { if eval "$2"; then echo "ok $1"; else echo "FAIL $1"; fail=1; fi; }
 export HOME="$tmp/home" TMPDIR="$tmp"
+windows=$(python3 -I -c 'import os; print(os.name)') || exit 1
+if [ "$windows" = nt ]; then
+  USERPROFILE=$(cygpath -w "$HOME") || exit 1
+  export USERPROFILE
+fi
 unset CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID CODEX_SESSION_ID ORCA_PANE_KEY ODD_FLOW_HOME ODD_ORCHESTRATOR_MODE ODD_PROFILE PLUGIN_ROOT PLUGIN_DATA CLAUDE_PLUGIN_ROOT CLAUDE_PLUGIN_DATA
 mkdir -p "$HOME/.config/odd-flow"
 cat > "$HOME/.config/odd-flow/profiles.json" <<'EOF'
@@ -69,7 +74,36 @@ for rt in claude codex; do
   check "no data dir keeps coordinator [$rt]" '[[ "$(printf "%s\n" "{\"session_id\":\"n9\",\"prompt\":\"# Role: write\"}" | ODD_ORCHESTRATOR_MODE=full-delegation PLUGIN_ROOT="$root" python3 -I "$root/scripts/prompt-submit.py" "$@")" == *"odd-flow mode: full-delegation"* ]]'
 done
 export ODD_FLOW_STATE_DIR="$tmp"
-mkdir -m 700 "$ODD_FLOW_STATE_DIR/worker-tokens"
+windows_token_acl() {
+  python3 -I - "$1" "$2" <<'PYTHON'
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+action, state = sys.argv[1:]
+tokens = Path(state) / "worker-tokens"
+system32 = Path(os.environ["SystemRoot"]) / "System32"
+if action == "private":
+    tokens.mkdir(parents=True)
+    whoami = subprocess.run(
+        [str(system32 / "whoami.exe"), "/user", "/fo", "csv", "/nh"],
+        capture_output=True, timeout=10, check=True,
+    )
+    current_sid = whoami.stdout.strip().split(b'","')[1].rstrip(b'"').decode("ascii")
+    args = ["/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F",
+            "*S-1-5-32-544:(OI)(CI)F", f"*{current_sid}:(OI)(CI)F"]
+else:
+    args = ["/grant", "*S-1-1-0:R"]
+subprocess.run([str(system32 / "icacls.exe"), str(tokens), *args],
+               capture_output=True, timeout=10, check=True)
+PYTHON
+}
+if [ "$windows" = nt ]; then
+  windows_token_acl private "$ODD_FLOW_STATE_DIR" || exit 1
+else
+  mkdir -m 700 "$ODD_FLOW_STATE_DIR/worker-tokens"
+fi
 
 issue() {
   python3 -I - "$1" "$2" "$3" <<'PYTHON'
@@ -147,13 +181,22 @@ done
 
 token=00000000000000000000000000000000
 issue "$token" verify 0
-chmod 755 "$ODD_FLOW_STATE_DIR/worker-tokens"
+if [ "$windows" = nt ]; then
+  windows_token_acl loose "$ODD_FLOW_STATE_DIR" || exit 1
+else
+  chmod 755 "$ODD_FLOW_STATE_DIR/worker-tokens"
+fi
 out=$(marker_prompt loose-worker-tokens "odd-flow-worker: verify $token")
 check "loose worker-tokens directory leaves Codex coordinator context" '[[ "$out" == "odd-flow mode: full-delegation"* ]]'
 check "loose worker-tokens directory keeps the Codex token record" '[ -f "$ODD_FLOW_STATE_DIR/worker-tokens/$(sha "$token")" ]'
 
 printf 'export const value: number = 1;\n' > "$tmp/type-strip-probe.ts"
-if node --input-type=module -e 'await import(process.argv[1])' "$tmp/type-strip-probe.ts" >/dev/null 2>&1; then
+if node --input-type=module -e 'import { pathToFileURL } from "node:url"; await import(pathToFileURL(process.argv[1]))' "$tmp/type-strip-probe.ts" >/dev/null 2>&1; then
+  if [ "$windows" = nt ]; then
+    for runtime in claude codex antigravity; do
+      windows_token_acl private "$tmp/cross-side-$runtime" || exit 1
+    done
+  fi
   python3 -I - "$root" "$tmp" <<'PYTHON'
 import hashlib
 import json

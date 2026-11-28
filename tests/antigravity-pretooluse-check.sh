@@ -23,8 +23,16 @@ temp = scratch / "temp"
 profiles = scratch / "profiles"
 for directory in (workspace / "odd/tasks", workspace / "src", temp, profiles):
     directory.mkdir(parents=True)
-(workspace / "src/link.md").symlink_to(workspace / "src/code.py")
-(workspace / "odd/tasks/link.md").symlink_to(workspace / "src/code.py")
+probe = scratch / "symlink-probe"
+try:
+    os.symlink(scratch / "symlink-target", probe)
+except OSError as error:
+    if os.name != "nt" or getattr(error, "winerror", None) != 1314:
+        raise
+    symlink_skip = "symlinks require elevated privilege on Windows (WinError 1314)"
+else:
+    probe.unlink()
+    symlink_skip = None
 env = {
     "PATH": os.environ["PATH"], "HOME": str(scratch), "TMPDIR": str(temp),
     "PLUGIN_DATA": str(scratch / "data"), "ODD_FLOW_HOME": str(profiles),
@@ -118,6 +126,11 @@ class PreInvocationCheck(unittest.TestCase):
 
 
 class PreToolUseCheck(unittest.TestCase):
+    def require_symlinks(self):
+        if symlink_skip:
+            print(f"SKIP {self._testMethodName}: {symlink_skip}", flush=True)
+            self.skipTest(symlink_skip)
+
     def check(self, name, args, decision="allow", *reason, conversation="parent", **payload):
         entry, = hooks["PreToolUse"]
         self.assertIn("matcher", entry)
@@ -148,12 +161,17 @@ class PreToolUseCheck(unittest.TestCase):
             self.check(tool, {field: "../odd/tasks/new.md"})
             self.check(tool, {field: "code.py"}, "deny", "bounded writer")
             self.check(tool, {field: str(temp / "x.txt")})
-        self.check("write_file", {"Path": "link.md"}, "deny")
-        self.check("write_file", {"Path": "../odd/tasks/link.md"}, "deny")
         self.check("edit_file", {"Path": "code.py"}, "deny", cwd=None)
         self.check("write_file", {}, "deny")
         external = "/odd-flow-fixture-external/denied.txt"
         self.check("write_file", {"Path": external}, "force_ask", "named the file", "exact diff")
+
+    def test_closed_parent_symlink_paths(self):
+        self.require_symlinks()
+        (workspace / "src/link.md").symlink_to(workspace / "src/code.py")
+        (workspace / "odd/tasks/link.md").symlink_to(workspace / "src/code.py")
+        self.check("write_file", {"Path": "link.md"}, "deny")
+        self.check("write_file", {"Path": "../odd/tasks/link.md"}, "deny")
 
     def test_git_workspace_path_without_cwd_uses_git_top_level(self):
         entry, = hooks["PreToolUse"]
@@ -206,6 +224,7 @@ class PreToolUseCheck(unittest.TestCase):
         self.assertEqual(run_hook(command, unrelated), {"decision": "allow"})
 
     def test_workspace_symlink_to_external_and_temp_denied(self):
+        self.require_symlinks()
         (workspace / "src/link_tmp.txt").symlink_to(temp / "x.txt")
         (workspace / "src/link_ext.txt").symlink_to("/odd-flow-fixture-external/denied.txt")
         (workspace / "odd/tasks/link_ext.md").symlink_to("/odd-flow-fixture-external/denied.txt")
@@ -219,8 +238,14 @@ class PreToolUseCheck(unittest.TestCase):
         run_hook(marker_hook["command"], {"conversationId": "worker",
                  "lastUserInput": "# Role: write", "invocationNum": 0})
         self.check("write_file", {"Path": "code.py"}, conversation="worker")
-        broken = dict(env, ODD_FLOW_HOME=str(scratch / "missing" / "file"))
-        (scratch / "missing").write_text("not a directory")
+        if os.name == "nt":
+            broken_profiles = scratch / "invalid-profiles"
+            broken_profiles.mkdir()
+            (broken_profiles / "profiles.json").write_text("not JSON")
+        else:
+            broken_profiles = scratch / "missing" / "file"
+            broken_profiles.parent.write_text("not a directory")
+        broken = dict(env, ODD_FLOW_HOME=str(broken_profiles))
         entry, = hooks["PreToolUse"]
         hook, = entry["hooks"]
         output = run_hook(hook["command"], {

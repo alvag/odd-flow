@@ -5,7 +5,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 T=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'rm -rf -- "$T"' EXIT
 echo "Scratch: $T"
-env -i PATH="$PATH" python3 -I -B - "$ROOT" "$T" <<'PY'
+env -i PATH="$PATH" SystemRoot="${SystemRoot:-${SYSTEMROOT:-}}" python3 -I -B - "$ROOT" "$T" <<'PY'
 import hashlib
 import importlib.util
 import json
@@ -31,6 +31,8 @@ env = {
     "ODD_FLOW_HOME": str(profiles),
     "ODD_FLOW_STATE_DIR": str(scratch),
 }
+if os.name == "nt":
+    env["SystemRoot"] = os.environ["SystemRoot"]
 (profiles / "profiles.json").write_text('{"default":"A","profiles":{"A":{}}}')
 subprocess.run(["git", "init", "-q", str(workspace)], env=env, check=True)
 subprocess.run(
@@ -39,7 +41,16 @@ subprocess.run(
     env={**env, "CLAUDE_CODE_SESSION_ID": "parent"}, check=True, capture_output=True,
 )
 (workspace / "odd/tasks/nested").mkdir(parents=True)
-(workspace / "odd/tasks/link.md").symlink_to(workspace / "src/code.py")
+probe = scratch / "symlink-probe"
+try:
+    os.symlink(scratch / "symlink-target", probe)
+except OSError as error:
+    if os.name != "nt" or getattr(error, "winerror", None) != 1314:
+        raise
+    symlink_skip = "symlinks require elevated privilege on Windows (WinError 1314)"
+else:
+    probe.unlink()
+    symlink_skip = None
 
 failed = 0
 
@@ -103,7 +114,62 @@ for session, first in (
 check("S4 a role on a later line does not mark a session", prompt("not-role", "Hello\n# Role: write"))
 check("S4 non-worker remains guarded", edit("code", session="not-role", **full), "deny")
 tokens = scratch / "worker-tokens"
-tokens.mkdir(mode=0o700)
+if os.name == "nt":
+    tokens.mkdir()
+    system32 = Path(env["SystemRoot"]) / "System32"
+    whoami = subprocess.run(
+        [str(system32 / "whoami.exe"), "/user", "/fo", "csv", "/nh"],
+        capture_output=True, timeout=10, check=True,
+    )
+    current_sid = whoami.stdout.strip().split(b'","')[1].rstrip(b'"').decode("ascii")
+
+    def set_token_acl(*args):
+        subprocess.run([str(system32 / "icacls.exe"), str(tokens), *args],
+                       capture_output=True, timeout=10, check=True)
+
+    set_token_acl("/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F",
+                  "*S-1-5-32-544:(OI)(CI)F", f"*{current_sid}:(OI)(CI)F")
+else:
+    tokens.mkdir(mode=0o700)
+
+# Windows cannot create POSIX permission or ownership fixtures. Inject only that
+# metadata into the POSIX validator; keep the actual marker and record I/O.
+posix_fixture = """
+import os, runpy, stat, sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+script, mode, identity = sys.argv[1:]
+hooks = runpy.run_path(script)
+tokens = Path(os.environ["ODD_FLOW_STATE_DIR"]) / "worker-tokens"
+lstat = Path.lstat
+os_fixture = SimpleNamespace(**vars(os))
+os_fixture.name = "posix"
+if identity == "missing":
+    vars(os_fixture).pop("getuid", None)
+else:
+    os_fixture.getuid = lambda: lstat(tokens).st_uid + (identity == "foreign")
+
+def with_mode(path):
+    actual = lstat(path)
+    if path != tokens:
+        return actual
+    return SimpleNamespace(st_uid=actual.st_uid, st_mode=stat.S_IFMT(actual.st_mode) | int(mode, 8))
+
+with patch.dict(hooks["consume_worker_token"].__globals__, {"os": os_fixture}), patch.object(
+    Path, "lstat", with_mode
+):
+    sys.exit(hooks["main"]())
+"""
+
+
+def fixture_prompt(code, session, value, settings, *args):
+    return subprocess.run(
+        [sys.executable, "-I", "-c", code, str(root / "scripts/prompt-submit.py"), *args],
+        cwd=scratch, env=settings, capture_output=True, text=True, timeout=12,
+        input=json.dumps({"session_id": session, "prompt": value}),
+    )
 
 
 def issue(token, role="write", age_ms=0):
@@ -113,8 +179,13 @@ def issue(token, role="write", age_ms=0):
     return record
 
 
-def marker_check(session, tail, expected=None, **overrides):
-    check(f"S8 {session} prompt stays silent", prompt(session, "Updated Orca dispatch\n" + tail, **overrides))
+def marker_check(session, tail, expected=None, *, posix_mode=None, **overrides):
+    value = "Updated Orca dispatch\n" + tail
+    if posix_mode is None:
+        result = prompt(session, value, **overrides)
+    else:
+        result = fixture_prompt(posix_fixture, session, value, env | overrides, oct(posix_mode), "current")
+    check(f"S8 {session} prompt stays silent", result)
     check(f"S8 {session} guard decision", edit("code", session=session, **full), expected)
 
 
@@ -159,12 +230,12 @@ check("S17 copied marker leaves the new session guarded",
 session = "no-getuid"
 token = "bc" * 16
 record = issue(token)
-result = subprocess.run(
-    [sys.executable, "-I", "-c", "import os, runpy, sys; del os.getuid; "
-     "runpy.run_path(sys.argv[1], run_name='__main__')", str(root / "scripts/prompt-submit.py")],
-    cwd=scratch, env=env | full, capture_output=True, text=True, timeout=12,
-    input=json.dumps({"session_id": session, "prompt": f"{dispatch_prefix}odd-flow-worker: write {token}"}),
-)
+value = f"{dispatch_prefix}odd-flow-worker: write {token}"
+if os.name == "nt":
+    result = fixture_prompt(posix_fixture, session, value, env | full, "700", "missing")
+else:
+    result = fixture_prompt("import os, runpy, sys; del os.getuid; "
+                            "runpy.run_path(sys.argv[1], run_name='__main__')", session, value, env | full)
 decision = session_decision(session)
 expected_context = {"hookSpecificOutput": {
     "hookEventName": "UserPromptSubmit",
@@ -251,8 +322,6 @@ else:
     print("PASS S8 a later prompt did not consume the token record")
 
 symlink_state = scratch / "symlink-state"
-symlink_state.mkdir()
-(symlink_state / "worker-tokens").symlink_to(tokens, target_is_directory=True)
 for session, pair, state_dir, mode in (
     ("relative-state-dir", "00", ".", 0o700),
     ("symlinked-worker-tokens", "aa", str(symlink_state), 0o700),
@@ -260,33 +329,50 @@ for session, pair, state_dir, mode in (
     ("setgid-worker-tokens", "0c", str(scratch), 0o2700),
     ("sticky-worker-tokens", "0d", str(scratch), 0o1700),
 ):
+    if session == "symlinked-worker-tokens":
+        if symlink_skip:
+            print(f"SKIP S8/S12 {session}: {symlink_skip}")
+            continue
+        symlink_state.mkdir()
+        (symlink_state / "worker-tokens").symlink_to(tokens, target_is_directory=True)
     token = pair * 16
     record = issue(token)
-    if mode == 0o2700:
-        os.chown(tokens, -1, os.getgid())
-    tokens.chmod(mode)
-    if mode == 0o2700 and stat.S_IMODE(tokens.lstat().st_mode) == 0o700:
-        print(f"SKIP S8/S12 {session}: chmod(02700) left mode 0700 (setgid not retained)")
-        continue
-    marker_check(session, f"odd-flow-worker: write {token}", "deny", ODD_FLOW_STATE_DIR=state_dir)
+    posix_mode = None
+    if os.name == "nt":
+        if mode == 0o755:
+            set_token_acl("/grant", "*S-1-1-0:R")
+        elif mode in (0o2700, 0o1700):
+            posix_mode = mode
+    else:
+        if mode == 0o2700:
+            os.chown(tokens, -1, os.getgid())
+        tokens.chmod(mode)
+        if mode == 0o2700 and stat.S_IMODE(tokens.lstat().st_mode) == 0o700:
+            print(f"SKIP S8/S12 {session}: chmod(02700) left mode 0700 (setgid not retained)")
+            continue
+    marker_check(session, f"odd-flow-worker: write {token}", "deny",
+                 ODD_FLOW_STATE_DIR=state_dir, posix_mode=posix_mode)
     decision = session_decision(session)
     if decision == "parent" and record.is_file():
         print(f"PASS S12 {session} records parent and keeps the token record")
     else:
         failed += 1
         print(f"FAIL S12 {session}: decision={decision}, record exists={record.is_file()}")
-tokens.chmod(0o700)
+if os.name == "nt":
+    set_token_acl("/remove:g", "*S-1-1-0")
+else:
+    tokens.chmod(0o700)
 
 session = "foreign-owned-worker-tokens"
 token = "0e" * 16
 record = issue(token)
-result = subprocess.run(
-    [sys.executable, "-I", "-c", "import os, runpy, sys; from unittest.mock import patch\n"
-     "with patch.object(os, 'getuid', return_value=os.getuid() + 1):\n"
-     "    runpy.run_path(sys.argv[1], run_name='__main__')", str(root / "scripts/prompt-submit.py")],
-    cwd=scratch, env=env, capture_output=True, text=True, timeout=12,
-    input=json.dumps({"session_id": session, "prompt": f"odd-flow-worker: write {token}"}),
-)
+value = f"odd-flow-worker: write {token}"
+if os.name == "nt":
+    result = fixture_prompt(posix_fixture, session, value, env, "700", "foreign")
+else:
+    result = fixture_prompt("import os, runpy, sys; from unittest.mock import patch\n"
+                            "with patch.object(os, 'getuid', return_value=os.getuid() + 1):\n"
+                            "    runpy.run_path(sys.argv[1], run_name='__main__')", session, value, env)
 check(f"S12 {session} prompt stays silent", result)
 check(f"S12 {session} guard decision", edit("code", session=session, **full), "deny")
 decision = session_decision(session)
@@ -307,7 +393,11 @@ check("S4 failed marker write does not mark",
 
 check("S6 direct task Markdown is allowed", edit("../odd/tasks/task.md"))
 check("S6 nested task Markdown is denied", edit("../odd/tasks/nested/task.md"), "deny")
-check("S6 symlink resolves before checking task exception", edit("../odd/tasks/link.md"), "deny")
+if symlink_skip:
+    print(f"SKIP S6 symlink resolves before checking task exception: {symlink_skip}")
+else:
+    (workspace / "odd/tasks/link.md").symlink_to(workspace / "src/code.py")
+    check("S6 symlink resolves before checking task exception", edit("../odd/tasks/link.md"), "deny")
 case_alias = workspace.with_name(workspace.name.upper())
 if case_alias.is_dir() and case_alias.samefile(workspace):
     check("S6 a case alias of the workspace is still guarded",
