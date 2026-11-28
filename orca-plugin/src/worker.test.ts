@@ -371,6 +371,8 @@ test('resolves an absolute configured file, then orca.exe on PATH, then the bund
   const bundled = await scriptAt(join(home, 'bundled', 'orca.exe'))
   const missing = join(home, 'missing.exe')
   await scriptAt(join(first, 'orca.cmd'))
+  await scriptAt(join(first, 'orca.bat'))
+  await mkdir(join(first, 'orca.exe'))
   const Path = [first, second].join(';')
 
   assert.equal(await main.resolveOrcaExecutable({ ORCA_CLI_COMMAND: configured, Path }, bundled), configured)
@@ -378,6 +380,11 @@ test('resolves an absolute configured file, then orca.exe on PATH, then the bund
     assert.equal(await main.resolveOrcaExecutable({ ORCA_CLI_COMMAND: invalid, Path }, bundled), installed)
   }
   assert.equal(await main.resolveOrcaExecutable({ path: Path }, bundled), installed)
+  assert.equal(await main.resolveOrcaExecutable({ PATH: Path }, bundled), installed)
+  assert.equal(await main.resolveOrcaExecutable({ PaTh: Path }, bundled), installed)
+  assert.equal(await main.resolveOrcaExecutable({ PATH: undefined, Path }, missing), installed)
+  assert.equal(await main.resolveOrcaExecutable({ path: undefined, PATH: Path }, missing), installed)
+  assert.equal(await main.resolveOrcaExecutable({ Path: first, PATH: second }, missing), installed)
   assert.equal(await main.resolveOrcaExecutable({ PATH: first }, bundled), bundled)
   assert.equal(await main.resolveOrcaExecutable({ PATH: first }, missing), undefined)
 
@@ -385,6 +392,9 @@ test('resolves an absolute configured file, then orca.exe on PATH, then the bund
   const cwd = t.mock.method(process, 'cwd', () => home)
   try {
     assert.equal(await main.resolveOrcaExecutable({ Path: `;${Path}` }, bundled), installed)
+    assert.equal(await main.resolveOrcaExecutable({ Path: `${first};;${second}` }, bundled), installed)
+    assert.equal(await main.resolveOrcaExecutable({ Path: `${first};` }, bundled), bundled)
+    assert.equal(await main.resolveOrcaExecutable({ Path: '' }, bundled), bundled)
   } finally {
     cwd.mock.restore()
   }

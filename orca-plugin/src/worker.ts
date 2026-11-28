@@ -103,7 +103,8 @@ export async function resolveOrcaExecutable(env: Env, bundled = BUNDLED_ORCA): P
   if (configured && isAbsolute(configured) && await isFile(configured)) return configured
   if (process.platform === 'win32') {
     // Node cannot launch .cmd or .bat with shell: false, and orca.cmd only wraps orca.exe.
-    const path = Object.entries(env).find(([key]) => key.toLowerCase() === 'path')?.[1]
+    const path = env.PATH ?? env.Path ??
+      Object.entries(env).find(([key, value]) => key.toLowerCase() === 'path' && value !== undefined)?.[1]
     for (const directory of path?.split(delimiter) ?? []) {
       if (!directory) continue
       const candidate = resolve(directory, 'orca.exe')
