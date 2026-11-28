@@ -9,8 +9,34 @@ scratch=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX") || exit 1
 trap 'rm -rf -- "$scratch"' EXIT
 cd -L -- "$scratch"
 scratch=$PWD
-export HOME="$scratch/home" ODD_FLOW_HOME="$scratch/home/odd-state"
-export CLAUDE_CONFIG_DIR="$scratch/home/claude-config" CODEX_HOME="$scratch/home/codex-config"
+windows=
+platform=$("$python" -I -c 'import sys; print(sys.platform)')
+[[ "$platform" == win32* ]] && windows=1
+
+native() {
+    if [[ -n "$windows" ]]; then cygpath -w "$1"; else printf '%s\n' "$1"; fi
+}
+
+set_home() {
+    export HOME="$1"
+    if [[ -n "$windows" ]]; then
+        USERPROFILE=$(native "$HOME")
+        export USERPROFILE
+        unset HOMEDRIVE HOMEPATH
+    fi
+    export ODD_FLOW_HOME="$HOME/odd-state"
+    export CLAUDE_CONFIG_DIR="$HOME/claude-config" CODEX_HOME="$HOME/codex-config"
+}
+
+link_fixture() {
+    if [[ -n "$windows" ]]; then
+        MSYS=winsymlinks:nativestrict ln -s "$@"
+    else
+        ln -s "$@" || exit 1
+    fi
+}
+
+set_home "$scratch/home"
 bin="$scratch/bin"
 mkdir -p "$bin" "$scratch/empty-bin" "$HOME"
 
@@ -32,6 +58,9 @@ for install in "$claude" "$codex_install" "$agy"; do
     copy_install "$install"
 done
 codex_path=$(CDPATH= cd -- "$codex_install" && pwd -P)
+shown_claude=$(native "$claude")
+shown_codex_path=$(native "$codex_path")
+shown_agy=$(native "$agy")
 mkdir -p "$codex_install/.git" "$codex_install/skills/odd-flow/scripts/__pycache__" "$HOME/.odd-flow/worker-tokens"
 printf 'ignored\n' > "$codex_install/.git/config"
 printf 'ignored\n' > "$codex_install/untracked"
@@ -53,7 +82,9 @@ touch -t 200001010000 "$ODD_FLOW_HOME/sessions/old.json"
 printf 'not a binding\n' > "$ODD_FLOW_HOME/sessions/unrelated"
 printf 'prompt\n' > "$claude_data/prompt-sessions/$record"
 touch -t 200001010000 "$claude_data/prompt-sessions/$record"
-ln -s "$record" "$claude_data/prompt-sessions/$(printf '%064d' 2)"
+if ! link_fixture "$record" "$claude_data/prompt-sessions/$(printf '%064d' 2)"; then
+    echo 'SKIP prompt session symlink: native symlinks are unavailable on Windows'
+fi
 printf 'foreign prompt\n' > "$PLUGIN_DATA/prompt-sessions/$record"
 for data in "$claude_default_data" "$codex_data" "$agy_data"; do
     printf 'organic\n' > "$data/session-modes/$record"
@@ -61,6 +92,9 @@ for data in "$claude_default_data" "$codex_data" "$agy_data"; do
 done
 
 export CLAUDE_FOLDER="$claude" CLAUDE_VERSION="$version"
+if [[ -n "$windows" ]]; then
+    export CLAUDE_FOLDER="$(cygpath -m "$claude")"
+fi
 export ORCA_VERSION
 ORCA_VERSION=$("$python" -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$root/orca-plugin/orca-plugin.json")
 cat > "$bin/claude" <<'SH'
@@ -75,12 +109,20 @@ source_field=${ORCA_SOURCE-',"source":{"kind":"local-path","resolvedCommit":null
 printf '{"ok":true,"result":{"plugins":[{"pluginKey":"local.odd-flow-profiles","version":"%s","status":"%s","error":"%s"%s}%s]}}\n' "$ORCA_VERSION" "${ORCA_STATUS:-running}" "${ORCA_ERROR:-plugin local.odd-flow-profiles is errored after repeated failures}" "$source_field" "${ORCA_EXTRA:-}"
 SH
 chmod +x "$bin/claude" "$bin/orca"
+if [[ -n "$windows" ]]; then
+    for cli in claude orca; do
+        printf '@"%s" "%s" %%*\r\n' "$(native "$(command -v sh)")" "$(native "$bin/$cli")" > "$bin/$cli.cmd"
+    done
+fi
 
 check() {
     label=$1 expected=$2
     shift 2
     result=0
     PATH="$bin" "$python" -I "${check_root:-$root}/skills/odd-flow/scripts/install_check.py" "$@" > out 2> err || result=$?
+    if [[ -n "$windows" ]]; then
+        sed -i 's/\r$//' out err
+    fi
     if [ "$result" -ne "$expected" ]; then
         printf 'FAIL %s: expected exit %s, got %s\n' "$label" "$expected" "$result" >&2
         cat out err >&2
@@ -89,7 +131,7 @@ check() {
 }
 
 assert_json() {
-    "$python" -I - "$1" "$version" "$claude" "$codex_path" "$agy" "$ORCA_VERSION" <<'PY'
+    "$python" -I - "$1" "$version" "$shown_claude" "$shown_codex_path" "$shown_agy" "$ORCA_VERSION" <<'PY'
 import json
 from pathlib import Path
 import sys
@@ -240,14 +282,14 @@ rerun_codex=$("$python" -I -c 'import shlex, sys; print(shlex.join(["python3", s
     "$init_script")
 
 assert_init() {
-    "$python" -I - "$1" "$init_script" <<'PY'
+    "$python" -I - "$1" "$init_script" "$symlink_init" <<'PY'
 import json
 import os
 from pathlib import Path
 import shlex
 import sys
 
-case, init_script = sys.argv[1:]
+case, init_script, symlink_init = sys.argv[1:]
 assert not Path("err").read_text()
 report = json.loads(Path("out").read_text())
 blocks, warnings = report["init_blocks"], report["warnings"]
@@ -264,11 +306,15 @@ elif case == "unreadable":
         "codex": "the file has an unbalanced odd-flow marker; fix it by hand first",
         "antigravity": "cannot read instructions file",
     }
-    assert blocks["runtimes"] == [
+    expected_rows = [
         {"runtime": runtime, "status": "unreadable", "reason": reason}
         for runtime, reason in reasons.items()
-    ], blocks
-    assert len(warnings) == 3, warnings
+    ]
+    if not symlink_init:
+        del reasons["claude"]
+        expected_rows[0] = absent[0]
+    assert blocks["runtimes"] == expected_rows, blocks
+    assert len(warnings) == len(reasons), warnings
     for (runtime, reason), warning in zip(reasons.items(), warnings):
         assert reason in warning and warning.endswith(f"--runtime {runtime}"), warning
         assert str(home) not in warning, warning
@@ -363,6 +409,9 @@ release = plugin["releases"][0]
 print(plugin["id"], release["version"], release["commit"])
 PYTHON
 read -r catalog_key catalog_version catalog_commit < catalog-release
+if [[ -n "$windows" ]]; then
+    catalog_commit=${catalog_commit%$'\r'}
+fi
 ORCA_VERSION="$catalog_version" ORCA_SOURCE= check human-orca-no-source 1
 grep -Fx "ODD Flow Orca plugin [local.odd-flow-profiles]: version differs (ODD Flow Orca plugin $catalog_version; checkout ODD Flow Orca plugin 9.8.7; Orca status: running; source: folder)" out
 catalog_row=',{"pluginKey":"%s","version":"%s","status":"idle","source":{"kind":"marketplace","resolvedCommit":"%s","marketplace":{"resolvedCommit":"different-commit"}}},{"pluginKey":"example.unrelated","version":"0.0.1","status":"running"}'
@@ -412,9 +461,9 @@ cp -R "$HOME" "$scratch/before"
 check sync 0 --json
 assert_json sync
 check human 0
-grep -Fx "Claude Code: in sync [$claude] (odd-flow $version)" out
-grep -Fx "Codex: in sync [$codex_path] (odd-flow $version)" out
-grep -Fx "Antigravity: in sync [$agy] (odd-flow $version)" out
+grep -Fx "Claude Code: in sync [$shown_claude] (odd-flow $version)" out
+grep -Fx "Codex: in sync [$shown_codex_path] (odd-flow $version)" out
+grep -Fx "Antigravity: in sync [$shown_agy] (odd-flow $version)" out
 grep -Fx "ODD Flow Orca plugin [local.odd-flow-profiles]: in sync (ODD Flow Orca plugin $ORCA_VERSION; Orca status: running; source: folder)" out
 grep -F 'ignored' out
 grep -Fx 'Session state: 2 session binding(s), 1 prompt-hook record(s), 3 mode-notice record(s)' out
@@ -446,7 +495,9 @@ check human-claude-malformed-entry 3
 grep -Fx 'Claude Code: unreadable (cannot read plugin list)' out
 cp "$scratch/claude-fake" "$bin/claude"
 
-if [ "$(id -u)" -ne 0 ]; then
+if [[ -n "$windows" ]]; then
+    echo 'SKIP unreadable unrelated session root: chmod 400 does not remove Windows directory access'
+elif [ "$(id -u)" -ne 0 ]; then
     unrelated_config="$HOME/unrelated-config"
     unrelated_data="$unrelated_config/plugins/data"
     mkdir -p "$unrelated_data/other-plugin"
@@ -465,14 +516,18 @@ check human-unreadable-session-state 0
 grep -Fx 'Session state: unreadable (cannot scan session state directories)' out
 rm "$codex_data/prompt-sessions"
 
-hostile_claude=$(printf '%s/claude-\342\200\256folder' "$HOME")
-hostile_name=$(printf 'stale\n\342\200\256script')
-cp -R "$claude" "$hostile_claude"
-touch "$hostile_claude/skills/$hostile_name"
-CLAUDE_FOLDER="$hostile_claude" check hostile-claude 1 --json
-assert_json hostile-claude
-CLAUDE_FOLDER="$hostile_claude" check human-hostile-claude 1
-grep -Fx "Claude Code: files differ [$claude] (odd-flow $version): skills/stale script" out
+if [[ -n "$windows" ]]; then
+    echo 'SKIP hostile Claude filename: Windows filenames cannot contain newlines'
+else
+    hostile_claude=$(printf '%s/claude-\342\200\256folder' "$HOME")
+    hostile_name=$(printf 'stale\n\342\200\256script')
+    cp -R "$claude" "$hostile_claude"
+    touch "$hostile_claude/skills/$hostile_name"
+    CLAUDE_FOLDER="$hostile_claude" check hostile-claude 1 --json
+    assert_json hostile-claude
+    CLAUDE_FOLDER="$hostile_claude" check human-hostile-claude 1
+    grep -Fx "Claude Code: files differ [$claude] (odd-flow $version): skills/stale script" out
+fi
 
 cp "$bin/claude" "$scratch/claude-folder"
 cp -R "$claude" "$HOME/claude-marketplace"
@@ -480,7 +535,7 @@ printf '\n' >> "$HOME/claude-marketplace/hooks.json"
 cat > "$bin/claude" <<'SH'
 #!/bin/bash
 [[ "$*" = "plugin list --json" ]] || exit 99
-printf '[{"id":"odd-flow@odd-flow","version":"%s","installPath":"%s/claude-marketplace"}]\n' "$CLAUDE_VERSION" "$HOME"
+printf '[{"id":"odd-flow@odd-flow","version":"%s","installPath":"%s/claude-marketplace"}]\n' "$CLAUDE_VERSION" "${CLAUDE_FOLDER%/*}"
 SH
 check marketplace 1 --json
 assert_json marketplace
@@ -562,10 +617,10 @@ rm "$codex_install/scripts/session-start.py"
 check drift 1 --json
 assert_json drift
 check human-drift 1
-grep -Fx "Claude Code: version differs [$claude] (odd-flow $CLAUDE_VERSION; checkout odd-flow $version)" out
+grep -Fx "Claude Code: version differs [$shown_claude] (odd-flow $CLAUDE_VERSION; checkout odd-flow $version)" out
 grep -Fx "ODD Flow Orca plugin [local.odd-flow-profiles]: version differs (ODD Flow Orca plugin $ORCA_VERSION; checkout ODD Flow Orca plugin $orca_checkout_version; Orca status: running; source: folder)" out
 grep -Fx "Warning: Claude Code (odd-flow $CLAUDE_VERSION): the Orca tokened marker requires odd-flow hooks 0.4.0 or newer." out
-grep -Fx "Codex: files differ [$codex_path] (odd-flow $version): hooks/codex-hooks.json, scripts/session-start.py" out
+grep -Fx "Codex: files differ [$shown_codex_path] (odd-flow $version): hooks/codex-hooks.json, scripts/session-start.py" out
 
 cat > "$bin/claude" <<'SH'
 #!/bin/bash
@@ -578,17 +633,34 @@ check unreadable 3 --json
 assert_json unreadable
 
 bin="$scratch/empty-bin"
-export HOME="$scratch/missing-home" ODD_FLOW_HOME="$scratch/missing-home/odd-state"
-export CLAUDE_CONFIG_DIR="$scratch/missing-home/claude-config" CODEX_HOME="$scratch/missing-home/codex-config"
+set_home "$scratch/missing-home"
 check absent 0 --json
 assert_json absent
 
-export HOME=$(printf '%s/init-\342\200\256home' "$scratch")
-export ODD_FLOW_HOME="$HOME/odd-state"
-export CLAUDE_CONFIG_DIR="$HOME/claude-config" CODEX_HOME="$HOME/codex-config"
+decoy="$scratch/decoy-home"
+copy_install "$decoy/.codex/plugins/cache/odd-flow/odd-flow/$version"
+copy_install "$decoy/.gemini/config/plugins/odd-flow"
+printf '<!-- odd-flow:core -->\ndecoy\n<!-- /odd-flow:core -->\n' > "$decoy/.codex/AGENTS.md"
+cp -R "$decoy" "$scratch/decoy-before"
+(
+    isolated_home="$HOME"
+    if [[ -n "$windows" ]]; then
+        export HOME="$decoy"
+    else
+        export USERPROFILE="$decoy"
+    fi
+    check isolated-home 0 --json
+    assert_json absent
+    "$python" -I "$root/skills/odd-flow/scripts/init.py" apply --runtime codex --mode organic > /dev/null
+    test -f "$isolated_home/.codex/AGENTS.md"
+    diff -r "$scratch/decoy-before" "$decoy"
+)
+
+set_home "$(printf '%s/init-\342\200\256home' "$scratch")"
 mkdir -p "$HOME/.claude" "$ODD_FLOW_HOME"
 printf 'My own rules.\n' > "$HOME/.claude/CLAUDE.md"
-shown_codex_file="$scratch/init-home/.codex/AGENTS.md"
+shown_codex_file=$(native "$scratch/init-home/.codex/AGENTS.md")
+symlink_init=
 
 check init-none 0 --json
 assert_init none
@@ -616,19 +688,24 @@ PY
 
 init_read_fail=0
 claude_instructions="$HOME/.claude/CLAUDE.md"
-rm -- "$claude_instructions"
-mkfifo "$claude_instructions"
-assert_claude_init_unreadable 'instructions file is not a regular file' || init_read_fail=1
-rm -- "$claude_instructions"
-printf 'My own rules.\n' > "$claude_instructions"
-if [[ $(id -u) == 0 ]]; then
-    echo 'SKIP inaccessible instructions directory (running as root)'
+if [[ -n "$windows" ]]; then
+    echo 'SKIP FIFO instructions file: Windows has no filesystem FIFOs'
+    echo 'SKIP inaccessible instructions directory: chmod 000 does not remove Windows directory access'
 else
-    trap 'chmod 700 "$HOME/.claude"; rm -rf -- "$scratch"' EXIT
-    chmod 000 "$HOME/.claude"
-    assert_claude_init_unreadable 'cannot read instructions file' || init_read_fail=1
-    chmod 700 "$HOME/.claude"
-    trap 'rm -rf -- "$scratch"' EXIT
+    rm -- "$claude_instructions"
+    mkfifo "$claude_instructions"
+    assert_claude_init_unreadable 'instructions file is not a regular file' || init_read_fail=1
+    rm -- "$claude_instructions"
+    printf 'My own rules.\n' > "$claude_instructions"
+    if [[ $(id -u) == 0 ]]; then
+        echo 'SKIP inaccessible instructions directory (running as root)'
+    else
+        trap 'chmod 700 "$HOME/.claude"; rm -rf -- "$scratch"' EXIT
+        chmod 000 "$HOME/.claude"
+        assert_claude_init_unreadable 'cannot read instructions file' || init_read_fail=1
+        chmod 700 "$HOME/.claude"
+        trap 'rm -rf -- "$scratch"' EXIT
+    fi
 fi
 test "$init_read_fail" -eq 0
 
@@ -677,7 +754,7 @@ set_mode() {
         > "$ODD_FLOW_HOME/profiles.json"
 }
 set_mode full-delegation
-"$python" -I "$root/skills/odd-flow/scripts/init.py" apply --runtime codex > /dev/null
+"$python" -I -X utf8 "$root/skills/odd-flow/scripts/init.py" apply --runtime codex > /dev/null
 check init-in-sync 0 --json
 assert_init in-sync
 check human-init-in-sync 0
@@ -704,7 +781,7 @@ grep -Fx "Warning: Codex init block: matches no mode asset, and the resolved mod
 
 # Session-only overrides are compared against the persistent mode and never suggest init.
 set_mode full-delegation
-"$python" -I "$root/skills/odd-flow/scripts/init.py" apply --runtime codex > /dev/null
+"$python" -I -X utf8 "$root/skills/odd-flow/scripts/init.py" apply --runtime codex > /dev/null
 cp -R "$HOME" "$scratch/session-before"
 env_source='env ODD_ORCHESTRATOR_MODE'
 ODD_ORCHESTRATOR_MODE=organic check session-env-in-sync 0 --json
@@ -723,7 +800,7 @@ grep -Fx '  Current mode: organic (session (CLAUDE_CODE_SESSION_ID)) is session-
 grep -Fx "  Codex: in sync [$shown_codex_file] (installed mode: full-delegation)" out
 refute_output 'Warning:|re-run|init\.py'
 
-"$python" -I "$root/skills/odd-flow/scripts/init.py" apply --runtime codex --mode organic > /dev/null
+"$python" -I -X utf8 "$root/skills/odd-flow/scripts/init.py" apply --runtime codex --mode organic > /dev/null
 ODD_ORCHESTRATOR_MODE=organic check session-mode-differs 0 --json
 assert_session mode-differs "$env_source"
 CLAUDE_CODE_SESSION_ID=s1 check session-binding-mode-differs 0 --json
@@ -738,7 +815,7 @@ printf '<!-- odd-flow:core -->\nedited by hand\n<!-- /odd-flow:core -->\n' > "$H
 ODD_ORCHESTRATOR_MODE=organic check session-block-differs 0 --json
 assert_session block-differs "$env_source"
 
-"$python" -I "$root/skills/odd-flow/scripts/init.py" apply --runtime codex > /dev/null
+"$python" -I -X utf8 "$root/skills/odd-flow/scripts/init.py" apply --runtime codex > /dev/null
 printf 'not json\n' > "$ODD_FLOW_HOME/profiles.json"
 ODD_ORCHESTRATOR_MODE=organic check session-unresolved 0 --json
 assert_session unresolved "$env_source"
@@ -749,17 +826,25 @@ refute_output 'Warning:|re-run|init\.py'
 set_mode organic
 
 mkdir -p "$HOME/.gemini"
-ln -sf "$HOME/.codex/AGENTS.md" "$HOME/.claude/CLAUDE.md"
+if link_fixture -f "$HOME/.codex/AGENTS.md" "$HOME/.claude/CLAUDE.md"; then
+    symlink_init=1
+else
+    echo 'SKIP symlinked instructions file: native symlinks are unavailable on Windows'
+fi
 printf '<!-- odd-flow:core -->\n' > "$HOME/.codex/AGENTS.md"
 printf '\377\n' > "$HOME/.gemini/GEMINI.md"
 check init-unreadable 0 --json
 assert_init unreadable
 check human-init-unreadable 0
-grep -Fx '  Claude Code: unreadable (instructions file is a symlink)' out
-grep -F 'Warning: Claude Code init block: unreadable (instructions file is a symlink)' out
+if [[ -n "$symlink_init" ]]; then
+    grep -Fx '  Claude Code: unreadable (instructions file is a symlink)' out
+    grep -F 'Warning: Claude Code init block: unreadable (instructions file is a symlink)' out
+fi
 set_mode full-delegation
 ODD_ORCHESTRATOR_MODE=organic check human-session-unreadable 0
-grep -Fx 'Warning: Claude Code init block: unreadable (instructions file is a symlink); fix the file' out
+if [[ -n "$symlink_init" ]]; then
+    grep -Fx 'Warning: Claude Code init block: unreadable (instructions file is a symlink); fix the file' out
+fi
 refute_output 're-run|init\.py'
 
 printf 'not json\n' > "$ODD_FLOW_HOME/profiles.json"
@@ -771,15 +856,22 @@ grep -Fx 'Init blocks: unreadable (cannot resolve orchestrator mode)' out
 # Unsafe or ambiguous instructions files are unreadable; non-target files are ignored.
 set_mode organic
 rm -rf -- "$HOME/.claude/CLAUDE.md" "$HOME/.codex/AGENTS.md" "$HOME/.gemini/GEMINI.md"
-ln -s "$HOME/missing-target" "$HOME/.claude/CLAUDE.md"
+if link_fixture "$HOME/missing-target" "$HOME/.claude/CLAUDE.md"; then
+    symlink_init=1
+else
+    symlink_init=
+    touch "$HOME/.claude/CLAUDE.md"
+    echo 'SKIP dangling instructions symlink: native symlinks are unavailable on Windows'
+fi
 printf '<!-- odd-flow:core -->\none\n<!-- /odd-flow:core -->\n<!-- odd-flow:core -->\ntwo\n<!-- /odd-flow:core -->\n' \
     > "$HOME/.codex/AGENTS.md"
 mkdir "$HOME/.gemini/GEMINI.md"
 printf '<!-- odd-flow:core -->\nstale\n<!-- /odd-flow:core -->\n' > "$HOME/.claude/OTHER.md"
 check init-unreadable-edge 0 --json
-"$python" -I - <<'PY'
+"$python" -I - "$symlink_init" <<'PY'
 import json
 from pathlib import Path
+import sys
 
 assert not Path("err").read_text()
 report = json.loads(Path("out").read_text())
@@ -788,11 +880,15 @@ reasons = {
     "codex": "the file has more than one odd-flow block; fix it by hand first",
     "antigravity": "instructions file is not a regular file",
 }
-assert report["init_blocks"]["runtimes"] == [
+expected_rows = [
     {"runtime": runtime, "status": "unreadable", "reason": reason}
     for runtime, reason in reasons.items()
-], report
-assert len(report["warnings"]) == 3, report
+]
+if not sys.argv[1]:
+    del reasons["claude"]
+    expected_rows[0] = {"runtime": "claude", "status": "not installed"}
+assert report["init_blocks"]["runtimes"] == expected_rows, report
+assert len(report["warnings"]) == len(reasons), report
 assert "OTHER.md" not in json.dumps(report), report
 PY
 
@@ -800,7 +896,7 @@ PY
 printf '{"default":"p_full","profiles":{"p_full":{},"p_org":{}},"workflow":{"p_full":{"orchestratorMode":"full-delegation"}}}\n' \
     > "$ODD_FLOW_HOME/profiles.json"
 rm -r -- "$HOME/.claude/CLAUDE.md" "$HOME/.codex/AGENTS.md" "$HOME/.gemini/GEMINI.md"
-"$python" -I "$root/skills/odd-flow/scripts/init.py" apply --runtime codex > /dev/null
+"$python" -I -X utf8 "$root/skills/odd-flow/scripts/init.py" apply --runtime codex > /dev/null
 ORCA_PANE_KEY=pane1 "$python" -I "$root/skills/odd-flow/scripts/profile.py" session-mode organic > /dev/null
 ODD_PROFILE=p_org ORCA_PANE_KEY=pane1 ODD_ORCHESTRATOR_MODE=organic check session-multi-override 0 --json
 "$python" -I - <<'PY'
