@@ -36,6 +36,11 @@ readme = repo / "README.md"
 plugin_readme = repo / "orca-plugin/README.md"
 version_check = "version-check.sh"
 docs_check = "orca-plugin-docs-check.sh"
+tests = repo / "tests"
+tests.mkdir()
+for script in (version_check, docs_check):
+    (tests / script).write_bytes((root / "tests" / script).read_bytes().replace(b"\r\n", b"\n"))
+
 heading = "### Install from the GitHub catalog"
 anchor = "#install-from-the-github-catalog"
 catalog_link = "(orca-plugin/README.md#install-from-the-github-catalog)"
@@ -46,7 +51,7 @@ failed = False
 def check(case, script, expected="pass", *messages):
     global failed
     result = subprocess.run(
-        ("bash", f"tests/{script}", repo.as_posix()), cwd=root, capture_output=True, text=True,
+        ("bash", f"tests/{script}", "."), cwd=repo, capture_output=True, text=True,
     )
     if expected == "fail":
         passed = (result.returncode == 1 and not result.stdout and result.stderr.startswith("FAIL ")
