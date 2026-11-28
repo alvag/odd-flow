@@ -99,7 +99,7 @@ class LaunchGuardCheck(unittest.TestCase):
         ):
             with self.subTest(issue="#91", command=command):
                 self.deny("win32", command, hint)
-        self.allow("win32", relative + ' --task-title "T1 \u2014 fix"')
+        self.allow("win32", relative + ' --task-title "T1 \u2014 fix" --flag.name value')
 
     def test_claude_powershell_tool_78(self):
         options = {"runtime": "claude", "tool": "PowerShell"}
@@ -120,6 +120,7 @@ class LaunchGuardCheck(unittest.TestCase):
                 self.deny("win32", command, "run the launch without", runtime="claude")
                 self.allow("linux", command, runtime="claude")
         for command in ("git log --format=%h", "echo hi!", "git show HEAD^", relative,
+                        'orca orchestration send --subject "done!"',
                         f"git log --format=%h; {relative}"):
             self.allow("win32", command, runtime="claude")
 

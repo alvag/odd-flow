@@ -308,12 +308,14 @@ def resolved_command_launch(words, raw, directory_changed, scan, location, *,
         scan.nested_script = True
         nested_launch |= pipeline_mentions_orchestration or mentions_orchestration(raw, words)
     current = None if nested_launch else launch(words, posix=posix, start=start)
-    if (current and posix and sys.platform == "win32" and not (CODEX or ANTIGRAVITY)
-            and program == "orca" and len(words) > start + 2
-            and words[start + 1][0] == "orchestration" and words[start + 2][0] in LAUNCHES
-            and any(char in raw for char in "^%!")):
-        raise LaunchError("Windows Git Bash may reinterpret ^, %, or ! through cmd.exe; "
-                          "run the launch without those characters")
+    if (posix and sys.platform == "win32" and not (CODEX or ANTIGRAVITY)
+            and len(words) > start + 2 and (program == "orca" or words[start][1])
+            and words[start + 1][0] == "orchestration"):
+        verb = words[start + 2][0]
+        if any(char in verb for char in "^%!") or (
+                verb in LAUNCHES and any(char in raw for char in "^%!")):
+            raise LaunchError("Windows Git Bash may reinterpret ^, %, or ! through cmd.exe; "
+                              "run the launch without those characters")
     if nested_launch or ((current or RAW_LAUNCH.search(raw)) and any(
         words[i][0] == "orchestration" and program_name(words[i - 1][0]) in NESTED_SHELLS
         for i in range(1, len(words))
@@ -593,7 +595,7 @@ def powershell_launches(command, *, scan):
             raise LaunchError(error)
         if kind == "bare" and "." in value:
             option = normalize_powershell_dash(value)
-            if option.startswith("-") and not option.startswith("--"):
+            if option.startswith("-") and not value.startswith("--"):
                 program, _, _ = command_start(words, posix=False)
                 if (program >= len(words) or program_name(words[program][0]) not in POWERSHELLS
                         or not POWERSHELL_FILE_OPTION.fullmatch(option)):
