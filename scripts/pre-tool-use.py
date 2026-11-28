@@ -130,25 +130,33 @@ def program_name(word):
     return name.removesuffix(".exe").removesuffix(".cmd")
 
 
+def posix_prefix_end(words, start=0):
+    """Skip shell syntax prefixes, not assignments or executable wrappers."""
+    while start < len(words) and (word := words[start][0]) in POSIX_PREFIXES:
+        start += 1
+        if word == "time":
+            while start < len(words) and words[start][0] in {"-p", "--"}:
+                start += 1
+        elif word == "function":
+            start += 1  # Skip the function name, not the body.
+        elif (word == "coproc" and start + 1 < len(words)
+              and re.fullmatch(r"[a-zA-Z_]\w*", words[start][0])
+              and words[start + 1][0] in {"{", "if", "while", "until", "for", "case"}):
+            start += 1
+    return start
+
+
 def command_start(words, *, posix):
     """Locate the invoked program and collect wrapper cwd and re-parsing effects."""
     start = 0
     changes_cwd = reparses = False
     allow_assignment = posix
     while start < len(words):
+        if posix:
+            start = posix_prefix_end(words, start)
+            if start >= len(words):
+                break
         word = words[start][0]
-        if posix and word in POSIX_PREFIXES:
-            start += 1
-            if word == "time":
-                while start < len(words) and words[start][0] in {"-p", "--"}:
-                    start += 1
-            elif word == "function":
-                start += 1  # Skip the function name, not the body.
-            elif (word == "coproc" and start + 1 < len(words)
-                  and re.fullmatch(r"[a-zA-Z_]\w*", words[start][0])
-                  and words[start + 1][0] in {"{", "if", "while", "until", "for", "case"}):
-                start += 1
-            continue
         if allow_assignment and re.match(r"[a-zA-Z_]\w*=", word):
             start += 1
             continue
@@ -361,7 +369,7 @@ def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed
                 continue
             else:
                 if (value == "case" and word[0] == "case"
-                        and command_start(words + [word], posix=True)[0] == len(words)):
+                        and posix_prefix_end(words + [word]) == len(words)):
                     cases.append("subject")
                 # Only a scope spelt contiguously can account for a raw occurrence.
                 if word[0] == "orchestration" and "orchestration" in command[token.start():pos]:

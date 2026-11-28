@@ -142,6 +142,19 @@ class LaunchGuardCheck(unittest.TestCase):
         ):
             with self.subTest(command=command):
                 self.deny("linux", command, verb_hint)
+        self.deny("linux", 'X="$(coproc MYPROC case a in a) orca orchestration "task-create" --spec-file bad.md;; esac)"',
+                  "spec file 'bad.md'")
+
+    def test_case_argument_keeps_later_launches_visible(self):
+        for command, hint in (
+            ("command -v case : in && orca orchestration 'task-create' --spec-file bad.md", "spec file 'bad.md'"),
+            ("command -v case : in; orca orchestration $v --spec-file bad.md", verb_hint),
+            ("""command -v case : in; bash -c 'orca orchestration "task-create" --spec-file bad.md'""", nested_hint),
+            ("FOO=1 case a in; orca orchestration $v --spec-file bad.md", verb_hint),
+            ('env case a in; orca orchestration "task-create" --spec-file bad.md', "spec file 'bad.md'"),
+        ):
+            with self.subTest(command=command):
+                self.deny("linux", command, hint)
 
     def test_bundled_shell_flags_are_checked(self):
         for command in (
