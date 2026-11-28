@@ -91,6 +91,33 @@ class Cp1252OutputCheck(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertIn(expected, self.run_cli(("profile.py", command), clock))
 
+    def test_profile_preserves_nonraising_output_handlers(self):
+        probe = r"""
+import runpy
+import sys
+
+path, stdout_errors, stderr_errors = sys.argv[1:]
+assert sys.stderr.errors == "backslashreplace", sys.stderr.errors
+sys.stdout.reconfigure(encoding="cp1252", errors=stdout_errors or sys.stdout.errors)
+sys.stderr.reconfigure(encoding="cp1252", errors=stderr_errors or sys.stderr.errors)
+result = runpy.run_path(path)["main"](["use", "missing-\u23f0"])
+print(sys.stdout.errors, sys.stderr.errors, "clock-\u23f0")
+sys.exit(result)
+"""
+        for handlers, expected_stdout, expected_name in (
+            (("", ""), b"replace backslashreplace clock-?", rb"missing-\u23f0"),
+            (("strict", "strict"), b"replace replace clock-?", b"missing-?"),
+            (("ignore", "backslashreplace"), b"ignore backslashreplace clock-", rb"missing-\u23f0"),
+        ):
+            with self.subTest(handlers=handlers):
+                done = subprocess.run(
+                    [sys.executable, "-I", "-c", probe, str(scripts / "profile.py"), *handlers],
+                    cwd=scratch, env=env, capture_output=True, timeout=15,
+                )
+                self.assertEqual(done.returncode, 2, done.stderr)
+                self.assertIn(b"odd-flow: profile '" + expected_name + b"' is not defined", done.stderr)
+                self.assertEqual(done.stdout.strip(), expected_stdout)
+
     def test_json_preserves_original_characters(self):
         for value, character, escaped in (
             (invalid, "\ufffd", rb"\ufffd"), (clock, "\u23f0", rb"\u23f0"),

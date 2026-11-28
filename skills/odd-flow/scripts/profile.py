@@ -1174,6 +1174,8 @@ def configure_cli_output():
         return
     for stream in (sys.stdout, sys.stderr):
         try:
+            if getattr(stream, "errors", None) not in ("strict", "surrogateescape", "surrogatepass"):
+                continue
             reconfigure = getattr(stream, "reconfigure", None)
             if callable(reconfigure):
                 reconfigure(errors="replace")
