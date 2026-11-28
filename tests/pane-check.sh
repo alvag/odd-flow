@@ -135,6 +135,9 @@ printf '%s\n' \
   '            except (BlockingIOError, PermissionError):' \
   '                return True' \
   '    return False' \
+  'if args == ["probe-lock"]:' \
+  '    print("lock held:", lock_held())' \
+  '    sys.exit(0)' \
   'def sample():' \
   '    with open(os.environ["ORCA_LOG"] + ".samples", "a") as log:' \
   '        print(round(now * 1000), lock_held(), file=log)' \
@@ -395,6 +398,12 @@ expect "create baseline uses the shipped timeout under the pane lock" 0 "$ec" \
   $'Orca subprocess timeout: 30s\nBaseline list lock held: True\nOrca subprocess timeout: 30s\nOrca subprocess timeout: 30s\n' "$list_call$baseline_call$tab_call"
 expect "create baseline requests up to 1000 terminals" 0 "$ec" \
   '"placement": "tab", "handle": "term_tab"' $'\nterminal\nlist\n--worktree\ncurrent\n--limit\n1000\n--json'
+
+out=$(
+  [[ -f "$T/odd-flow-pane-term_parent.lock" ]] &&
+    env TMPDIR="$T" python3 -I "$T/sample.py" "$P" "" "" "" probe-lock 2>&1
+); ec=$?
+expect "pane lock is not held after tab placement" 0 "$ec" 'lock held: False'
 
 out=$(fail_baseline=1 open_pane --role verify --cols 118); ec=$?
 expect "baseline list failure does not block a successful create" 0 "$ec" \

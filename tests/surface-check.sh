@@ -8,6 +8,12 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX") || exit 1
 trap 'rm -rf -- "$T"' EXIT
 echo "Scratch: $T"
 fail=0
+windows=; [[ "$(python3 -I -c 'import sys; print(sys.platform)')" == win32 ]] && windows=1
+native_t=$T
+if [[ -n "$windows" ]]; then
+  native_t=$(cygpath -w "$T") || exit 1
+  native_t=${native_t//\\//}
+fi
 
 expect() {
   if "$@"; then
@@ -31,6 +37,10 @@ print(json.dumps({"tool_name": tool, "tool_input": {field: value}}))
 
 silent() { [[ "$code" == 0 && ! -s "$T/out" && ! -s "$T/err" ]]; }
 deny() {
+  if [[ -n "$windows" ]]; then
+    # Expected diagnostic fragments such as /etc are not paths to convert.
+    local -x MSYS_NO_PATHCONV=1
+  fi
   [[ "$code" == 0 && ! -s "$T/err" ]] &&
     python3 -I -c '
 import json, sys
@@ -42,7 +52,7 @@ try:
     assert all(text in decision["permissionDecisionReason"] for text in sys.argv[2:])
 except (ValueError, KeyError, AssertionError):
     sys.exit(1)
-' "$T/out" "$@"
+' "$native_t/out" "$@"
 }
 
 writer='# Role: write'
@@ -60,12 +70,12 @@ label='S4 Task validates writer prompts too'
 invoke Task prompt "$writer"
 expect deny "$heading" missing
 label='S4 parallel task-create checks the second launch'
-invoke Bash command "( orca orchestration task-create --environment local --spec-file '$T/valid spec.md' --task-title 'T1 write: first' --json >'$T/first.out' 2>&1 ) &
-{ orca orchestration task-create --environment local --spec-file='$T/invalid.md' --task-title 'T2 write: second' --json >'$T/second.out' 2>'$T/second.err'; } &
+invoke Bash command "( orca orchestration task-create --environment local --spec-file '$native_t/valid spec.md' --task-title 'T1 write: first' --json >'$T/first.out' 2>&1 ) &
+{ orca orchestration task-create --environment local --spec-file='$native_t/invalid.md' --task-title 'T2 write: second' --json >'$T/second.out' 2>'$T/second.err'; } &
 wait"
 expect deny 'invalid.md' '../escape'
 label='S4 documented worker-start with a valid spec file'
-invoke Bash command "orca orchestration worker-start --environment local --spec-file '$T/valid spec.md' --task-title 'T1 write: first' --worktree current --agent claude"
+invoke Bash command "orca orchestration worker-start --environment local --spec-file '$native_t/valid spec.md' --task-title 'T1 write: first' --worktree current --agent claude"
 expect silent
 label='S4 documented worker-start by task ID does not recheck'
 invoke Bash command 'orca orchestration worker-start --environment local --task t1 --terminal term_test --json'
@@ -102,11 +112,11 @@ for path in '$SPEC' '`read_path`' '*.md'; do
   expect deny "$path" 'literal spec path'
 done
 label='S6 denies a missing spec file'
-invoke Bash command "orca orchestration task-create --spec-file '$T/missing.md'"
+invoke Bash command "orca orchestration task-create --spec-file '$native_t/missing.md'"
 expect deny 'missing.md' 'read' 'literal spec path'
 label='S6 denies an unreadable spec file'
 mkdir "$T/directory"
-invoke Bash command "orca orchestration task-create --spec-file '$T/directory'"
+invoke Bash command "orca orchestration task-create --spec-file '$native_t/directory'"
 expect deny 'directory' 'read' 'literal spec path'
 label='S6 denies unparseable launch arguments'
 invoke Bash command "orca orchestration worker-start --spec-file 'unclosed"
@@ -119,19 +129,23 @@ label='S7 preserves an Agent prompt without the heading'
 invoke Agent prompt $'Explore the repo.\n# Role: write'
 expect silent
 label='S7 preserves a non-writer spec'
-invoke Bash command "orca orchestration task-create --spec-file '$T/explore.md'"
+invoke Bash command "orca orchestration task-create --spec-file '$native_t/explore.md'"
 expect silent
 
 label='S8 CLI prints only the normalized entries'
-python3 -I "$CLI" check "$T/valid spec.md" >"$T/out" 2>"$T/err"
+python3 -I "$CLI" check "$native_t/valid spec.md" >"$T/out" 2>"$T/err"
 code=$?
 entries() {
-  [[ "$code" == 0 && ! -s "$T/err" ]] &&
+  [[ "$code" == 0 && ! -s "$T/err" ]] || return 1
+  if [[ -n "$windows" ]]; then
+    sed 's/\r$//' "$T/out" | cmp -s - <(printf 'src/main.py\ndocs/**/*.md\n')
+  else
     printf 'src/main.py\ndocs/**/*.md\n' | cmp -s - "$T/out"
+  fi
 }
 expect entries
 label='S8 CLI prints a reason on stderr and exits 2'
-python3 -I "$CLI" check "$T/invalid.md" >"$T/out" 2>"$T/err"
+python3 -I "$CLI" check "$native_t/invalid.md" >"$T/out" 2>"$T/err"
 code=$?
 cli_error() {
   [[ "$code" == 2 && ! -s "$T/out" ]] &&
@@ -142,9 +156,9 @@ expect cli_error
 launch_forms() {
   local command
   for command in \
-    "\"\${ORCA_CLI_COMMAND:-orca}\" orchestration task-create --spec-file '$T/invalid.md'" \
-    "\"\$ORCA\" orchestration worker-start --spec-file '$T/invalid.md' --agent claude" \
-    "id=\`orca orchestration task-create --spec-file '$T/invalid.md' --json\`" \
+    "\"\${ORCA_CLI_COMMAND:-orca}\" orchestration task-create --spec-file '$native_t/invalid.md'" \
+    "\"\$ORCA\" orchestration worker-start --spec-file '$native_t/invalid.md' --agent claude" \
+    "id=\`orca orchestration task-create --spec-file '$native_t/invalid.md' --json\`" \
     "bash -c 'orca orchestration task-create --spec-file invalid.md'"; do
     invoke Bash command "$command"
     deny 'literal spec path' || return 1
@@ -203,20 +217,20 @@ surface_docs() {
 expect surface_docs
 
 opaque_launches() {
-  local prefix="orca orchestration task-create --spec-file '$T/valid spec.md'; "
+  local prefix="orca orchestration task-create --spec-file '$native_t/valid spec.md'; "
   invoke Bash command "$prefix"'bash -c '"'"'orca orchestration task-create --spec-file invalid.md'"'"
   deny 'cannot parse the orchestration launch' || return 1
-  invoke Bash command "$prefix""T=\"\`orca orchestration task-create --spec-file '$T/invalid.md'\`\""
+  invoke Bash command "$prefix""T=\"\`orca orchestration task-create --spec-file '$native_t/invalid.md'\`\""
   deny 'cannot parse the orchestration launch'
 }
 label='S4 a parsed launch does not hide an opaque launch'
 expect opaque_launches
 
 quoted_launches() {
-  local prefix="orca orchestration task-create --spec-file '$T/valid spec.md'; "
-  invoke Bash command "T=\"\$(orca orchestration task-create --spec-file \"$T/valid spec.md\" --json)\""
+  local prefix="orca orchestration task-create --spec-file '$native_t/valid spec.md'; "
+  invoke Bash command "T=\"\$(orca orchestration task-create --spec-file \"$native_t/valid spec.md\" --json)\""
   silent || return 1
-  invoke Bash command "$prefix""T=\"\$(orca orchestration task-create --spec-file '$T/invalid.md' --json)\""
+  invoke Bash command "$prefix""T=\"\$(orca orchestration task-create --spec-file '$native_t/invalid.md' --json)\""
   deny 'invalid.md' '../escape' 'parent segment'
 }
 label='S4 quoted $() validates the enclosed launch'
@@ -229,9 +243,11 @@ expect deny 'cannot parse the orchestration launch' 'plain command' 'unquoted $(
 parent_task_create() {
   local prefix='T=$($ORCA orchestration task-create --environment local --spec-file '
   local suffix=' --task-title "T1 write: x" --json | python3 -I -c '"'"'import json,sys;print(json.load(sys.stdin)["result"]["taskId"])'"'"')'
-  invoke Bash command "$prefix'$T/valid spec.md'$suffix"
+  local invalid_path="$native_t/invalid.md"
+  [[ -z "$windows" ]] || printf -v invalid_path '%q' "$invalid_path"
+  invoke Bash command "$prefix'$native_t/valid spec.md'$suffix"
   silent || return 1
-  invoke Bash command "$prefix$T/invalid.md$suffix"
+  invoke Bash command "$prefix$invalid_path$suffix"
   deny 'invalid.md' '../escape' 'parent segment'
 }
 label='S4 parent task-create pipeline keeps validating specs'

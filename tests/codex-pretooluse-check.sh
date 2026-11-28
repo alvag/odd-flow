@@ -24,10 +24,16 @@ temp = scratch / "temp"
 profiles = scratch / "profiles"
 for directory in (workspace / "odd/tasks/nested", workspace / "src", folder, temp, profiles):
     directory.mkdir(parents=True)
-(workspace / "odd/tasks/link.md").symlink_to(workspace / "src/code.py")
-(workspace / "src/link").symlink_to(workspace / "odd/tasks", target_is_directory=True)
-(workspace / "odd/tasks/link-target.md").write_text("task")
-(workspace / "src/task-link.md").symlink_to(workspace / "odd/tasks/link-target.md")
+probe = scratch / "symlink-probe"
+try:
+    os.symlink(scratch / "symlink-target", probe)
+except OSError as error:
+    if os.name != "nt" or getattr(error, "winerror", None) != 1314:
+        raise
+    symlink_skip = "symlinks require elevated privilege on Windows (WinError 1314)"
+else:
+    probe.unlink()
+    symlink_skip = None
 env = {
     "PATH": os.environ["PATH"], "HOME": str(scratch), "TMPDIR": str(temp),
     "PLUGIN_ROOT": str(root), "PLUGIN_DATA": str(scratch / "codex-data"),
@@ -71,6 +77,11 @@ invalid = writer + "\n\n## Allowed edit surfaces\n../bad\n"
 
 
 class CodexPreToolUseCheck(unittest.TestCase):
+    def require_symlinks(self):
+        if symlink_skip:
+            print(f"SKIP {self._testMethodName}: {symlink_skip}", flush=True)
+            self.skipTest(symlink_skip)
+
     def check(self, tool, args, *reason, session="parent", cwd=workspace / "src", **identity):
         entry, = [item for item in hooks["PreToolUse"] if re.search(item["matcher"], tool)]
         hook, = entry["hooks"]
@@ -98,16 +109,26 @@ class CodexPreToolUseCheck(unittest.TestCase):
         self.patch(allowed)
         self.patch(allowed + "\n*** Delete File: code.py", "code.py", "bounded writer")
         self.patch("*** Add File: ../odd/tasks/nested/new.md\n+new", "nested/new.md")
-        self.patch("*** Add File: ../odd/tasks/link.md\n+new", "link.md")
-        self.patch("*** Add File: link/../tasks/new.md\n+new", "tasks/new.md")
         case_alias = workspace.with_name(workspace.name.upper())
         if case_alias.exists() and case_alias.samefile(workspace):
             self.patch(f"*** Add File: {case_alias}/src/code.py\n+new", "code.py")
+
+    def test_closed_parent_symlink_paths(self):
+        self.require_symlinks()
+        (workspace / "odd/tasks/link.md").symlink_to(workspace / "src/code.py")
+        (workspace / "src/link").symlink_to(workspace / "odd/tasks", target_is_directory=True)
+        self.patch("*** Add File: ../odd/tasks/link.md\n+new", "link.md")
+        self.patch("*** Add File: link/../tasks/new.md\n+new", "tasks/new.md")
 
     def test_both_move_targets(self):
         self.patch("*** Update File: code.py\n*** Move to: ../odd/tasks/new.md", "code.py")
         self.patch("*** Update File: ../odd/tasks/old.md\n*** Move to: code.py", "code.py")
         self.patch("*** Update File: ../odd/tasks/old.md\n*** Move to: ../odd/tasks/new.md")
+
+    def test_delete_task_symlink(self):
+        self.require_symlinks()
+        (workspace / "odd/tasks/link-target.md").write_text("task")
+        (workspace / "src/task-link.md").symlink_to(workspace / "odd/tasks/link-target.md")
         self.patch("*** Delete File: task-link.md", "task-link.md")
 
     def test_outside_gate_and_non_git_cwd(self):

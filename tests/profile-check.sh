@@ -9,8 +9,16 @@ logical_T=$(CDPATH= cd -L -- "$T" && pwd -L) || exit 1
 T=$logical_T
 export HOME="$T/home" CLAUDE_CONFIG_DIR="$T/claude" CODEX_HOME="$T/codex"
 mkdir -p "$HOME" "$CLAUDE_CONFIG_DIR" "$CODEX_HOME"
+platform=$(python3 -I -c 'import sys; print(sys.platform)')
+native_path() {
+  if [[ "$platform" == win32 ]]; then cygpath -w "$1"; else printf '%s\n' "$1"; fi
+}
+export USERPROFILE="$(native_path "$HOME")"
 pass=0; fail=0
-run() { env -i HOME="$HOME" PATH="$PATH" ODD_FLOW_HOME="$T" CLAUDE_CONFIG_DIR="$CLAUDE_CONFIG_DIR" CODEX_HOME="$CODEX_HOME" "$@" python3 -I "$P" ${ARGS} 2>&1; }
+run() (
+  set -o pipefail
+  env -i HOME="$HOME" USERPROFILE="$USERPROFILE" PATH="$PATH" ODD_FLOW_HOME="$T" CLAUDE_CONFIG_DIR="$CLAUDE_CONFIG_DIR" CODEX_HOME="$CODEX_HOME" "$@" python3 -I "$P" ${ARGS} 2>&1 | sed 's/\r$//'
+)
 expect() { # name, expected substring, actual, expected exit, actual exit, optional exact
   if [[ "$4" == "$5" && ("$3" == "$2" || ("${6:-}" != exact && "$3" == *"$2"*)) ]]; then pass=$((pass+1)); echo "PASS $1";
   else fail=$((fail+1)); echo "FAIL $1"; echo "  want exit $4 and: $2"; echo "  got  exit $5: $3"; fi
@@ -28,7 +36,7 @@ root = Path(scratch) / "json-reads"
 sessions = root / "sessions"
 sessions.mkdir(parents=True)
 profiles = root / "profiles.json"
-env = {"HOME": home, "PATH": path, "ODD_FLOW_HOME": str(root)}
+env = {"HOME": home, "USERPROFILE": home, "PATH": path, "ODD_FLOW_HOME": str(root)}
 env.update({key: os.environ[key] for key in ("CLAUDE_CONFIG_DIR", "CODEX_HOME")})
 
 
@@ -45,7 +53,7 @@ def payload(command, expected, **overrides):
 
 def text(command, expected, **overrides):
     result = run(command, **overrides)
-    assert (result.returncode, result.stdout, result.stderr) == (0, expected, b""), result
+    assert (result.returncode, result.stdout.replace(b"\r\n", b"\n"), result.stderr) == (0, expected, b""), result
 
 
 payload("list", {"path": None, "default": None, "profiles": []})
@@ -219,9 +227,63 @@ expect "invalid json rejected" "invalid JSON" "$out" 2 $ec
 
 # --- unreadable state must fail explicitly, never degrade to none/organic ---
 prune_zero=$'removed 0 session binding(s) older than 30 days\nremoved 0 prompt-hook record(s) older than 30 days\nremoved 0 mode-notice record(s) older than 30 days'
-if [ "$(id -u)" -ne 0 ]; then
-  U="$T/unreadable"; mkdir -p "$U/sessions"
-  cp "$EX" "$U/profiles.json"; printf '{"profile":"minimal"}' > "$U/sessions/s1.json"
+permission_probe() {
+  python3 -I - "$T" "$1" <<'PY'
+import sys
+from pathlib import Path
+
+scratch, mode = sys.argv[1:]
+folder = Path(scratch) / ("chmod-" + mode)
+folder.mkdir()
+child = folder / "child"
+child.touch()
+
+def denied(operation):
+    try:
+        operation()
+    except PermissionError:
+        return True
+    return False
+
+try:
+    if mode == "000":
+        child.chmod(0o000)
+        unreadable = denied(child.read_bytes)
+        child.chmod(0o600)
+        folder.chmod(0o000)
+        supported = unreadable and denied(child.read_bytes) and denied(lambda: list(folder.iterdir())) and denied(child.unlink)
+    elif mode == "500":
+        folder.chmod(0o500)
+        supported = denied((folder / "new").touch) and denied(child.unlink)
+    else:
+        folder.chmod(0o400)
+        supported = list(folder.iterdir()) == [child] and denied(child.stat)
+finally:
+    folder.chmod(0o700)
+sys.exit(0 if supported else 77)
+PY
+}
+skip_permissions() {
+  local mode="$1" name
+  shift
+  for name in "$@"; do echo "SKIP $name: chmod $mode does not enforce the required POSIX access restrictions"; done
+}
+for mode in 000 500 400; do
+  permission_probe "$mode"
+  case "$?" in
+    0) supported=1 ;;
+    77) supported=0 ;;
+    *) echo "FAIL chmod $mode permission probe"; exit 1 ;;
+  esac
+  case "$mode" in
+    000) read_restricted=$supported ;;
+    500) write_restricted=$supported ;;
+    400) search_restricted=$supported ;;
+  esac
+done
+U="$T/unreadable"; mkdir -p "$U/sessions"
+cp "$EX" "$U/profiles.json"; printf '{"profile":"minimal"}' > "$U/sessions/s1.json"
+if (( read_restricted )); then
   chmod 000 "$U/profiles.json"
   for cmd in "show" "resolve write --json" "mode --json" "list"; do
     ARGS="$cmd"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$U"); ec=$?
@@ -246,16 +308,29 @@ if [ "$(id -u)" -ne 0 ]; then
     expect "unreadable sessions dir fails: $cmd" "odd-flow: $U/sessions/" "$out" 2 $ec
   done
   chmod 700 "$U/sessions"
+else
+  for cmd in "show" "resolve write --json" "mode --json" "list"; do
+    skip_permissions 000 "unreadable profiles.json fails: $cmd"
+    if [[ "$cmd" != list ]]; then
+      skip_permissions 000 "unreadable ODD_FLOW_HOME fails: $cmd" "unreadable session binding fails: $cmd" "unreadable sessions dir fails: $cmd"
+    fi
+  done
+fi
 
-  # clear: unreadable and read-only sessions dir
-  for mode in 000 500; do
+# clear: unreadable and read-only sessions dir
+for mode in 000 500; do
+  if { [[ "$mode" == 000 ]] && (( ! read_restricted )); } || { [[ "$mode" == 500 ]] && (( ! write_restricted )); }; then
+    skip_permissions "$mode" "clear on sessions dir $mode fails explicitly" "clear $mode leaves s1.json"
+  else
     chmod 700 "$U/sessions"; printf '{"profile":"minimal"}' > "$U/sessions/s1.json"; chmod "$mode" "$U/sessions"
     ARGS="clear"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$U"); ec=$?
     expect "clear on sessions dir $mode fails explicitly" "odd-flow: $U/sessions/" "$out" 2 $ec
     chmod 700 "$U/sessions"
     [ -f "$U/sessions/s1.json" ] && { pass=$((pass+1)); echo "PASS clear $mode leaves s1.json"; } || { fail=$((fail+1)); echo "FAIL clear $mode removed s1.json"; }
-  done
+  fi
+done
 
+if (( write_restricted )); then
   chmod 500 "$U/sessions"
   ARGS="use minimal"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$U"); ec=$?
   expect "use on read-only sessions dir fails explicitly" "odd-flow: cannot write session binding:" "$out" 2 $ec
@@ -269,7 +344,11 @@ if [ "$(id -u)" -ne 0 ]; then
   out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$mode_home"); ec=$?
   chmod 700 "$mode_home"
   expect "session-mode on read-only sessions parent fails explicitly" "odd-flow: cannot write session binding:" "$out" 2 $ec
+else
+  skip_permissions 500 "use on read-only sessions dir fails explicitly" "session-mode on read-only sessions dir fails explicitly" "session-mode on read-only sessions parent fails explicitly"
+fi
 
+if (( search_restricted )); then
   data="$HOME/.claude/plugins/data"
   codex_data="$CODEX_HOME/plugins/data"
   agy_data="$HOME/.gemini/antigravity-cli/plugin_data"
@@ -285,14 +364,24 @@ if [ "$(id -u)" -ne 0 ]; then
   chmod 700 "$data"
   expected="odd-flow: $data: cannot discover plugin data: [Errno 13] Permission denied: '$data'"
   expect "prune reports a non-searchable Claude data root once" "$prune_zero"$'\n'"$expected" "$out" 2 $ec exact
+else
+  skip_permissions 400 "prune ignores non-searchable data roots without matching entries" "prune reports a non-searchable Claude data root once"
+fi
 
-  # prune: unreadable home, unreadable sessions dir, read-only sessions dir with an expired binding
-  PR="$T/prune"; mkdir -p "$PR/sessions"; touch -t 202001010000 "$PR/sessions/old.json"
+# prune: unreadable home, unreadable sessions dir, read-only sessions dir with an expired binding
+PR="$T/prune"; mkdir -p "$PR/sessions"; touch -t 202001010000 "$PR/sessions/old.json"
+if (( read_restricted )); then
   chmod 000 "$PR"
   ARGS="prune"; out=$(run ODD_FLOW_HOME="$PR"); ec=$?
   expect "prune on unreadable home fails explicitly" "$prune_zero"$'\n'"odd-flow: $PR/sessions: cannot read session bindings: [Errno 13] Permission denied: '$PR/sessions'" "$out" 2 $ec exact
   chmod 700 "$PR"
-  for mode in 000 500; do
+else
+  skip_permissions 000 "prune on unreadable home fails explicitly"
+fi
+for mode in 000 500; do
+  if { [[ "$mode" == 000 ]] && (( ! read_restricted )); } || { [[ "$mode" == 500 ]] && (( ! write_restricted )); }; then
+    skip_permissions "$mode" "prune on sessions dir $mode fails explicitly" "prune $mode leaves old.json"
+  else
     chmod "$mode" "$PR/sessions"
     ARGS="prune"; out=$(run ODD_FLOW_HOME="$PR"); ec=$?
     if [[ "$mode" == 000 ]]; then
@@ -303,23 +392,33 @@ if [ "$(id -u)" -ne 0 ]; then
     expect "prune on sessions dir $mode fails explicitly" "$prune_zero"$'\n'"$expected" "$out" 2 $ec exact
     chmod 700 "$PR/sessions"
     [ -f "$PR/sessions/old.json" ] && { pass=$((pass+1)); echo "PASS prune $mode leaves old.json"; } || { fail=$((fail+1)); echo "FAIL prune $mode removed old.json"; }
-  done
+  fi
+done
 
+if (( read_restricted )); then
   # session-start must report unresolved mode, never "profile: none", when the home is unreadable
   SS="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/scripts/session-start.py"
   chmod 000 "$PR"
   for rt in "" "--runtime codex" "--runtime antigravity"; do
-    out=$(env -i HOME="$HOME" PATH="$PATH" ODD_FLOW_HOME="$PR" python3 -I "$SS" $rt 2>&1 </dev/null); ec=$?
+    out=$(env -i HOME="$HOME" USERPROFILE="$USERPROFILE" PATH="$PATH" ODD_FLOW_HOME="$PR" python3 -I "$SS" $rt 2>&1 </dev/null); ec=$?
     expect "session-start ($rt) unreadable home: mode unresolved" "mode unresolved (" "$out" 0 $ec
     if [[ "$out" == *"profile: none"* ]]; then fail=$((fail+1)); echo "FAIL session-start ($rt) printed profile: none"; else pass=$((pass+1)); echo "PASS session-start ($rt) no profile: none"; fi
   done
   chmod 700 "$PR"
 else
-  echo "SKIP unreadable-state checks (running as root)"
+  for rt in "" "--runtime codex" "--runtime antigravity"; do
+    skip_permissions 000 "session-start ($rt) unreadable home: mode unresolved" "session-start ($rt) no profile: none"
+  done
 fi
 
 for capability in O_DIRECTORY dir_fd; do
-  out=$(env -i HOME="$HOME" PATH="$PATH" ODD_FLOW_HOME="$T" python3 -I - "$P" "$capability" 2>&1 <<'PY'
+  if ! python3 -I -c 'import os, sys
+sys.exit(not (hasattr(os, "O_DIRECTORY") if sys.argv[1] == "O_DIRECTORY"
+              else {os.open, os.stat, os.unlink} <= os.supports_dir_fd and os.listdir in os.supports_fd))' "$capability"; then
+    echo "SKIP prune rejects missing $capability support: $capability unavailable for the POSIX prune implementation"
+    continue
+  fi
+  out=$(env -i HOME="$HOME" USERPROFILE="$USERPROFILE" PATH="$PATH" ODD_FLOW_HOME="$T" python3 -I - "$P" "$capability" 2>&1 <<'PY'
 import os
 import runpy
 import sys
@@ -341,15 +440,18 @@ done
 
 # not-a-directory / is-a-directory state fails explicitly (no root-sensitive permissions needed)
 NF="$T/homefile"; : > "$NF"
-ARGS="mode --json"; out=$(run ODD_FLOW_HOME="$NF"); ec=$?
-expect "ODD_FLOW_HOME as file: mode fails" "odd-flow: $NF" "$out" 2 $ec
+ARGS="mode --json"; out=$(run ODD_FLOW_HOME="$(native_path "$NF")"); ec=$?
+expect "ODD_FLOW_HOME as file: mode fails" "odd-flow: $(native_path "$NF")" "$out" 2 $ec
 ARGS="prune"; out=$(run ODD_FLOW_HOME="$NF"); ec=$?
-expect "ODD_FLOW_HOME as file: prune fails" "odd-flow: $NF" "$out" 2 $ec
+expect "ODD_FLOW_HOME as file: prune fails" "odd-flow: $(native_path "$NF")" "$out" 2 $ec
 SF="$T/sessions-as-file"; mkdir -p "$SF"; : > "$SF/sessions"
 ARGS="prune --days 30"; out=$(run ODD_FLOW_HOME="$SF"); ec=$?
-expect "sessions as file: prune keeps full path in errno" "$prune_zero"$'\n'"odd-flow: $SF/sessions: cannot read session bindings: [Errno 20] Not a directory: '$SF/sessions'" "$out" 2 $ec exact
+sessions_path=$(native_path "$SF/sessions")
+sessions_errno=$(python3 -I -c 'import errno, sys; print(OSError(errno.ENOTDIR, "Not a directory", sys.argv[1]), end="")' "$sessions_path")
+expect "sessions as file: prune keeps full path in errno" "$prune_zero"$'\n'"odd-flow: $sessions_path: cannot read session bindings: $sessions_errno" "$out" 2 $ec exact
 
-if python3 -I - "$P" "$T" <<'PY'
+if python3 -I - "$P" "$T" "$read_restricted" "$write_restricted" <<'PY'
+import errno
 import hashlib
 import os
 import runpy
@@ -358,12 +460,12 @@ import sys
 import time
 from pathlib import Path
 
-script, scratch = sys.argv[1:]
+script, scratch, read_restricted, write_restricted = sys.argv[1:]
 root = Path(scratch) / "session-state"
 home, claude, codex, state = (root / name for name in ("home", "claude", "codex", "state"))
 outside = root / "other-plugin"
 env = {
-    "HOME": str(home), "CLAUDE_CONFIG_DIR": str(claude), "CODEX_HOME": str(codex),
+    "HOME": str(home), "USERPROFILE": str(home), "CLAUDE_CONFIG_DIR": str(claude), "CODEX_HOME": str(codex),
     "ODD_FLOW_HOME": str(state), "CLAUDE_PLUGIN_DATA": str(outside), "PLUGIN_DATA": str(outside),
 }
 now = time.time()
@@ -389,6 +491,17 @@ def prune(*args, **overrides):
     return result.stdout.splitlines()
 
 
+def symlink(name, link, target, directory=False):
+    try:
+        link.symlink_to(target, target_is_directory=directory)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        print(f"SKIP {name}: symlinks require elevated privilege on Windows (WinError 1314)")
+        return False
+    return True
+
+
 claude_data = claude / "plugins/data"
 data_dirs = (
     claude_data / "odd-flow-market",
@@ -403,19 +516,19 @@ for data_dir in data_dirs:
         file(data_dir / bucket / new_key, now, kept)
 
 target = file(outside / "prompt-sessions" / old_key, expired_by_default, kept)
-(claude_data / "odd-flow-symlink").symlink_to(outside, target_is_directory=True)
+symlink("prune ignores a symlinked plugin data directory", claude_data / "odd-flow-symlink", outside, directory=True)
 file(claude_data / "unrelated/prompt-sessions" / old_key, expired_by_default, kept)
 file(data_dirs[0] / "worker-tokens" / old_key, expired_by_default, kept)
 bucket = data_dirs[0] / "prompt-sessions"
 for name in ("A" * 64, old_key[:-1], old_key + ".json"):
     file(bucket / name, expired_by_default, kept)
 link = bucket / ("1" * 64)
-link.symlink_to(target)
-kept.append(link)
+if symlink("prune preserves a symlinked prompt-hook record", link, target):
+    kept.append(link)
 file(bucket / ("2" * 64) / old_key, expired_by_default, kept)
 linked_bucket = claude_data / "odd-flow-linked-bucket"
 linked_bucket.mkdir()
-(linked_bucket / "prompt-sessions").symlink_to(target.parent, target_is_directory=True)
+symlink("prune ignores a symlinked record bucket", linked_bucket / "prompt-sessions", target.parent, directory=True)
 
 lines = prune("--days", "7")
 assert not [path for path in removed if path.exists()], lines
@@ -442,8 +555,8 @@ old_binding = file(bindings / "old.json", expired_by_default, [])
 file(bindings / "recent.json", recent_by_default, kept)
 file(bindings / "not-a-binding", expired_by_default, kept)
 binding_link = bindings / "link.json"
-binding_link.symlink_to(target)
-kept.append(binding_link)
+if symlink("prune preserves a symlinked session binding", binding_link, target):
+    kept.append(binding_link)
 file(bindings / "directory.json" / "nested.json", expired_by_default, kept)
 
 os.environ.update(env)
@@ -458,7 +571,8 @@ assert {key: len(value) for key, value in listed.items()} == {
     "session_bindings": 2, "prompt_sessions": 5, "session_modes": 6,
 }, listed
 assert old_binding.exists() and all(path.exists() for path in kept)
-assert prune(HOME=str(root / "no-runtimes"), CLAUDE_CONFIG_DIR="", CODEX_HOME="")[0] == (
+no_runtimes = str(root / "no-runtimes")
+assert prune(HOME=no_runtimes, USERPROFILE=no_runtimes, CLAUDE_CONFIG_DIR="", CODEX_HOME="")[0] == (
     "removed 1 session binding(s) older than 30 days"
 )
 assert not old_binding.exists() and all(path.exists() for path in kept)
@@ -467,15 +581,15 @@ outside_binding = file(outside / "old.json", expired_by_default, [])
 real_home = root / "real-state"
 aliased_binding = file(real_home / "sessions" / "old.json", expired_by_default, [])
 alias = root / "state-alias"
-alias.symlink_to(real_home, target_is_directory=True)
-alias_lines = prune(ODD_FLOW_HOME=str(alias))
-assert alias_lines[0] == "removed 1 session binding(s) older than 30 days", alias_lines
-assert not aliased_binding.exists()
+if symlink("prune follows a symlinked ODD_FLOW_HOME", alias, real_home, directory=True):
+    alias_lines = prune(ODD_FLOW_HOME=str(alias))
+    assert alias_lines[0] == "removed 1 session binding(s) older than 30 days", alias_lines
+    assert not aliased_binding.exists()
 
 linked_home = root / "linked-state"
 linked_home.mkdir()
-(linked_home / "sessions").symlink_to(outside, target_is_directory=True)
-assert prune(ODD_FLOW_HOME=str(linked_home))[0] == "no session bindings"
+if symlink("prune ignores a symlinked sessions directory", linked_home / "sessions", outside, directory=True):
+    assert prune(ODD_FLOW_HOME=str(linked_home))[0] == "no session bindings"
 assert outside_binding.exists()
 
 linked_config = root / "linked-config"
@@ -483,9 +597,9 @@ linked_config.mkdir()
 plugin_parent = root / "plugin-parent"
 linked_record = file(plugin_parent / "data/odd-flow-market/prompt-sessions" / old_key,
                      expired_by_default, [])
-(linked_config / "plugins").symlink_to(plugin_parent, target_is_directory=True)
-assert prune(CLAUDE_CONFIG_DIR=str(linked_config))[1] == "removed 1 prompt-hook record(s) older than 30 days"
-assert not linked_record.exists()
+if symlink("prune follows a symlinked plugin parent", linked_config / "plugins", plugin_parent, directory=True):
+    assert prune(CLAUDE_CONFIG_DIR=str(linked_config))[1] == "removed 1 prompt-hook record(s) older than 30 days"
+    assert not linked_record.exists()
 
 broken = claude_data / "odd-flow-broken" / "prompt-sessions"
 file(broken, expired_by_default, [])
@@ -494,18 +608,24 @@ expired = (
     file(broken.parent / "session-modes" / old_key, expired_by_default, []),
     file(data_dirs[-1] / "prompt-sessions" / old_key, expired_by_default, []),
 )
-errors = [f"odd-flow: {broken}: cannot read prompt-hook records: [Errno 20] Not a directory: '{broken}'"]
+not_dir = OSError(errno.ENOTDIR, "Not a directory", str(broken))
+errors = [f"odd-flow: {broken}: cannot read prompt-hook records: {not_dir}"]
 blocks = []
-if os.geteuid() != 0:
+euid = getattr(os, "geteuid", lambda: None)()
+if read_restricted == "1":
     codex_root = codex / "plugins/data"
-    stuck = file(data_dirs[0] / "session-modes" / old_key, expired_by_default, [])
-    blocks = [(codex_root, 0o000), (stuck.parent, 0o500)]
-    errors.extend([
-        f"odd-flow: {codex_root}: cannot discover plugin data: [Errno 13] Permission denied: '{codex_root}'",
-        f"odd-flow: {stuck}: cannot remove mode-notice record: [Errno 13] Permission denied: '{stuck}'",
-    ])
+    blocks.append((codex_root, 0o000))
+    errors.append(f"odd-flow: {codex_root}: cannot discover plugin data: [Errno 13] Permission denied: '{codex_root}'")
 else:
-    print("SKIP prune permission-denied checks (running as root)")
+    print("SKIP prune reports an unreadable Codex data root: chmod 000 does not deny directory access"
+          + (" as root" if euid == 0 else ""))
+if write_restricted == "1":
+    stuck = file(data_dirs[0] / "session-modes" / old_key, expired_by_default, [])
+    blocks.append((stuck.parent, 0o500))
+    errors.append(f"odd-flow: {stuck}: cannot remove mode-notice record: [Errno 13] Permission denied: '{stuck}'")
+else:
+    print("SKIP prune reports a blocked mode-notice removal: chmod 500 does not deny file removal"
+          + (" as root" if euid == 0 else ""))
 try:
     for folder, mode in blocks:
         folder.chmod(mode)
@@ -522,15 +642,15 @@ assert result.stdout.splitlines() == [
 ], result
 assert sorted(result.stderr.splitlines()) == sorted(errors), result
 assert not [path for path in expired if path.exists()]
-assert broken.is_file() and (not blocks or stuck.is_file())
+assert broken.is_file() and (write_restricted != "1" or stuck.is_file())
 PY
 then pass=$((pass+1)); echo "PASS prune session state discovery, eligibility and removal"
 else fail=$((fail+1)); echo "FAIL prune session state discovery, eligibility or removal"
 fi
 
 PD="$T/profdir"; mkdir -p "$PD/profiles.json"
-ARGS="show"; out=$(run ODD_FLOW_HOME="$PD"); ec=$?
-expect "profiles.json as directory: show fails" "odd-flow: $PD/profiles.json" "$out" 2 $ec
+ARGS="show"; out=$(run ODD_FLOW_HOME="$(native_path "$PD")"); ec=$?
+expect "profiles.json as directory: show fails" "odd-flow: $(native_path "$PD/profiles.json")" "$out" 2 $ec
 
 # preservation: genuinely missing files keep the none/organic fallback
 M="$T/missing"; mkdir -p "$M"

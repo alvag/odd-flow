@@ -47,6 +47,7 @@ class SessionCleanupCheck(unittest.TestCase):
         self.env = {
             "PATH": os.environ["PATH"],
             "HOME": str(self.state / "home"),
+            "USERPROFILE": str(self.state / "home"),
             "ODD_FLOW_HOME": str(self.bindings.parent),
             "CLAUDE_CONFIG_DIR": str(self.state / "claude"),
             "CODEX_HOME": str(self.state / "codex"),
@@ -76,13 +77,22 @@ class SessionCleanupCheck(unittest.TestCase):
                 record(self.bindings / "notes.txt"),
                 record(self.state / "worker-tokens" / key("token"))]
         outside = record(self.state / "outside")
+        can_symlink = True
         for bucket in ("prompt-sessions", "session-modes"):
             expired.append(record(self.data / bucket / key("expired")))
             kept.extend([record(self.data / bucket / key("recent"), 29),
                          record(self.data / bucket / "notes")])
             link = self.data / bucket / key("symlink")
-            link.symlink_to(outside)
-            kept.append(link)
+            if can_symlink:
+                try:
+                    link.symlink_to(outside)
+                except OSError as exc:
+                    if getattr(exc, "winerror", None) != 1314:
+                        raise
+                    print("SKIP test_expired_state_only symlink check: symlinks require elevated privilege on Windows (WinError 1314)")
+                    can_symlink = False
+                else:
+                    kept.append(link)
         self.output(self.hook(CLAUDE_PLUGIN_DATA=self.data))
         for path in expired:
             self.assertFalse(path.exists(), path)
@@ -120,18 +130,9 @@ class SessionCleanupCheck(unittest.TestCase):
         stamp.write_bytes(b"\n")
         set_age(stamp, 2)
         before = stamp.stat().st_mtime_ns
-        clock = 100.0
-        unlink = os.unlink
-
-        def unlink_at_deadline(path, **kwargs):
-            nonlocal clock
-            unlink(path, **kwargs)
-            clock = 101.0
-
         cleanup = runpy.run_path(str(root / "scripts/session-start.py"))["cleanup_session_state"]
         with patch.dict(os.environ, self.env, clear=True), \
-                patch.object(time, "monotonic", side_effect=lambda: clock), \
-                patch.object(os, "unlink", side_effect=unlink_at_deadline):
+                patch.object(time, "monotonic", side_effect=lambda: 101.0 if any(not p.exists() for p in expired) else 100.0):
             cleanup(str(self.data))
 
         self.assertEqual(sum(path.exists() for path in expired), 1)
@@ -142,10 +143,20 @@ class SessionCleanupCheck(unittest.TestCase):
 
     def test_unreadable_bindings_do_not_stop_record_cleanup(self):
         self.bindings.parent.mkdir(parents=True)
-        if os.geteuid() == 0:
-            self.bindings.touch()
-        else:
+        euid = getattr(os, "geteuid", lambda: None)()
+        probe = self.state / "unreadable-probe"
+        probe.mkdir(mode=0o000)
+        try:
+            list(probe.iterdir())
+        except PermissionError:
             self.bindings.mkdir(mode=0o000)
+        else:
+            reason = ("POSIX chmod 000 does not restrict access on Windows" if os.name == "nt"
+                      else "chmod 000 does not restrict directory access" + (" as root" if euid == 0 else ""))
+            print(f"SKIP test_unreadable_bindings_do_not_stop_record_cleanup: {reason}")
+            self.bindings.touch()
+        finally:
+            probe.chmod(0o700)
         expired = [record(self.data / bucket / key("expired"))
                    for bucket in ("prompt-sessions", "session-modes")]
         try:
@@ -181,11 +192,20 @@ class SessionCleanupCheck(unittest.TestCase):
                 expected = self.output(self.hook(runtime))
                 self.assertTrue(binding.is_file())  # No plugin data means no cleanup.
                 unwritable = self.state / (runtime + "-unwritable")
-                if os.geteuid() == 0:
-                    # Root bypasses directory permissions; a regular file still blocks writes.
+                if getattr(os, "geteuid", lambda: None)() == 0:
                     unwritable.touch()
                 else:
                     unwritable.mkdir(mode=0o555)
+                    probe = unwritable / "probe"
+                    try:
+                        probe.touch()
+                    except PermissionError:
+                        pass
+                    else:
+                        print(f"SKIP test_output_and_status_are_unchanged ({runtime}) read-only directory: chmod 555 does not prevent file creation")
+                        probe.unlink()
+                        unwritable.rmdir()
+                        unwritable.touch()
                 try:
                     self.assertEqual(self.output(self.hook(runtime, **{variable: unwritable})), expected)
                 finally:
