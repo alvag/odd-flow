@@ -103,6 +103,39 @@ else
     ko "apply reports the mode and asset and warns only on session-only resolution" "missing mode, asset or expected warning"
 fi
 
+selection="$T/profile-selection"
+mkdir "$selection"
+printf '%s\n' '{"default":"B","profiles":{"A":{},"B":{}},"workflow":{"B":{"orchestratorMode":"full-delegation"}}}' > "$selection/profiles.json"
+P="$(dirname "$I")/profile.py"
+profile_session() { isolated ODD_FLOW_HOME="$selection" CLAUDE_CODE_SESSION_ID=init-profile-test python3 -I "$@"; }
+
+out=$(profile_session "$P" use B &&
+    profile_session "$I" plan --target "$T/profile-plan.md"); ec=$?
+[[ -n "$warning" && $ec == 0 && "$out" == *"mode: full-delegation (profile B); block:"*"$warning"* ]] &&
+    ok "plan warns for a session profile with an explicit workflow mode" || ko "plan warns for a session profile with an explicit workflow mode" "$out"
+
+out=$(profile_session "$I" apply --target "$T/profile-apply.md"); ec=$?
+[[ -n "$warning" && $ec == 0 && "$out" == *"mode: full-delegation; block:"*"$warning"* ]] &&
+    cmp -s "$T/profile-apply.md" "$T/full-delegation" &&
+    ok "apply warns when installing the session profile's block" || ko "apply warns when installing the session profile's block" "$out"
+
+out=$(profile_session "$P" use A &&
+    profile_session "$I" plan --target "$T/profile-plan.md"); ec=$?
+[[ -n "$warning" && $ec == 0 && "$out" == *"mode: organic (default); block:"*"$warning"* ]] &&
+    ok "plan warns for a session profile with implicit organic mode" || ko "plan warns for a session profile with implicit organic mode" "$out"
+
+out=$(isolated ODD_FLOW_HOME="$selection" ODD_PROFILE=A python3 -I "$I" plan --target "$T/profile-plan.md"); ec=$?
+[[ -n "$warning" && $ec == 0 && "$out" == *"mode: organic (default); block:"*"$warning"* ]] &&
+    ok "plan warns for a profile selected by ODD_PROFILE" || ko "plan warns for a profile selected by ODD_PROFILE" "$out"
+
+out=$(isolated ODD_FLOW_HOME="$selection" python3 -I "$I" plan --target "$T/profile-plan.md"); ec=$?
+[[ $ec == 0 && "$out" == *"mode: full-delegation (profile B); block:"* && "$out" != *"warning:"* ]] &&
+    ok "plan does not warn for the file default profile" || ko "plan does not warn for the file default profile" "$out"
+
+out=$(profile_session "$I" plan --mode full-delegation --target "$T/profile-plan.md"); ec=$?
+[[ $ec == 0 && "$out" == *"mode: full-delegation (--mode); block:"* && "$out" != *"warning:"* ]] &&
+    ok "plan does not warn when explicit mode bypasses a session profile" || ko "plan does not warn when explicit mode bypasses a session profile" "$out"
+
 refuses=1
 for command in plan apply; do
     refused=$(isolated ODD_ORCHESTRATOR_MODE=invalid python3 -I "$I" "$command" --target "$T/refused.md"); ec=$?
@@ -116,6 +149,23 @@ with patch("subprocess.run", return_value=result):
     [[ $ec == 2 && "$refused" == *"--mode"* && $unknown_ec == 2 && "$unknown" == *"--mode"* && ! -e "$T/refused.md" ]] || refuses=0
 done
 [[ $refuses == 1 ]] && ok "plan and apply refuse failed resolution and unknown modes" || ko "plan and apply refuse failed resolution and unknown modes" "expected exit 2, --mode guidance and no write"
+
+profile_source_state=$(isolated python3 -I -c 'import json, runpy, subprocess, sys
+from unittest.mock import patch
+init = runpy.run_path(sys.argv[1])
+for extra in ({}, {"profile_source": None}, {"profile_source": ""}, {"profile_source": 1}):
+    state = {"mode": "organic", "source": "default", **extra}
+    result = subprocess.CompletedProcess([], 0, json.dumps(state).encode("utf-8"), b"")
+    with patch("subprocess.run", return_value=result):
+        try:
+            resolved = init["resolve_mode"](None)
+        except init["InitError"]:
+            assert extra.get("profile_source") in ("", 1), state
+        else:
+            assert extra.get("profile_source") is None and resolved == ("organic", "default"), state
+' "$I"); ec=$?
+[[ $ec == 0 ]] && ok "resolution accepts absent or null profile sources but rejects invalid values" ||
+    ko "resolution accepts absent or null profile sources but rejects invalid values" "$profile_source_state"
 
 cp "$T/organic" "$T/stale.md"
 stale=$(isolated ODD_ORCHESTRATOR_MODE=full-delegation python3 -I "$I" plan --target "$T/stale.md"); ec=$?

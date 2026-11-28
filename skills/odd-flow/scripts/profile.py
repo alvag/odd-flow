@@ -529,15 +529,21 @@ def cmd_mode(args):
     if override:
         mode, source = override
         try:
-            name, _ = selected_profile(load_profiles())
+            name, profile_source = selected_profile(load_profiles())
         except ProfileError:
-            name = None  # an invalid file must not hide the override
+            name, profile_source = None, None  # an invalid file must not hide the override
     else:
         doc = load_profiles()
-        name, _ = selected_profile(doc)
+        name, profile_source = selected_profile(doc)
         mode, source = resolve_mode(doc, name)
     if args.json:
-        print(json.dumps({"mode": mode, "source": source, "profile": name, "rules": mode_reference(mode)}))
+        print(json.dumps({
+            "mode": mode,
+            "source": source,
+            "profile": name,
+            "rules": mode_reference(mode),
+            "profile_source": profile_source,
+        }))
     else:
         print(f"mode: {mode} ({source}); rules: {mode_reference(mode)}")
 
