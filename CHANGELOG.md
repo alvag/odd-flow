@@ -19,6 +19,7 @@ separately; see the [compatibility table](docs/compatibility.md).
 - `tests/install-check.sh` isolates the Windows user profile so it never tests against real plugin installs or init files (#59).
 - The ODD Flow Orca plugin finds `orca.exe` on Windows regardless of how `PATH` is capitalized and ignores empty entries.
 - `/odd-flow init` warns when the persistent block's mode comes from a session-only profile selection (#80).
+- `/odd-flow check` compares installed init blocks against the persistent default profile's mode when the active profile is selected only for the session (#103).
 - The Orca plugin's outdated-script tooltip test passes regardless of checkout path length (#75).
 - Tests now resolve the checkout with `CDPATH` set (#97) and run the UTF-8 prompt check on Python 3.9 (#84). The read-only directory check skips as root (#68), and catalog history checks skip when the required commits are missing (#67).
 - The Orca launch guard rejects launches through nested shells, requires absolute spec paths after directory changes, and rejects dynamic orchestration verbs on POSIX (#92, #93, #94).

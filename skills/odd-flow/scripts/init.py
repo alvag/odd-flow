@@ -101,13 +101,17 @@ def resolve_mode_state(override):
         raise InitError(f"cannot resolve mode ({exc}); pass --mode organic|full-delegation") from exc
 
 
-def warn_if_session_only(source, profile_source=None):
-    if (
+def is_session_only(source, profile_source=None):
+    return (
         source == "env ODD_ORCHESTRATOR_MODE"
         or source.startswith("session (")
         or profile_source == "env ODD_PROFILE"
         or (isinstance(profile_source, str) and profile_source.startswith("session ("))
-    ):
+    )
+
+
+def warn_if_session_only(source, profile_source=None):
+    if is_session_only(source, profile_source):
         print("warning: the resolved mode is session-only, but the installed block is persistent")
 
 
