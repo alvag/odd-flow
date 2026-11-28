@@ -417,7 +417,7 @@ def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed
             elif cases and cases[-1] == "pattern":
                 continue
             else:
-                if raw_word == "case" and posix_prefix_end(raw_words + [raw_word]) == len(raw_words):
+                if raw_word == "case" and all(w in POSIX_PREFIXES for w in raw_words):
                     cases.append("subject")
                 # Only a scope spelt contiguously can account for a raw occurrence.
                 if word[0] == "orchestration" and "orchestration" in raw_word:

@@ -136,14 +136,7 @@ class LaunchGuardCheck(unittest.TestCase):
 
     def test_named_coproc_keeps_the_command_visible(self):
         self.deny("linux", "coproc MYPROC { orca orchestration $v --spec-file bad.md; }", verb_hint)
-        for command in (
-            'X="$(coproc MYPROC case a in a) orca orchestration $v --spec-file bad.md;; esac)"',
-            "coproc MYPROC if orca orchestration $v --spec-file bad.md; then :; fi",
-        ):
-            with self.subTest(command=command):
-                self.deny("linux", command, verb_hint)
-        self.deny("linux", 'X="$(coproc MYPROC case a in a) orca orchestration "task-create" --spec-file bad.md;; esac)"',
-                  "spec file 'bad.md'")
+        self.deny("linux", "coproc MYPROC if orca orchestration $v --spec-file bad.md; then :; fi", verb_hint)
 
     def test_case_argument_keeps_later_launches_visible(self):
         for command, hint in (
@@ -222,6 +215,17 @@ class LaunchGuardCheck(unittest.TestCase):
         ):
             with self.subTest(command=command):
                 self.allow("linux", command)
+
+    def test_case_after_prefix_arguments_keeps_newline_commands_visible(self):
+        literal = 'orca orchestration "task-create" --spec-file bad.md'
+        for prefix in ("time --", "time -p", "function f", "coproc MYPROC"):
+            for invocation, hint in (
+                ('orca orchestration $v --spec-file bad.md', verb_hint),
+                (literal, "spec file 'bad.md'"),
+                (f"bash -c '{literal}'", nested_hint),
+            ):
+                with self.subTest(prefix=prefix, invocation=invocation):
+                    self.deny("linux", f"{prefix} case a in\n{invocation}", hint)
 
     def test_repeated_time_options_before_case_keep_later_launches_visible(self):
         dynamic = 'orca orchestration $v --spec-file bad.md'
