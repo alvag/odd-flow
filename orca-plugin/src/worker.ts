@@ -33,6 +33,7 @@ const DASHBOARD_RUN_LIMIT = 10
 const PANEL_ID = 'odd-flow-profiles'
 const STATUS_ID = 'odd-flow-status'
 const STATUS_REFRESH_MS = 15_000
+const MAX_STATUS_REFRESH_ROUNDS = 3
 // Orca's statusBar.update schema measures these limits in UTF-16 code units.
 const STATUS_TEXT_LIMIT = 64
 const STATUS_TOOLTIP_LIMIT = 256
@@ -432,7 +433,7 @@ export function createWorker({
     function isolatedEnv(): Env {
       const cleanEnv = { ...env }
       for (const key of SESSION_KEYS) delete cleanEnv[key]
-      // Orca forks trusted workers without APPDATA, and the Orca CLI cannot find its data folder on Windows without it.
+      // Orca versions before 1.4.280 start plugin workers without APPDATA, which the Windows CLI needs to find its data folder.
       if (platform === 'win32' && !cleanEnv.APPDATA) cleanEnv.APPDATA = win32.join(home, 'AppData', 'Roaming')
       return cleanEnv
     }
@@ -800,7 +801,7 @@ export function createWorker({
       }
       refreshing = (async () => {
         try {
-          do {
+          for (let round = 0; round < MAX_STATUS_REFRESH_ROUNDS; round++) {
             refreshAgain = false
             const current = await (snapshot ?? readState(signal, false, false, true))
             snapshot = undefined
@@ -820,10 +821,12 @@ export function createWorker({
                 return `Could not update odd-flow status: ${privateReason ? '[redacted]' : ellipsize(reason, LOG_HOST_REASON_LIMIT)}`
               })
             }
-          } while (refreshAgain)
+            if (!refreshAgain) break
+          }
         } catch {
           if (!signal.aborted) logDiagnostic(() => 'Could not refresh odd-flow status.')
         } finally {
+          refreshAgain = false
           refreshing = undefined
         }
       })()

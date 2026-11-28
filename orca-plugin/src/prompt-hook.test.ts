@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { chownSync } from 'node:fs'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
@@ -147,7 +148,14 @@ for (const [permission, mode] of [['setgid', 0o2700], ['sticky', 0o1700]] as con
   }, (t) => {
     const { dir, issue, logs } = fixture(t)
     mkdirSync(dir, { mode: 0o700 })
+    if (process.getuid && process.getgid) {
+      try { chownSync(dir, process.getuid(), process.getgid()) } catch {}
+    }
     chmodSync(dir, mode)
+    if ((statSync(dir).mode & 0o7777) !== mode) {
+      t.skip(`The filesystem did not retain the ${permission} bit on the token directory.`)
+      return
+    }
     assert.equal(issue('# Role: write\nTask body'), undefined)
     assert.deepEqual(readdirSync(dir), [])
     assertIssuanceFailure(logs, dir, 'must have mode 0700')

@@ -398,13 +398,13 @@ sends a prompt, or launches an agent.
   `Could not update odd-flow status:` means Orca rejected a status update,
   not that the command itself failed. The reason is shortened or redacted
   when needed.
-- Orca kills the worker when 64 events are pending (`exceeded the pending
-  event limit`) or one event runs for more than 300 seconds
-  (`did not finish within 300000ms`). Orca counts any unexpected worker
-  exit or failed start, not just these event failures. It retries up to
-  three times with backoff, then marks the plugin errored if the worker
-  fails again. Run `orca plugin restart <key>` to clear the error state,
-  using the installed plugin key.
+- Orca kills the worker if a new event arrives while 64 are already pending
+  (`exceeded the pending event limit`) or one runs for more than 300 seconds
+  (`did not finish within 300000ms`). Orca retries unexpected exits and failed
+  starts up to three times with backoff, then marks the plugin errored if it fails
+  again. Crash restarts keep the count, so failures hours apart add up. Only
+  activation (install, enable, or `orca plugin restart <key>`) or idle-worker
+  cleanup resets the count. Use the installed plugin key to clear an error state.
 
 ## Develop
 
