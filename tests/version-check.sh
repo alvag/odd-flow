@@ -8,9 +8,20 @@ fail() {
     exit 1
 }
 
-result=$(python3 -I - "$root" 2>&1 <<'PY'
+python=python3
+if ! "$python" -I -c 'import sys' >/dev/null 2>&1; then
+    python=python
+    if ! "$python" -I -c 'import sys' >/dev/null 2>&1; then
+        printf 'SKIP version checks (no working Python on PATH)\n'
+        exit 0
+    fi
+fi
+
+result=$("$python" -I - "$root" 2>&1 <<'PY'
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 
 root = Path(sys.argv[1])
@@ -68,5 +79,52 @@ rows = [
 if len(rows) != 1 or rows[0][:2] != [f"**Current checkout** {odd_flow}", orca_plugin]:
     sys.exit(f"{compatibility}: expected one current checkout row with odd-flow {odd_flow} "
              f"and ODD Flow Orca plugin {orca_plugin}")
+
+catalog_path = "orca-catalog.json"
+try:
+    release = json.loads((root / catalog_path).read_text(encoding="utf-8"))["plugins"][0]["releases"][0]
+    version, commit = release["version"], release["commit"]
+except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
+    sys.exit(f"{catalog_path}: cannot read newest plugin release ({type(exc).__name__})")
+if not isinstance(version, str) or not version.strip():
+    sys.exit(f"{catalog_path}: newest plugin release must have a version")
+if not isinstance(commit, str) or len(commit) != 40 or any(c not in "0123456789abcdef" for c in commit):
+    sys.exit(f"{catalog_path}: newest plugin release must have a full lowercase SHA-1 commit")
+
+
+def skip_history(reason):
+    print(f"SKIP Orca plugin version history check ({reason})")
+    sys.exit(0)
+
+
+def git(*args):
+    return subprocess.run(("git", "-C", root, *args), capture_output=True)
+
+
+if shutil.which("git") is None:
+    skip_history("git not on PATH")
+toplevel = git("rev-parse", "--show-toplevel")
+if (toplevel.returncode or Path(toplevel.stdout.decode("utf-8").rstrip("\r\n")).resolve() != root.resolve()
+        or git("rev-parse", "--verify", "HEAD^{commit}").returncode):
+    skip_history("no git history in this checkout")
+
+object_type = git("cat-file", "-t", commit)
+if object_type.returncode:
+    skip_history(f"release commit {commit} not in git history")
+if object_type.stdout.strip() != b"commit":
+    sys.exit(f"{catalog_path}: release {version}: {commit} is not a commit")
+
+if orca_plugin == version:
+    worktree = git("diff", "--quiet", commit, "--", "orca-plugin")
+    index = git("diff", "--cached", "--quiet", commit, "--", "orca-plugin")
+    untracked = git("ls-files", "--others", "--exclude-standard", "--", "orca-plugin")
+    if any(diff.returncode not in (0, 1) for diff in (worktree, index)) or untracked.returncode:
+        sys.exit(f"orca-plugin: cannot compare shipped files with release {version} ({commit})")
+    if worktree.returncode == 1 or index.returncode == 1 or untracked.stdout:
+        sys.exit(f"orca-plugin: shipped files differ from release {version} ({commit}); "
+                 f"bump the version in {orca_manifest}")
 PY
 ) || fail "$result"
+if [[ -n "$result" ]]; then
+    printf '%s\n' "$result"
+fi

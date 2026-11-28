@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -eu
-CDPATH= cd -- "$(dirname -- "$0")/.."
+root=${1-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}
+CDPATH= cd -- "$root"
 
 readme=orca-plugin/README.md
 worker=orca-plugin/src/worker.ts
@@ -45,11 +46,49 @@ require_text "$readme" 'falls back to the Orca preamble or first-line `# Role:` 
 require_text "$readme" 'An older hook leaves the record to expire and be pruned.'
 require_text "$readme" 'relative `ODD_FLOW_STATE_DIR`'
 require_text "$readme" 'directory (not a symlink), mode `0700`, and owned by the running user.'
+require_text README.md '(orca-plugin/README.md#install-from-the-github-catalog)'
 
 require_text "$manifest" '"key": "Mod+Alt+Shift+O"'
 if grep -nE '(^|[^[:alnum:]_])[TSL][0-9]+([^[:alnum:]_]|$)' "$readme" README.md CHANGELOG.md; then
     printf 'FAIL docs: internal task identifiers\n' >&2
     failed=1
 fi
+
+python=python3
+if ! "$python" -I -c 'import sys' >/dev/null 2>&1; then
+    python=python
+    if ! "$python" -I -c 'import sys' >/dev/null 2>&1; then
+        printf 'SKIP catalog heading and shipped-doc marker checks (no working Python on PATH)\n'
+        exit "$failed"
+    fi
+fi
+
+"$python" -I - "$readme" <<'PY' || failed=1
+from pathlib import Path
+import sys
+
+readme = Path(sys.argv[1])
+heading = "### Install from the GitHub catalog"
+marker = "not-yet-verified-live"
+paths = [Path("README.md"), readme, Path("CHANGELOG.md")]
+paths += sorted(Path("docs").glob("*.md"))
+paths += sorted(Path("skills").rglob("*.md"))
+failed = False
+for path in paths:
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError) as exc:
+        print(f"FAIL {path}: cannot read shipped docs ({exc})", file=sys.stderr)
+        failed = True
+        continue
+    if path == readme and heading not in lines:
+        print(f"FAIL {path}: missing {heading}", file=sys.stderr)
+        failed = True
+    for number, line in enumerate(lines, 1):
+        if marker in line:
+            print(f"FAIL {path}:{number}: obsolete marker {marker}", file=sys.stderr)
+            failed = True
+sys.exit(failed)
+PY
 
 exit "$failed"
