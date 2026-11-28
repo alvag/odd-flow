@@ -101,11 +101,20 @@ export const runPython: Runner = (argv, env, signal) => exec('python3', argv, en
 export async function resolveOrcaExecutable(env: Env, bundled = BUNDLED_ORCA): Promise<string | undefined> {
   const configured = env.ORCA_CLI_COMMAND
   if (configured && isAbsolute(configured) && await isFile(configured)) return configured
-  const name = process.platform === 'win32' ? 'orca.exe' : 'orca'
-  for (const directory of (env.PATH ?? env.Path)?.split(delimiter) ?? []) {
-    const candidate = resolve(directory, name)
-    if (await isFile(candidate) && await access(candidate, constants.X_OK).then(() => true, () => false)) {
-      return candidate
+  if (process.platform === 'win32') {
+    // Node cannot launch .cmd or .bat with shell: false, and orca.cmd only wraps orca.exe.
+    const path = Object.entries(env).find(([key]) => key.toLowerCase() === 'path')?.[1]
+    for (const directory of path?.split(delimiter) ?? []) {
+      if (!directory) continue
+      const candidate = resolve(directory, 'orca.exe')
+      if (await isFile(candidate)) return candidate
+    }
+  } else {
+    for (const directory of (env.PATH ?? env.Path)?.split(delimiter) ?? []) {
+      const candidate = resolve(directory, 'orca')
+      if (await isFile(candidate) && await access(candidate, constants.X_OK).then(() => true, () => false)) {
+        return candidate
+      }
     }
   }
   if (await isFile(bundled)) return bundled
