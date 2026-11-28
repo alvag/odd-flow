@@ -17,6 +17,7 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 - The ODD Flow Orca plugin caps status refreshes at three rounds per cycle, documents Orca's event and restart limits, clarifies the legacy Windows `APPDATA` fallback, and makes the setgid test independent of the temp directory's group (#30, #63).
 - On Windows, the worker-token issuer uses Windows PowerShell to verify `worker-tokens` ownership and refuses issuance on a mismatch or error. It reports the underlying `mkdtemp` error and prunes stale `odd-flow-acl-*` directories. The Orca plugin README's ACL repair commands reset explicit ACEs and grant access by `*<SID>` from `whoami /user`. The Python hook uses `re.ASCII` for DACL flags to match Node (#74).
+- On Windows, `pane.py open`, `profile.py check`, and `profile.py discover` replace characters the console cannot encode in text output. JSON output is unchanged (#73).
 - The Orca launch guard checks commands after ANSI-C quotes and PID expansions, inside named coproc blocks, and through shell command or script-file invocations. It distinguishes attached ksh options from command flags and checks PowerShell positional scripts, abbreviated file options, and dot-sourcing (#98, #100, #101, #102).
 - `tests/install-check.sh` isolates the Windows user profile so it never tests against real plugin installs or init files (#59).
 - The ODD Flow Orca plugin finds `orca.exe` on Windows regardless of how `PATH` is capitalized and ignores empty entries.
