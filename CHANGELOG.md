@@ -15,6 +15,7 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Fixed
 
+- The Orca launch guard checks commands after ANSI-C quotes, inside named coprocs, and through shell command or script-file invocations (#98, #100, #101, #102).
 - `tests/install-check.sh` isolates the Windows user profile so it never tests against real plugin installs or init files (#59).
 - The ODD Flow Orca plugin finds `orca.exe` on Windows regardless of how `PATH` is capitalized and ignores empty entries.
 - `/odd-flow init` warns when the persistent block's mode comes from a session-only profile selection (#80).

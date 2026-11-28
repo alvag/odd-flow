@@ -112,6 +112,68 @@ class LaunchGuardCheck(unittest.TestCase):
             with self.subTest(verb=verb):
                 self.deny("linux", f"orca orchestration {verb} --help", verb_hint)
 
+    def test_posix_ansi_c_quote_keeps_later_launches_visible(self):
+        prefix = r": $'\''; "
+        for verb, hint in (("$v", verb_hint), ('"task-create"', "--spec-file")):
+            with self.subTest(verb=verb):
+                self.deny("linux", f"{prefix}orca orchestration {verb} --spec-file bad.md", hint)
+
+    def test_substitution_before_single_quotes_stays_dynamic(self):
+        hook = runpy.run_path(str(script))
+        for word in ("$(printf x)'suffix'", "`printf x`'suffix'"):
+            with self.subTest(word=word):
+                tokens = hook["launch_word"](word, 0, False, hook["LaunchScan"]())
+                with self.assertRaises(StopIteration) as stopped:
+                    next(tokens)
+                self.assertEqual(stopped.exception.value, (("$suffix", True), len(word)))
+
+    def test_named_coproc_keeps_the_command_visible(self):
+        self.deny("linux", "coproc MYPROC { orca orchestration $v --spec-file bad.md; }", verb_hint)
+
+    def test_bundled_shell_flags_are_checked(self):
+        for command in (
+            """bash -lc 'o=or""ca; v=task-""create; $o orchestration $v'""",
+            """bash -lc 'o=or''ca; v=task-create; $o orchestration $v'""",
+        ):
+            with self.subTest(command=command):
+                self.deny("linux", command, nested_hint)
+
+    def test_staged_shell_command_options_are_checked(self):
+        assignment = """cmd='orca orchestration "task-create" --spec-file bad.md'"""
+        for command in (
+            f'{assignment}; bash -c "$cmd"',
+            """export CMD='orca orchestration "task-create" --spec-file bad.md'; sh -c 'eval "$CMD"'""",
+            f'{assignment}; bash -lc "$cmd"',
+            f'{assignment}; zsh -c "$cmd"',
+        ):
+            with self.subTest(command=command):
+                self.deny("linux", command, nested_hint)
+
+    def test_script_files_are_checked(self):
+        staged = """printf 'orca orchestration "task-create" --spec-file bad.md\\n' > /tmp/s.sh"""
+        for reader, command in (
+            *(("linux", f"{staged}; {invoker} /tmp/s.sh")
+              for invoker in ("sh", "bash -e", "bash --", ".", "source")),
+            *((reader, f"Set-Content s.ps1 'orca orchestration ''task-create'' --spec-file bad.md'; {invoker} s.ps1")
+              for reader in readers for invoker in ("pwsh -File", "powershell -File", "pwsh -f")),
+        ):
+            with self.subTest(reader=reader, command=command):
+                self.deny(reader, command, nested_hint)
+
+    def test_everyday_shell_commands_stay_allowed(self):
+        for command in (
+            "source .venv/bin/activate", ". .venv/bin/activate",
+            "source .venv/bin/activate && orca orchestration check --json",
+            "bash -lc 'echo hi'; orca orchestration check --json",
+            "bash --version", "sh --help",
+            f"{absolute} || bash -o noclobber",
+            f"{absolute} || bash -O extglob",
+            f"{absolute} || zsh -onoclobber",
+            f"{absolute} || bash --",
+        ):
+            with self.subTest(command=command):
+                self.allow("linux", command)
+
     def test_documented_launches_and_literal_other_verbs(self):
         task = relative + " --environment local --task-title 'T1 write: example' --json"
         existing = "orca orchestration worker-start --environment local --task task_x --terminal term_x --json"

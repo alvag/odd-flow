@@ -18,7 +18,8 @@ SURFACE_SCRIPT = PLUGIN_ROOT / "skills" / "odd-flow" / "scripts" / "surface.py"
 EDIT_PATH_FIELDS = {"Edit": "file_path", "Write": "file_path", "NotebookEdit": "notebook_path"}
 LAUNCHES = {"task-create", "worker-start"}
 EVAL_COMMANDS = {"eval", "invoke-expression", "iex"}
-NESTED_SHELLS = {"powershell", "pwsh", "cmd", "bash", "sh", "zsh", "dash", "ksh"} | EVAL_COMMANDS
+POSIX_SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+NESTED_SHELLS = {"powershell", "pwsh", "cmd"} | POSIX_SHELLS | EVAL_COMMANDS
 DIRECTORY_CHANGES = {"cd", "set-location", "push-location", "pop-location", "pushd", "popd", "sl", "chdir"}
 POSIX_PREFIXES = {"{", "!", "if", "then", "do", "else", "elif", "while", "until", "time", "function", "coproc"}
 COMMAND_WRAPPERS = {"env", "command", "exec", "builtin", "nohup", "nice", "timeout"}
@@ -42,14 +43,15 @@ VALUE_FLAGS = {
 
 # Tokenize the literal launch forms, not the evaluated shell program. Keep quoted
 # operators and newlines inside their words, and never run a command to find a spec.
-WORD_FRAGMENT = re.compile(r"""(?:'[^']*'|\\[\s\S]|\$(?!\()|[^\s;&|()<>'"`\\$])+|\$\(|""" r'["`]')
+ANSI_C_QUOTE = r"\$'(?:\\[\s\S]|[^'\\])*'"
+WORD_FRAGMENT = re.compile(rf"""(?:{ANSI_C_QUOTE}|'[^']*'|\\[\s\S]|\$(?!\()|[^\s;&|()<>'"`\\$])+|\$\(|""" r'["`]')
 SHELL_TOKEN = re.compile(
     r"""(?P<space>[ \t]+|\\\n)|(?P<comment>\#[^\n]*)|"""
     r"""(?P<redirect>[0-9]*(?:<<<|<<-?|<>|>>|>&|<&|>\||[<>]))|"""
     r"""(?P<operator>;;&|;;|;&|&&|\|\||\|&|[\n;&|()])|"""
     rf"(?P<word>{WORD_FRAGMENT.pattern})"
 )
-WORD_PART = re.compile(r"""'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[\s\S]|[^'"\\]+""")
+WORD_PART = re.compile(rf"""{ANSI_C_QUOTE}|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[\s\S]|(?:[^'"\\$]|\$(?!'))+""")
 DOUBLE_QUOTE_PART = re.compile(r"\\[$`\"\\\n]|(?P<expansion>[$`])")
 QUOTED_FRAGMENT = re.compile(r'\\[\s\S]|\$\(|["`]|[^"`\\$]+|\$')
 BACKTICK_BODY = re.compile(r'((?:\\[\s\S]|[^\\`])*)`')
@@ -85,7 +87,11 @@ def shell_word(raw):
     parts = []
     dynamic = False
     for part in WORD_PART.findall(raw):
-        if part.startswith("'"):
+        if part.startswith("$'"):
+            inner = part[2:-1]
+            dynamic |= any(char not in "'\\" for char in re.findall(r"\\([\s\S])", inner))
+            parts.append(re.sub(r"\\(['\\])", r"\1", inner))
+        elif part.startswith("'"):
             parts.append(part[1:-1])
         elif part.startswith('"'):
             inner = part[1:-1]
@@ -131,6 +137,10 @@ def command_start(words, *, posix):
                     start += 1
             elif word == "function":
                 start += 1  # Skip the function name, not the body.
+            elif (word == "coproc" and start + 1 < len(words)
+                  and re.fullmatch(r"[a-zA-Z_]\w*", words[start][0])
+                  and words[start + 1][0] in {"{", "if", "while", "until", "for", "case"}):
+                start += 1
             continue
         if allow_assignment and re.match(r"[a-zA-Z_]\w*=", word):
             start += 1
@@ -175,12 +185,40 @@ def command_launch(words, raw, directory_changed, scan, *, posix=False,
     """Classify a literal command without evaluating shell input."""
     start, wrapper_cwd, reparses = command_start(words, posix=posix)
     program = program_name(words[start][0]) if start < len(words) else ""
-    nested_script = reparses or program in EVAL_COMMANDS
+    nested_script = (reparses or program in EVAL_COMMANDS
+                     or (posix and start < len(words) and words[start][0] in {".", "source"}))
     nested_launch = False
     if program in NESTED_SHELLS:
         args = [word for word, _ in words[start + 1:]]
         command_line = " ".join(args)
-        nested_script |= stdin_script or any(arg.casefold() in {"-c", "-command", "/c"} for arg in args)
+        nested_script |= stdin_script
+        if program in POSIX_SHELLS:
+            options = iter(args)
+            for arg in options:
+                if arg == "--":
+                    nested_script |= next(options, None) is not None
+                    break
+                if arg in {"-", "+"} or not arg.startswith(("-", "+")):
+                    nested_script = True
+                    break
+                if arg.startswith("--"):
+                    continue
+                for index, flag in enumerate(arg[1:], 2):
+                    if flag == "o" or (program == "bash" and flag == "O"):
+                        # Zsh accepts an attached option name; Bash takes a separate word.
+                        if program == "zsh" and index < len(arg):
+                            break
+                        next(options, None)
+                    if arg[0] == "-" and flag == "c":
+                        nested_script = True
+                        break
+                if nested_script:
+                    break
+        else:
+            script_options = {"-c", "-command", "/c"}
+            if program in {"pwsh", "powershell"}:
+                script_options |= {"-file", "-f"}
+            nested_script |= any(arg.casefold() in script_options for arg in args)
         nested_launch = bool(ORCHESTRATION_ARG.search(command_line) and NESTED_LAUNCH_ARG.search(command_line))
     if nested_script:
         scan.nested_script = True
@@ -224,19 +262,21 @@ def backtick_launches(command, pos, directory_changed, scan, *, quoted=False):
 def launch_word(command, pos, directory_changed, scan):
     """Read one shell word and yield launches inside its substitutions."""
     parts = []
+    # Keep the substitution dynamic without letting a following quote form $'...'.
+    substitution_part = '"$"'
     while fragment := WORD_FRAGMENT.match(command, pos):
         pos = fragment.end()
         if fragment[0] == "$(":
             pos = yield from bash_launches(command, pos, substitution=True,
                                            directory_changed=directory_changed, scan=scan)
-            parts.append("$")
+            parts.append(substitution_part)
             continue
         if fragment[0] == "`":
             end = yield from backtick_launches(command, pos, directory_changed, scan)
             if end is None:
                 return None, pos
             pos = end
-            parts.append("$")
+            parts.append(substitution_part)
             continue
         if fragment[0] != '"':
             parts.append(fragment[0])
