@@ -147,7 +147,9 @@ def read_raw():
     try:
         with open(path, encoding="utf-8") as handle:
             text = handle.read()
-    except FileNotFoundError:
+    except FileNotFoundError as exc:
+        if Path(path).parent.is_file():
+            raise ProfileError(f"{path}: cannot read profiles: parent is not a directory") from exc
         return "", None
     except OSError as exc:
         raise ProfileError(f"{path}: cannot read profiles: {exc}") from exc
@@ -220,7 +222,10 @@ def read_session():
     try:
         with open(path, encoding="utf-8") as handle:
             data = json.load(handle)
-    except FileNotFoundError:
+    except FileNotFoundError as exc:
+        parent = Path(path).parent
+        if parent.parent.is_file() or parent.is_file():
+            raise ProfileError(f"{path}: unreadable session binding: parent is not a directory") from exc
         return {}, var
     except (OSError, json.JSONDecodeError) as exc:
         raise ProfileError(f"{path}: unreadable session binding: {exc}") from exc
