@@ -341,6 +341,9 @@ class LaunchGuardCheck(unittest.TestCase):
             '''echo orchestration; f=c; bash -"$f" -s < notes.sh''',
             """f=c; bash -"$f" 'echo orchestration'""",
             '''opt=version; bash --"$opt" orchestration''',
+            '''echo orchestration; f=c; bash -"$f" -s''',
+            '''echo orchestration; opt=rcfile; bash --"$opt"=startup.sh -i''',
+            '''echo orchestration; f=c; sh -"$f" -s''',
         ):
             with self.subTest(command=command):
                 self.deny("linux", command, nested_hint)
