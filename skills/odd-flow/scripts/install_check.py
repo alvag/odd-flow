@@ -484,6 +484,10 @@ def print_report(report):
             prefix = ": " if row["status"] == "files differ" else ": files differ: "
             line += prefix + ", ".join(map(sanitize_human_output, row["files_differ"]))
         print(line)
+        if row["runtime"] == "antigravity" and row["status"] in ("version differs", "files differ"):
+            print("Hint: to reinstall for Antigravity, run `agy plugin install <checkout>`. "
+                  r"On Windows, close Antigravity sessions and editors that have %USERPROFILE%\.gemini open first. "
+                  'If the rename fails with "Access is denied", the folder may still be in use.')
     if "reason" in report:
         print(f'Checkout: unreadable ({sanitize_human_output(report["reason"])})')
     print_init_blocks(report["init_blocks"])

@@ -92,14 +92,14 @@ printf '%s\n' '{"default":"test","profiles":{"test":{"verify":{"agent":"claude"}
 # Test-only seam: fake the TTY probe and clock and optionally trace the
 # subprocess timeout while running the real CLI and pane lock against fake Orca.
 printf '%s\n' \
-  'import errno, os, struct, sys, time' \
+  'import errno, json, os, struct, sys, time' \
   'if sys.platform == "win32":' \
   '    import msvcrt' \
   'else:' \
   '    import fcntl' \
   'from pathlib import Path' \
   'from types import SimpleNamespace' \
-  'from unittest.mock import patch' \
+  'from unittest.mock import Mock, patch' \
   'sys.dont_write_bytecode = True' \
   'script, widths, orca_timeout, record_age, *args = sys.argv[1:]' \
   'sys.path.insert(0, str(Path(script).parent))' \
@@ -138,7 +138,7 @@ printf '%s\n' \
   'if args == ["probe-lock"]:' \
   '    print("lock held:", lock_held())' \
   '    sys.exit(0)' \
-  'def sample():' \
+  'def sample(*args, **kwargs):' \
   '    with open(os.environ["ORCA_LOG"] + ".samples", "a") as log:' \
   '        print(round(now * 1000), lock_held(), file=log)' \
   '    width = next(samples)' \
@@ -161,19 +161,76 @@ printf '%s\n' \
   '    mtime = wall_time() - float(record_age)' \
   '    os.utime(Path(os.environ["TMPDIR"]) / "odd-flow-pane-term_parent.cols", (mtime, mtime))' \
   'consoles = os.environ.get("WIN_CONSOLES")' \
-  'def attached_consoles(pids):' \
+  'win_scenario = consoles in {"slow", "expired", "gone", "newer", "unreadable"}' \
+  'def attached_consoles(pids, **kwargs):' \
   '    with open(os.environ["ORCA_LOG"] + ".samples", "a") as log:' \
   '        print("walk from parent:", pids[:1] == [os.getppid()], file=log)' \
   '    return [None if spec == "none" else [spec.startswith("window:"), int(spec.split(":")[1])]' \
   '            for spec, _ in zip(consoles.split(), pids)]' \
   'real_parent_cols = pane.parent_cols' \
-  'def forced_windows():' \
+  'def forced_windows(*args, **kwargs):' \
   '    platform, sys.platform = sys.platform, "win32"' \
   '    try:' \
-  '        return real_parent_cols()' \
+  '        return real_parent_cols(*args, **kwargs)' \
   '    finally:' \
   '        sys.platform = platform' \
-  'if consoles is not None:' \
+  'if win_scenario:' \
+  '    times = {os.getpid(): (2, 10), 201: (2, 5), 202: (1, 30), 203: (1, 20)}' \
+  '    if consoles == "newer":' \
+  '        times[202] = (2, 6)' \
+  '    elif consoles == "unreadable":' \
+  '        times[202] = None' \
+  '    def process_row(snapshot, entry):' \
+  '        row = next(parents, None)' \
+  '        if row is None:' \
+  '            return False' \
+  '        entry._obj.th32ProcessID, entry._obj.th32ParentProcessID = row' \
+  '        return True' \
+  '    def process_times(pid, created, *other):' \
+  '        if times[pid] is None:' \
+  '            return False' \
+  '        created._obj.dwHighDateTime, created._obj.dwLowDateTime = times[pid]' \
+  '        return True' \
+  '    def snapshot(*args):' \
+  '        global parents' \
+  '        parents = iter([(os.getpid(), 201), (201, 202), (202, 203), (203, 0)])' \
+  '        with open(os.environ["ORCA_LOG"] + ".samples", "a") as log:' \
+  '            print("walk", file=log)' \
+  '        return 1' \
+  '    kernel32 = Mock()' \
+  '    kernel32.CreateToolhelp32Snapshot.side_effect = snapshot' \
+  '    kernel32.Process32FirstW.side_effect = kernel32.Process32NextW.side_effect = process_row' \
+  '    kernel32.OpenProcess.side_effect = lambda access, inherit, pid: pid' \
+  '    kernel32.GetProcessTimes.side_effect = process_times' \
+  '    pane.ctypes.WinDLL = lambda *args, **kwargs: kernel32' \
+  '    run_probe = pane.subprocess.run' \
+  '    def console_probe(argv, **kwargs):' \
+  '        global now' \
+  '        if argv[1:5] != ["-I", "-S", "-c", pane.CONSOLE_PROBE]:' \
+  '            return run_probe(argv, **kwargs)' \
+  '        timeout = kwargs["timeout"]' \
+  '        pids = list(map(int, argv[5:]))' \
+  '        start = now' \
+  '        if consoles == "slow" and start > 0:' \
+  '            duration = 1.95 if start < 1 else 1' \
+  '            now += min(duration, timeout)' \
+  '        else:' \
+  '            duration = 0' \
+  '        with open(os.environ["ORCA_LOG"] + ".samples", "a") as log:' \
+  '            print(pids, round(start * 1000), round(timeout * 1000), round(now * 1000), file=log)' \
+  '        if duration > timeout:' \
+  '            raise pane.subprocess.TimeoutExpired(argv, timeout)' \
+  '        result = []' \
+  '        for pid in pids:' \
+  '            if pid == 202 and not (consoles == "gone" and start > 0):' \
+  '                result.append([True, 181 if consoles in {"newer", "unreadable"} else 81 if start else 80])' \
+  '            elif pid == 203:' \
+  '                result.append([True, 181])' \
+  '            else:' \
+  '                result.append(None)' \
+  '        return SimpleNamespace(stdout=json.dumps(result))' \
+  '    pane.subprocess.run = console_probe' \
+  'elif consoles is not None:' \
   '    # Under env -i the Windows parent chain stops at env.exe, so keep only the real first step.' \
   '    nearest = pane.ancestor_pids()[:1] if sys.platform == "win32" else [os.getppid()]' \
   '    pane.ancestor_pids = lambda: [*nearest, *range(2, 10)]' \
@@ -183,7 +240,7 @@ printf '%s\n' \
   '    pane.CONSOLE_PROBE_TIMEOUT_SECS = 1' \
   '    if not hasattr(pane.subprocess, "CREATE_NO_WINDOW"):' \
   '        pane.subprocess.CREATE_NO_WINDOW = 0' \
-  'elif consoles is not None:' \
+  'elif consoles is not None and not win_scenario:' \
   '    pane.attached_consoles = attached_consoles' \
   'ttys = os.environ.get("POSIX_TTYS")' \
   'if ttys is not None:' \
@@ -332,16 +389,20 @@ expect "narrow width without a recorded split creates a titled tab" 0 "$ec" \
 expect "created tab reports the resolved verify role and null defaults" 0 "$ec" \
   '"role": "verify", "agent": "claude", "model": null, "effort": null'
 
+narrow_cols=82; at_150=$'\n150 True'; at_200=$'\n200 True'
+if [[ -n "$windows" ]]; then
+  narrow_cols=81; at_150=; at_200=
+fi
 rm -f "$width_record"
 out=$(widths='80 81 82' settle_ms=200 open_pane --role verify); ec=$?
 expect "width stays narrow: tab at the bound using the last width" 0 "$ec" \
-  '"cols": 82, "min_cols": 160, "reason": "parent terminal is 82 columns wide (minimum 160)"' \
-  "$list_call$baseline_call$tab_call"$'\n\nend argv\nsamples:\n0 True\n100 True\n200 True'
+  "\"cols\": $narrow_cols, \"min_cols\": 160, \"reason\": \"parent terminal is $narrow_cols columns wide (minimum 160)\"" \
+  "$list_call$baseline_call$tab_call"$'\n\nend argv\nsamples:\n0 True\n100 True'"$at_200"
 
 rm -f "$width_record"
 out=$(widths='80 80 80' settle_ms=150 open_pane --role verify); ec=$?
 expect "partial last step stays within the bound" 0 "$ec" \
-  '"cols": 80' "$list_call$baseline_call$tab_call"$'\n\nend argv\nsamples:\n0 True\n100 True\n150 True'
+  '"cols": 80' "$list_call$baseline_call$tab_call"$'\n\nend argv\nsamples:\n0 True\n100 True'"$at_150"
 
 out=$(widths='219' settle_ms=0 open_pane --role verify); ec=$?
 expect "consecutive launches: measure again and split right at 219 columns" 0 "$ec" \
@@ -353,7 +414,7 @@ printf '219\n' >"$width_record"
 out=$(widths='110 110 110' settle_ms=200 open_pane --role verify); ec=$?
 expect "parent alone after a split closes: use the fresh recorded width after settling" 0 "$ec" \
   '"cols": 110, "min_cols": 160, "reason": "parent terminal measured 110 columns; recorded width is 219 columns"' \
-  "$list_call$right_call$title_call"$'\n\nend argv\nsamples:\n0 True\n100 True\n200 True'
+  "$list_call$right_call$title_call"$'\n\nend argv\nsamples:\n0 True\n100 True'"$at_200"
 
 printf '219\n' >"$width_record"
 touch -t 200001010000 "$width_record" || exit 1
@@ -553,7 +614,7 @@ expect "title timeout preserves the opened pane and reports a title error" 0 "$e
   '"title_error": "Orca terminal set-pane-title: timed out (limit: 1s)"' \
   "$list_call$right_call$title_call"$'\n\nend argv'
 
-out=$(widths='81 165' settle_ms=100 open_pane --role verify); ec=$?
+out=$(widths='81 165' settle_ms=101 open_pane --role verify); ec=$?
 expect "width settles under lock: split right using the new width" 0 "$ec" \
   '"cols": 165, "min_cols": 160' "$list_call$right_call$title_call"$'\n\nend argv\nsamples:\n0 True\n100 True'
 
@@ -771,6 +832,30 @@ out=$(win_consoles=hang open_pane --role verify); ec=$?
 expect "Windows: a console probe past its timeout keeps the unknown-width tab" 0 "$ec" \
   '"cols": null, "min_cols": 160, "reason": "parent terminal width is unknown"' \
   "$list_call$baseline_call$tab_call"$'\n\nend argv'
+
+if [[ -n "$windows" ]]; then
+  rm -f "$width_record"
+  out=$(win_consoles=slow settle_ms=2350 open_pane --role verify); ec=$?
+  expect "Windows: settle reuses only the windowed PID and stops at the deadline with the last width" 0 "$ec" \
+    '"cols": 81, "min_cols": 160, "reason": "parent terminal is 81 columns wide (minimum 160)"' \
+    "$list_call$baseline_call$tab_call"$'\n\nend argv\nsamples:\nwalk\n[201, 202, 203] 0 2000 0\n[202] 100 2000 2050\n[202] 2150 200 2350'
+
+  out=$(win_consoles=expired settle_ms=100 open_pane --role verify); ec=$?
+  [[ "$(tr -d '\r' <"$T/argv.samples")" == $'walk\n[201, 202, 203] 0 2000 0' ]] || ec=1
+  expect "Windows: no sample starts when the sleep exhausts the deadline" 0 "$ec" '"cols": 80'
+
+  out=$(win_consoles=gone settle_ms=200 open_pane --role verify); ec=$?
+  expect "Windows: a vanished cached console uses the unknown-width tab" 0 "$ec" \
+    '"cols": null, "min_cols": 160, "reason": "parent terminal width is unknown"' \
+    "$list_call$baseline_call$tab_call"$'\n\nend argv\nsamples:\nwalk\n[201, 202, 203] 0 2000 0\n[202] 100 100 100'
+
+  for parent_time in newer unreadable; do
+    out=$(win_consoles="$parent_time" settle_ms=0 open_pane --role verify); ec=$?
+    expect "Windows: a parent with a $parent_time creation time stops the ancestor walk" 0 "$ec" \
+      '"cols": null, "min_cols": 160, "reason": "parent terminal width is unknown"' \
+      "$list_call$baseline_call$tab_call"$'\n\nend argv\nsamples:\nwalk\n[201] 0 2000 0'
+  done
+fi
 
 # Two launches for the same parent: the second waits on the pane lock and runs once the first times out.
 layout "$p"
