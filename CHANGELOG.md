@@ -20,6 +20,8 @@ separately; see the [compatibility table](docs/compatibility.md).
 ### Fixed
 
 - On Windows, the Orca plugin uses a warm PowerShell worker-token directory check and refuses to issue tokens on timeout. The plugin and `scripts/prompt-submit.py` reject deny and other non-allow ACEs. The plugin redacts literal SIDs from rejection reasons, asks users to report missing or invalid current-user SID output, and names all three fields if the check returns extra lines (#123, #127).
+- The Windows PowerShell launch guard no longer mistakes ordinary spec reads, redirected skill lookups, or status messages for launches (#125). On all platforms, the guard checks launches with options before the subcommand.
+
 - On Windows, `scripts/prompt-submit.py` rejects non-ASCII SIDs in the worker-token owner check. The Orca plugin gives a permissions hint for DACL failures and reads the current-user SID with the owner and DACL in one PowerShell call instead of running `whoami.exe`. SID lookup failures report the cause without exposing the SID. Plugin tests now cover dispatch-list timeouts, direct execution with argument passthrough, non-private token directories via DACL, and junction rejection on Windows (#116, #54).
 - The ODD Flow Orca panel keeps cached active runs and runs with worker-loading errors visible, and forgets session sightings for terminals Orca no longer lists (#32).
 - On Windows, `profile.py` reports an error when `ODD_FLOW_HOME` points to a file instead of falling back to organic mode.
