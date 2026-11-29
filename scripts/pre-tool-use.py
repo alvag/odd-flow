@@ -618,7 +618,9 @@ def powershell_parse_denial(command):
 
     # Accept only whole literal tokens, so PowerShell cannot build a command name or verb
     # from escapes, glued quotes, operators or expressions that the checks below cannot see.
-    if "`" in command:
+    # Like the strict reader, refuse % (which also covers a quoted --% stop-parsing token) and ^,
+    # which cmd.exe expands when orca resolves to orca.cmd.
+    if "`" in command or POWERSHELL_UNSUPPORTED.search(command):
         return plain
     name = r"(?!_(?![A-Za-z0-9_]))[A-Za-z_][A-Za-z0-9_]*"
     token = rf"""[A-Za-z0-9_.:/\\=-]+|'(?:[^'"\u2018-\u201e]|'')*'|"[^"$\u2018-\u201e]*"|\$(?:[Ee][Nn][Vv]:)?{name}"""
@@ -636,6 +638,11 @@ def powershell_parse_denial(command):
         if item.lastgroup == "separator":
             statements.append([])
         elif item.lastgroup:
+            # As in the strict reader: native binding can drop an empty quoted argument, and
+            # Windows PowerShell 5.1 merges the next ones into a spaced value that ends in \.
+            value = item[0][1:-1]
+            if item[0][0] in "'\"" and (not value or value.endswith("\\") and any(c.isspace() for c in value)):
+                return plain
             statements[-1].append(item)
     orca_word = re.compile(r"\borca\b", re.IGNORECASE)
     scope_word = re.compile(r"\borchestration\b", re.IGNORECASE)
@@ -645,6 +652,9 @@ def powershell_parse_denial(command):
         words = [item[0] for item in statement]
         kinds = "".join(item.lastgroup[0] for item in statement)
         assignment = kinds == "ttt" and words[1] == "=" and re.fullmatch(rf"\${name}", words[0])
+        # The argument passing mode changes which quoted arguments reach a native program.
+        if assignment and words[0].casefold() == "$psnativecommandargumentpassing":
+            return plain
         command_word = re.fullmatch(r"[A-Za-z0-9_:/\\=-][A-Za-z0-9_.:/\\=-]*", words[0])
         if not (assignment or command_word and re.fullmatch(r"t(?:t|rt|m)*", kinds)):
             return plain

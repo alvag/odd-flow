@@ -271,6 +271,36 @@ class LaunchGuardCheck(unittest.TestCase):
                     output = self.decision("win32", command, **options)
                     self.assertEqual(output["decision"], "deny", output)
 
+    def test_powershell_parse_allowance_native_argv_125(self):
+        bad = f"--spec-file {bad_backslash_spec}"
+        verb = "Write-Output worker '-start' | Join-String | Set-Variable v; "
+        payload = (f"Write-Output 'x'' worker' '-start {bad} --name ''' | Join-String | Set-Item env:ODDV; ")
+        cmd_target = "Write-Output .C MD | Join-String | Set-Item env:PATHEXT; "
+        for command in (
+            f"{payload}orca orchestration --name '--%' check --name '%ODDV%'",
+            "orca orchestration --name '--%' check --name '%ODDV%'",
+            "orca orchestration --name '--%' check --name \"%ODDV%\"",
+            "orca orchestration --json --agent '--%' check --name '%ODDV%'",
+            f"$PSNativeCommandArgumentPassing = 'Legacy'; {verb}orca orchestration --name '' check $v {bad}",
+            f"orca orchestration --name '' check $env:ODDVERB {bad}",
+            f"{cmd_target}orca orchestration --name '' check $env:ODDVERB {bad}",
+            f"orca orchestration --name 'a b\\' check 'c --name x\\' $env:ODDVERB {bad}",
+            f"{cmd_target}orca orchestration '--name=%ODDW%' check",
+            f"{cmd_target}orca orchestration --name '%ODDW%' check",
+            "orca orchestration --name '%ODDW%' check",
+            "orca orchestration --name '--%' check",
+            "orca orchestration --name '' check",
+            f"$PSNativeCommandArgumentPassing = 'Legacy'; orca orchestration --name '' check $env:ODDVERB {bad}",
+            f"$PSNativeCommandArgumentPassing = 'Legacy'; orca orchestration --name \"\" check $env:ODDVERB {bad}",
+            f"orca orchestration check --name \"\" $env:ODDVERB {bad}",
+            "$PSNativeCommandArgumentPassing = 'Standard'; orca orchestration check",
+            "$psnativecommandargumentpassing = 'Standard'; orca orchestration check",
+        ):
+            for options in ({"runtime": "claude", "tool": "PowerShell"}, {"runtime": "codex"}, {"runtime": "antigravity"}):
+                with self.subTest(command=command, runtime=options["runtime"]):
+                    output = self.decision("win32", command, **options)
+                    self.assertEqual(output["decision"], "deny", output)
+
     def test_powershell_nonlaunches_125(self):
         claude = {"runtime": "claude", "tool": "PowerShell"}
         codex = {"runtime": "codex"}
