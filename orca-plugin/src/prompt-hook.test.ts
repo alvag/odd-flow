@@ -49,6 +49,12 @@ function resetPrivateWindowsAcl(dir: string): void {
   )
 }
 
+function grantWindowsEveryoneRead(dir: string): void {
+  execFileSync(windowsSystemExe('icacls.exe'), [dir, '/grant', '*S-1-1-0:R'], {
+    encoding: 'utf8', windowsHide: true, timeout: 5000
+  })
+}
+
 function promptEvent(prompt: string, inputKind: PromptEvent['inputKind'] = 'orchestration'): PromptEvent {
   return { agent: null, terminalId: 't1', inputKind, prompt }
 }
@@ -133,16 +139,16 @@ test('logs once, passes unchanged and creates no record when the record write fa
   assertIssuanceFailure(logs, dir, 'could not save token record')
 })
 
-test('logs once through Orca and leaves the prompt unchanged for a non-private token directory', {
-  skip: process.platform === 'win32' && 'Windows checks DACLs rather than POSIX 0700 mode'
-}, async (t) => {
+test('logs once through Orca and leaves the prompt unchanged for a non-private token directory', async (t) => {
   const { stateDir, dir } = fixture(t)
   mkdirSync(dir, { mode: 0o700 })
-  chmodSync(dir, 0o755)
+  const windows = process.platform === 'win32'
+  if (windows) grantWindowsEveryoneRead(dir)
+  else chmodSync(dir, 0o755)
   const { event, decision, logs } = await firePrompt(stateDir, '# Role: write\nTask body')
   assert.deepEqual(decision, { kind: 'continue', event })
   assert.deepEqual(readdirSync(dir), [])
-  assertIssuanceFailure(logs, dir, 'must have mode 0700')
+  assertIssuanceFailure(logs, dir, windows ? 'DACL grants access to WD' : 'must have mode 0700')
 })
 
 for (const [permission, mode] of [['setgid', 0o2700], ['sticky', 0o1700]] as const) {
@@ -173,13 +179,11 @@ test('rejects and logs a relative state directory without creating a token direc
   assertIssuanceFailure(logs, join(relativeStateDir, 'worker-tokens'), 'state directory must be absolute')
 })
 
-test('rejects and logs a token directory symlink without writing into its target', {
-  skip: process.platform === 'win32' && 'creating a directory symlink on Windows needs extra privilege'
-}, (t) => {
+test('rejects and logs a token directory symlink without writing into its target', (t) => {
   const { stateDir, dir, issue, logs } = fixture(t)
   const target = join(stateDir, 'target')
   mkdirSync(target, { mode: 0o700 })
-  symlinkSync(target, dir, 'dir')
+  symlinkSync(target, dir, process.platform === 'win32' ? 'junction' : 'dir')
   assert.equal(issue('# Role: write\nTask body'), undefined)
   assert.deepEqual(readdirSync(target), [])
   assertIssuanceFailure(logs, dir, 'must be a real directory')
@@ -382,9 +386,7 @@ test('rejects and logs a Windows token dir with an extra grant to Everyone', {
 }, (t) => {
   const { dir, issue, logs } = fixture(t)
   mkdirSync(dir, { mode: 0o700 })
-  execFileSync(windowsSystemExe('icacls.exe'), [dir, '/grant', '*S-1-1-0:R'], {
-    encoding: 'utf8', windowsHide: true, timeout: 5000
-  })
+  grantWindowsEveryoneRead(dir)
   assert.equal(issue('# Role: write\nTask body'), undefined)
   assert.deepEqual(readdirSync(dir), [])
   assertIssuanceFailure(logs, dir, 'WD')
