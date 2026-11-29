@@ -293,18 +293,20 @@ test('prunes stale ACL scratch directories but preserves fresh ones', (t) => {
 })
 
 const privateDacl = 'D:(A;;FA;;;SY)(A;;FA;;;BA)'
-for (const [name, readSnapshot, reason] of [
+const ownershipHint = 'Fix ownership of worker-tokens; see orca-plugin/README.md.'
+const permissionsHint = 'Fix the permissions of worker-tokens; see orca-plugin/README.md.'
+for (const [name, readSnapshot, reason, hint] of [
   ['matching SID and private DACL', (sid: string) => `${sid.toLowerCase()}\r\n${privateDacl}\r\n`, undefined],
-  ['different SID', () => `S-1-5-18\n${privateDacl}\n`, 'not owned by the current user'],
-  ['non-zero exit', () => { throw Object.assign(new Error('private stderr'), { status: 1 }) }, 'exited with status 1'],
-  ['timeout', () => { throw Object.assign(new Error(), { code: 'ETIMEDOUT' }) }, 'timed out'],
-  ['could not run', () => { throw Object.assign(new Error('private path'), { code: 'ENOENT' }) }, 'could not run'],
-  ['empty output', () => '', 'returned no owner SID'],
-  ['missing DACL line', (sid: string) => `${sid}\n`, 'returned no DACL line'],
-  ['extra blank line', (sid: string) => `${sid}\r\n${privateDacl}\r\n\r\n`, 'returned extra lines'],
-  ['malformed owner', () => `private output\n${privateDacl}`, 'returned a malformed owner SID'],
-  ['empty DACL line', (sid: string) => `${sid}\r\n\r\n`, 'has a null DACL'],
-  ['disallowed ACE', (sid: string) => `${sid}\nD:(A;;FA;;;WD)`, 'DACL grants access to WD']
+  ['different SID', () => `S-1-5-18\n${privateDacl}\n`, 'not owned by the current user', ownershipHint],
+  ['non-zero exit', () => { throw Object.assign(new Error('private stderr'), { status: 1 }) }, 'exited with status 1', permissionsHint],
+  ['timeout', () => { throw Object.assign(new Error(), { code: 'ETIMEDOUT' }) }, 'timed out', permissionsHint],
+  ['could not run', () => { throw Object.assign(new Error('private path'), { code: 'ENOENT' }) }, 'could not run', permissionsHint],
+  ['empty output', () => '', 'returned no owner SID', ownershipHint],
+  ['missing DACL line', (sid: string) => `${sid}\n`, 'returned no DACL line', permissionsHint],
+  ['extra blank line', (sid: string) => `${sid}\r\n${privateDacl}\r\n\r\n`, 'returned extra lines', permissionsHint],
+  ['malformed owner', () => `private output\n${privateDacl}`, 'returned a malformed owner SID', ownershipHint],
+  ['empty DACL line', (sid: string) => `${sid}\r\n\r\n`, 'has a null DACL', permissionsHint],
+  ['disallowed ACE', (sid: string) => `${sid}\nD:(A;;FA;;;WD)`, 'DACL grants access to WD', permissionsHint]
 ] as const) {
   test(`checks Windows token directory owner and DACL: ${name}`, {
     skip: process.platform !== 'win32' && 'Windows ACL check only runs on win32'
@@ -327,7 +329,7 @@ for (const [name, readSnapshot, reason] of [
       assert.equal(prompt, undefined)
       assert.deepEqual(readdirSync(dir), [])
       assertIssuanceFailure(logs, dir, reason)
-      assert.match(logs[0], /see orca-plugin\/README\.md/i)
+      assert.ok(logs[0].includes(hint), logs[0])
       assert.ok(!logs[0].includes('private'))
     }
     const calls = mock.mock.calls.filter(call => call.arguments[0] === powerShell)
