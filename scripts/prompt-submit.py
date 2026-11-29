@@ -90,12 +90,7 @@ def evaluate_windows_dacl_sddl(sddl, user_sid):
         if len(parts) < 6:
             return False
 
-        ace_type = parts[0].upper()
-        if ace_type == "D":
-            if len(parts) != 6:
-                return False
-            continue
-        if ace_type != "A":
+        if parts[0].upper() != "A":
             return False
         if len(parts) != 6 or not parts[5]:
             return False

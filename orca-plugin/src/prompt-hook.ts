@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -13,7 +13,8 @@ export type WindowsDaclVerdict = { ok: true } | { ok: false; reason: string }
 const ROLE_LINE = /^# Role: (explore|write|verify|review|refute)$/i
 const MARKER_LINE = /^odd-flow-worker: (?:explore|write|verify|review|refute) ([0-9a-f]{32})$/i
 const TOKEN_LIFETIME_MS = 15 * 60 * 1000
-const WINDOWS_CMD_TIMEOUT_MS = 5000
+const WINDOWS_CHECK_TIMEOUT_MS = 1500
+const LITERAL_SID = /S-1-\d/i
 
 export function evaluateWindowsDaclSddl(sddl: string, userSid: string): WindowsDaclVerdict {
   const dIndex = sddl.indexOf('D:')
@@ -57,59 +58,216 @@ export function evaluateWindowsDaclSddl(sddl: string, userSid: string): WindowsD
       return { ok: false, reason: 'worker-tokens has an unparsable DACL' }
     }
 
-    const aceType = parts[0].toUpperCase()
-    if (aceType === 'D') {
-      if (parts.length !== 6) {
-        return { ok: false, reason: 'worker-tokens has an unparsable DACL' }
-      }
-      continue
-    }
-    if (aceType !== 'A') {
-      return { ok: false, reason: `worker-tokens DACL contains unsupported ACE type ${parts[0]}` }
+    if (parts[0].toUpperCase() !== 'A') {
+      const type = LITERAL_SID.test(parts[0]) ? '(invalid)' : parts[0]
+      return { ok: false, reason: `worker-tokens DACL contains unsupported ACE type ${type}` }
     }
     if (parts.length !== 6 || !parts[5]) {
       return { ok: false, reason: 'worker-tokens has an unparsable DACL' }
     }
     if (/[^\x00-\x7f]/.test(parts[5]) || !allowedSids.has(parts[5].toUpperCase())) {
-      return { ok: false, reason: `worker-tokens DACL grants access to ${parts[5]}` }
+      const trustee = LITERAL_SID.test(parts[5]) ? 'another account' : parts[5]
+      return { ok: false, reason: `worker-tokens DACL grants access to ${trustee}` }
     }
   }
 
   return { ok: true }
 }
 
-function checkWindowsTokenDirectory(dir: string): WindowsDaclVerdict {
-  const systemRoot = process.env.SystemRoot
-  if (!systemRoot || !isAbsolute(systemRoot)) {
-    return { ok: false, reason: 'SystemRoot is not set' }
+const WINDOWS_CHECK_SCRIPT = `
+$ErrorActionPreference = 'Stop'
+try {
+  while ($null -ne ($request = [Console]::ReadLine())) {
+    $nonce, $encoded = $request -split ' ', 2
+    $path = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded))
+    $acl = [System.IO.Directory]::GetAccessControl($path)
+    $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+    $dacl = $acl.GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
+    $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    [Console]::WriteLine((@(('START ' + $nonce), $owner, $dacl, $user, ('END ' + $nonce)) -join [Environment]::NewLine))
+  }
+} catch {
+  exit 1
+}
+`.trim()
+
+type WindowsCheck = {
+  dir: string
+  deadline: number
+  nonce: string
+  output: string
+  finish: (verdict: WindowsDaclVerdict) => void
+}
+
+function windowsTransportFailure(reason: string): WindowsDaclVerdict {
+  return { ok: false, reason: `worker-tokens PowerShell owner, DACL and current user SID check ${reason}. Fix the permissions of worker-tokens; see orca-plugin/README.md.` }
+}
+
+class WindowsTokenDirectoryChecker {
+  private enabled = false
+  private closing = false
+  private ready = false
+  private retired = false
+  private child?: ChildProcessWithoutNullStreams
+  private current?: WindowsCheck
+  private readonly queue: WindowsCheck[] = []
+
+  start(): void {
+    this.enabled = true
+    this.pump()
   }
 
+  async stop(): Promise<void> {
+    this.enabled = false
+    this.failChecks('could not run')
+    const child = this.child
+    if (!child) return
+    const closed = new Promise<void>((resolve) => child.once('close', () => resolve()))
+    this.retire()
+    await closed
+  }
+
+  check(dir: string, deadline: number): Promise<WindowsDaclVerdict> {
+    const systemRoot = process.env.SystemRoot
+    if (!systemRoot || !isAbsolute(systemRoot)) return Promise.resolve({ ok: false, reason: 'SystemRoot is not set' })
+    if (!this.enabled) return Promise.resolve(windowsTransportFailure('could not run'))
+    return new Promise((resolve) => {
+      const request: WindowsCheck = {
+        dir, deadline, nonce: randomBytes(16).toString('hex'), output: '',
+        finish: (result) => { clearTimeout(timer); resolve(result) }
+      }
+      const timer = setTimeout(() => this.timeout(request), Math.max(0, deadline - performance.now()))
+      this.queue.push(request)
+      this.pump()
+    })
+  }
+
+  private timeout(request: WindowsCheck): void {
+    if (this.current === request) {
+      this.retire('timed out')
+      return
+    }
+
+    const index = this.queue.indexOf(request)
+    if (index === -1) return
+    this.queue.splice(index, 1)
+    request.finish(windowsTransportFailure('timed out'))
+    this.retire('timed out')
+  }
+
+  private failChecks(reason: string): void {
+    const result = windowsTransportFailure(reason)
+    this.current?.finish(result)
+    this.current = undefined
+    for (const request of this.queue.splice(0)) request.finish(result)
+  }
+
+  private retire(reason?: string): void {
+    if (reason) {
+      this.current?.finish(windowsTransportFailure(reason))
+      this.current = undefined
+    }
+    if (this.closing || !this.child) return
+    // Keep the child until close so a late reply cannot reach another request.
+    this.closing = true
+    this.retired = true
+    this.child.kill()
+  }
+
+  private pump(): void {
+    if (!this.enabled || this.closing || this.current) return
+    if (!this.child) {
+      const systemRoot = process.env.SystemRoot
+      if (!systemRoot || !isAbsolute(systemRoot)) return
+      let child: ChildProcessWithoutNullStreams
+      try {
+        child = spawn(join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+          ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_CHECK_SCRIPT], { windowsHide: true })
+      } catch {
+        this.failChecks('could not run')
+        return
+      }
+      this.child = child
+      child.stdout.setEncoding('utf8')
+      child.stdout.on('data', (chunk: string) => {
+        if (this.child === child && !this.closing) this.receive(chunk)
+      })
+      const pipeError = () => { if (this.child === child && !this.closing) this.retire('could not run') }
+      child.stdout.on('error', pipeError)
+      child.stderr.on('error', pipeError)
+      child.stderr.on('data', pipeError)
+      child.stdin.on('error', pipeError)
+      child.on('error', () => {
+        if (this.child !== child || this.closing) return
+        if (child.pid === undefined) {
+          this.closing = true
+          this.failChecks('could not run')
+        } else {
+          this.retire('could not run')
+        }
+      })
+      child.once('exit', (status: number | null) => {
+        this.closing = true
+        this.current?.finish(windowsTransportFailure(status === null ? 'exited' : `exited with status ${status}`))
+        this.current = undefined
+      })
+      child.once('close', () => {
+        const shouldRespawn = this.ready || this.retired
+        this.ready = false
+        this.retired = false
+        this.child = undefined
+        this.closing = false
+        if (shouldRespawn || this.queue.length > 0) this.pump()
+      })
+    }
+
+    const request = this.queue.shift()
+    if (!request) return
+    this.current = request
+    if (performance.now() >= request.deadline) {
+      this.timeout(request)
+      return
+    }
+    this.child.stdin.write(`${request.nonce} ${Buffer.from(request.dir, 'utf8').toString('base64')}\n`)
+  }
+
+  private receive(chunk: string): void {
+    const request = this.current
+    if (!request) return this.retire('could not run')
+    if (performance.now() >= request.deadline) return this.timeout(request)
+
+    request.output += chunk
+    const lines = request.output.split(/\r?\n/)
+    if (lines.length === 1) return
+    if (lines[0] !== `START ${request.nonce}`) return this.retire('could not run')
+    const end = lines.findIndex((line, index) => index > 0 && index < lines.length - 1 && line.startsWith('END '))
+    if (end === -1) {
+      if (lines.length > 5) this.retire('returned extra lines')
+      return
+    }
+    if (lines[end] !== `END ${request.nonce}` || end !== lines.length - 2 || lines[end + 1] !== '') {
+      return this.retire('could not run')
+    }
+
+    this.current = undefined
+    request.finish(evaluateWindowsTokenSnapshot(lines.slice(1, end)))
+    if (end !== 4) this.retire()
+    else {
+      this.ready = true
+      this.pump()
+    }
+  }
+}
+
+export const windowsTokenDirectoryChecker = new WindowsTokenDirectoryChecker()
+
+function evaluateWindowsTokenSnapshot(lines: string[]): WindowsDaclVerdict {
   const ownerHelp = 'Fix ownership of worker-tokens; see orca-plugin/README.md.'
   const permissionsHelp = 'Fix the permissions of worker-tokens; see orca-plugin/README.md.'
-  let snapshot: string
-  try {
-    snapshot = execFileSync(
-      join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-      ['-NoProfile', '-NonInteractive', '-Command',
-        "$ErrorActionPreference = 'Stop'; " +
-          '$acl = [System.IO.Directory]::GetAccessControl($env:ODD_FLOW_TOKEN_DIR); ' +
-          '$acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value; ' +
-          '$acl.GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access); ' +
-          '[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value'],
-      { encoding: 'utf8', windowsHide: true, timeout: WINDOWS_CMD_TIMEOUT_MS, env: { ...process.env, ODD_FLOW_TOKEN_DIR: dir } }
-    )
-  } catch (error) {
-    const { code, status } = error as NodeJS.ErrnoException & { status?: number }
-    const reason = code === 'ETIMEDOUT' ? 'timed out'
-      : typeof status === 'number' ? `exited with status ${status}`
-      : 'could not run'
-    return { ok: false, reason: `worker-tokens PowerShell owner, DACL and current user SID check ${reason}. ${permissionsHelp}` }
-  }
-  const lines = snapshot.split(/\r?\n/)
-  if (lines[lines.length - 1] === '') lines.pop()
+  const sidOutputHelp = 'Report the PowerShell check failure.'
   const [ownerSid, sddl, userSid] = lines
   if (lines.length > 3) {
-    return { ok: false, reason: `worker-tokens PowerShell owner and DACL check returned extra lines. ${permissionsHelp}` }
+    return { ok: false, reason: `worker-tokens PowerShell owner, DACL and current user SID check returned extra lines. ${permissionsHelp}` }
   }
   if (!ownerSid) {
     return { ok: false, reason: `worker-tokens PowerShell owner check returned no owner SID. ${ownerHelp}` }
@@ -121,10 +279,10 @@ function checkWindowsTokenDirectory(dir: string): WindowsDaclVerdict {
     return { ok: false, reason: `worker-tokens PowerShell owner check returned a malformed owner SID. ${ownerHelp}` }
   }
   if (!userSid) {
-    return { ok: false, reason: `worker-tokens PowerShell check returned bad output: missing current user SID. ${permissionsHelp}` }
+    return { ok: false, reason: `worker-tokens PowerShell check returned bad output: missing current user SID. ${sidOutputHelp}` }
   }
   if (/[^\x00-\x7f]/.test(userSid) || !/^S-1-[0-9-]+$/i.test(userSid)) {
-    return { ok: false, reason: `worker-tokens PowerShell check returned bad output: invalid current user SID. ${permissionsHelp}` }
+    return { ok: false, reason: `worker-tokens PowerShell check returned bad output: invalid current user SID. ${sidOutputHelp}` }
   }
   if (ownerSid.toUpperCase() !== userSid.toUpperCase()) {
     return { ok: false, reason: `worker-tokens is not owned by the current user. ${ownerHelp}` }
@@ -161,7 +319,7 @@ function pruneRecords(dir: string, cutoff: number): void {
   }
 }
 
-function issueToken(role: string, options: TokenOptions): string | undefined {
+function issueToken(role: string, options: TokenOptions, deadline: number): string | undefined | Promise<string | undefined> {
   let dir: string | undefined
   function fail(reason: string): undefined {
     try {
@@ -173,45 +331,54 @@ function issueToken(role: string, options: TokenOptions): string | undefined {
 
   try {
     const stateDir = options.stateDir || join(homedir(), '.odd-flow')
-    dir = join(stateDir, 'worker-tokens')
+    const tokenDir = join(stateDir, 'worker-tokens')
+    dir = tokenDir
     if (!isAbsolute(stateDir)) return fail('state directory must be absolute')
 
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     const directory = lstatSync(dir)
     if (!directory.isDirectory()) return fail('worker-tokens must be a real directory')
     if (process.platform === 'win32') {
-      const verdict = checkWindowsTokenDirectory(dir)
-      if (!verdict.ok) return fail(verdict.reason)
-    } else {
-      if ((directory.mode & 0o7777) !== 0o700) return fail('worker-tokens must have mode 0700')
-      if (typeof process.getuid === 'function' && directory.uid !== process.getuid()) {
-        return fail('worker-tokens must be owned by the running user')
-      }
+      return windowsTokenDirectoryChecker.check(tokenDir, deadline).then(verdict =>
+        verdict.ok ? saveToken(tokenDir) : fail(verdict.reason)
+      )
     }
-
-    const issuedAt = (options.now ?? Date.now)()
-    const token = (options.randomBytes ?? randomBytes)(16).toString('hex')
-    const path = join(dir, createHash('sha256').update(token, 'ascii').digest('hex'))
-    const fd = openSync(path, 'wx', 0o600)
-    try {
-      try {
-        writeFileSync(fd, JSON.stringify({ role, issuedAt }))
-      } finally {
-        closeSync(fd)
-      }
-    } catch (error) {
-      // Only remove a partial record that this call created exclusively.
-      try { unlinkSync(path) } catch { /* best-effort cleanup */ }
-      throw error
+    if ((directory.mode & 0o7777) !== 0o700) return fail('worker-tokens must have mode 0700')
+    if (typeof process.getuid === 'function' && directory.uid !== process.getuid()) {
+      return fail('worker-tokens must be owned by the running user')
     }
-    pruneRecords(dir, issuedAt - TOKEN_LIFETIME_MS)
-    return token
+    return saveToken(tokenDir)
   } catch {
     return fail('could not save token record')
   }
+
+  function saveToken(dir: string): string | undefined {
+    try {
+      const issuedAt = (options.now ?? Date.now)()
+      const token = (options.randomBytes ?? randomBytes)(16).toString('hex')
+      const path = join(dir, createHash('sha256').update(token, 'ascii').digest('hex'))
+      const fd = openSync(path, 'wx', 0o600)
+      try {
+        try {
+          writeFileSync(fd, JSON.stringify({ role, issuedAt }))
+        } finally {
+          closeSync(fd)
+        }
+      } catch (error) {
+        // Only remove a partial record that this call created exclusively.
+        try { unlinkSync(path) } catch { /* best-effort cleanup */ }
+        throw error
+      }
+      pruneRecords(dir, issuedAt - TOKEN_LIFETIME_MS)
+      return token
+    } catch {
+      return fail('could not save token record')
+    }
+  }
 }
 
-export function promptWithWorkerMarker({ inputKind, prompt }: PromptEvent, options: TokenOptions = {}): string | undefined {
+export function promptWithWorkerMarker({ inputKind, prompt }: PromptEvent, options: TokenOptions = {}): string | undefined | Promise<string | undefined> {
+  const deadline = performance.now() + WINDOWS_CHECK_TIMEOUT_MS
   if (inputKind !== 'orchestration') return
 
   const lines = prompt.trimEnd().split(/\r?\n/)
@@ -222,7 +389,8 @@ export function promptWithWorkerMarker({ inputKind, prompt }: PromptEvent, optio
     const match = ROLE_LINE.exec(line.trimEnd())
     if (!match) continue
     const role = match[1].toLowerCase()
-    const token = issueToken(role, options)
-    return token === undefined ? undefined : prompt + `\n\nodd-flow-worker: ${role} ${token}\n`
+    const appendMarker = (token: string | undefined) => token === undefined ? undefined : prompt + `\n\nodd-flow-worker: ${role} ${token}\n`
+    const token = issueToken(role, options, deadline)
+    return token instanceof Promise ? token.then(appendMarker) : appendMarker(token)
   }
 }

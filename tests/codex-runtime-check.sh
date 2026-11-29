@@ -212,10 +212,15 @@ for runtime in ("claude", "codex", "antigravity"):
     data = state / "hook-data"
     dispatch = subprocess.run(
         ["node", "--input-type=module", "-e", r"""
-            const { promptWithWorkerMarker } = await import(process.argv[1]);
-            process.stdout.write(promptWithWorkerMarker({
-                inputKind: 'orchestration', prompt: 'Task\n\n# Role: write'
-            }, { stateDir: process.argv[2] }));
+            const { promptWithWorkerMarker, windowsTokenDirectoryChecker } = await import(process.argv[1]);
+            if (process.platform === 'win32') windowsTokenDirectoryChecker.start();
+            try {
+                process.stdout.write(await promptWithWorkerMarker({
+                    inputKind: 'orchestration', prompt: 'Task\n\n# Role: write'
+                }, { stateDir: process.argv[2] }));
+            } finally {
+                await windowsTokenDirectoryChecker.stop();
+            }
         """, plugin, str(state)],
         check=True, capture_output=True, text=True,
     ).stdout

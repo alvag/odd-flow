@@ -188,10 +188,11 @@ relative `ODD_FLOW_STATE_DIR`. The `worker-tokens` directory must be a real
 directory (not a symlink), mode `0700`, and owned by the running user.
 The ODD Flow Orca plugin checks ownership on platforms that expose the user ID.
 On Windows, `worker-tokens` must be a real directory (not a symlink or
-junction), be owned by the current user, and have a DACL that allows access
-only to the current user, `SYSTEM` (`S-1-5-18`), and `Administrators`
-(`S-1-5-32-544`). The plugin never modifies ACLs. To fix ownership and reset
-permissions, replace the example path with your existing `worker-tokens`
+junction), be owned by the current user, and have a DACL containing only allow
+ACEs for the current user, `SYSTEM` (`S-1-5-18`), and `Administrators`
+(`S-1-5-32-544`). The plugin rejects deny ACEs and all other non-allow ACEs
+without modifying ACLs. To fix ownership and reset permissions, replace the
+example path with your existing `worker-tokens`
 directory. Run the commands as the account that issues tokens; if access is
 denied, open an elevated shell as that same account. In interactive `cmd.exe`:
 
