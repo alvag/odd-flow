@@ -614,6 +614,37 @@ def powershell_parse_denial(command):
                 "without a nested shell, alias, script block or Invoke-Expression")
     if any(verb in command.casefold() for verb in LAUNCHES):
         return "keep launch verbs out of the line, or run the launch as its own plain command with the spec path inline"
+    plain = "put the orca orchestration command on its own line with literal arguments and the spec path inline"
+
+    # Accept only whole literal tokens, so PowerShell cannot build a command name or verb
+    # from escapes, glued quotes, operators or expressions that the checks below cannot see.
+    if "`" in command:
+        return plain
+    name = r"(?!_(?![A-Za-z0-9_]))[A-Za-z_][A-Za-z0-9_]*"
+    token = rf"""[A-Za-z0-9_.:/\\=-]+|'(?:[^'\u2018-\u201e]|'')*'|"[^"$\u2018-\u201e]*"|\$(?:[Ee][Nn][Vv]:)?{name}"""
+    items = re.compile(
+        rf"[ \t]+|(?P<separator>\r?\n|[;|])|(?P<merge>2>&1)|(?P<redirect>>>|[2*]?>)|"
+        rf"(?P<token>{token})(?=[ \t\r\n;|]|\Z)"
+    )
+    statements = [[]]
+    pos = 0
+    while pos < len(command):
+        item = items.match(command, pos)
+        if item is None:
+            return plain
+        pos = item.end()
+        if item.lastgroup == "separator":
+            statements.append([])
+        elif item.lastgroup:
+            statements[-1].append(item)
+    for statement in filter(None, statements):
+        words = [item[0] for item in statement]
+        kinds = "".join(item.lastgroup[0] for item in statement)
+        assignment = kinds == "ttt" and words[1] == "=" and re.fullmatch(rf"\${name}", words[0])
+        command_word = re.fullmatch(r"[A-Za-z0-9_:/\\=-][A-Za-z0-9_.:/\\=-]*", words[0])
+        if not (assignment or command_word and re.fullmatch(r"t(?:t|rt|m)*", kinds)):
+            return plain
+
     if not re.search(r"\borca\b", command, re.IGNORECASE):
         return None
 
@@ -668,7 +699,7 @@ def powershell_parse_denial(command):
         if skill_lookup.search(before) and (not after or after in " \t\r\n;|&><"):
             continue
         if not has_literal_verb(tail):
-            return "put the orca orchestration command on its own line with literal arguments and the spec path inline"
+            return plain
     return None
 
 
