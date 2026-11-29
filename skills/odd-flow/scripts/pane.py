@@ -220,6 +220,24 @@ def ancestor_pids():
     kernel32.Process32FirstW.argtypes = (wintypes.HANDLE, ctypes.POINTER(Entry))
     kernel32.Process32NextW.argtypes = (wintypes.HANDLE, ctypes.POINTER(Entry))
     kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    filetime_ptr = ctypes.POINTER(wintypes.FILETIME)
+    kernel32.GetProcessTimes.argtypes = (wintypes.HANDLE, filetime_ptr, filetime_ptr, filetime_ptr, filetime_ptr)
+
+    def creation_time(pid):
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return None
+        created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
+        try:
+            if kernel32.GetProcessTimes(handle, ctypes.byref(created), ctypes.byref(exited),
+                                        ctypes.byref(kernel), ctypes.byref(user)):
+                return created.dwHighDateTime, created.dwLowDateTime
+            return None
+        finally:
+            kernel32.CloseHandle(handle)
+
     snapshot = kernel32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
     if snapshot in (None, wintypes.HANDLE(-1).value):
         raise ctypes.WinError(ctypes.get_last_error())
@@ -232,32 +250,47 @@ def ancestor_pids():
             more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
     finally:
         kernel32.CloseHandle(snapshot)
-    pids, pid = [], parents.get(os.getpid())
-    while pid in parents and pid not in pids:
+    child = os.getpid()
+    pids, pid = [], parents.get(child)
+    child_time = creation_time(child)
+    while child_time is not None and pid in parents and pid not in pids:
+        parent_time = creation_time(pid)
+        if parent_time is None or parent_time > child_time:
+            break
         pids.append(pid)
+        child_time = parent_time
         pid = parents[pid]
     return pids
 
 
-def attached_consoles(pids):
+def attached_consoles(pids, *, timeout=None):
     # Attaching swaps the process's console, so a child does it: this process
     # keeps its console and std handles for the Orca calls that follow.
     proc = subprocess.run(
         [sys.executable, "-I", "-S", "-c", CONSOLE_PROBE, *map(str, pids)],
         stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True,
-        creationflags=subprocess.CREATE_NO_WINDOW, timeout=CONSOLE_PROBE_TIMEOUT_SECS,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+        timeout=CONSOLE_PROBE_TIMEOUT_SECS if timeout is None else timeout,
     )
     return json.loads(proc.stdout)
 
 
-def parent_cols():
+def parent_cols(console_pids=None, *, timeout=None):
     if sys.platform == "win32":
         # The agent's shell tool runs in hidden consoles with a default width;
         # the nearest ancestor console that has a window is the Orca pane.
         try:
-            for console in attached_consoles(ancestor_pids()):
+            pids = console_pids or ancestor_pids()
+            if not pids:
+                return None
+            for pid, console in zip(pids, attached_consoles(pids, timeout=timeout)):
                 if console and console[0]:
+                    if console_pids is not None and not console_pids:
+                        console_pids.append(pid)
                     return console[1] or None
+        except subprocess.TimeoutExpired:
+            if timeout is not None:
+                raise
         except (OSError, subprocess.SubprocessError, ValueError):
             pass
         return None
@@ -366,7 +399,10 @@ def open_pane(args):
         if command is not None:
             layout = terminal("list", "--include-visual-layouts")
             target, parent_alone = layout_target(layout, parent)
-        cols = args.cols if args.cols is not None else parent_cols()
+        console_pids = [] if sys.platform == "win32" else None
+        cols = args.cols
+        if cols is None:
+            cols = parent_cols() if console_pids is None else parent_cols(console_pids)
         if command is not None and target is None and args.cols is None and settle_ms:
             # The layout can lose its right column before the TTY grows.
             deadline = time.monotonic_ns() + settle_ms * 1_000_000
@@ -375,7 +411,18 @@ def open_pane(args):
                 if remaining <= 0:
                     break
                 time.sleep(min(100_000_000, remaining) / 1_000_000_000)
-                cols = parent_cols()
+                if console_pids is None:
+                    cols = parent_cols()
+                else:
+                    remaining = deadline - time.monotonic_ns()
+                    if remaining <= 0:
+                        break
+                    try:
+                        cols = parent_cols(
+                            console_pids, timeout=min(CONSOLE_PROBE_TIMEOUT_SECS, remaining / 1_000_000_000),
+                        )
+                    except subprocess.TimeoutExpired:
+                        break
 
         result = dict(placement="tab", handle=None, parent=parent, target=None,
                       cols=cols, min_cols=min_cols, reason=None, title_error=None)
