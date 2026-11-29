@@ -14,6 +14,7 @@ const ROLE_LINE = /^# Role: (explore|write|verify|review|refute)$/i
 const MARKER_LINE = /^odd-flow-worker: (?:explore|write|verify|review|refute) ([0-9a-f]{32})$/i
 const TOKEN_LIFETIME_MS = 15 * 60 * 1000
 const WINDOWS_CHECK_TIMEOUT_MS = 1500
+const LITERAL_SID = /S-1-\d/i
 
 export function evaluateWindowsDaclSddl(sddl: string, userSid: string): WindowsDaclVerdict {
   const dIndex = sddl.indexOf('D:')
@@ -58,13 +59,15 @@ export function evaluateWindowsDaclSddl(sddl: string, userSid: string): WindowsD
     }
 
     if (parts[0].toUpperCase() !== 'A') {
-      return { ok: false, reason: `worker-tokens DACL contains unsupported ACE type ${parts[0]}` }
+      const type = LITERAL_SID.test(parts[0]) ? '(invalid)' : parts[0]
+      return { ok: false, reason: `worker-tokens DACL contains unsupported ACE type ${type}` }
     }
     if (parts.length !== 6 || !parts[5]) {
       return { ok: false, reason: 'worker-tokens has an unparsable DACL' }
     }
     if (/[^\x00-\x7f]/.test(parts[5]) || !allowedSids.has(parts[5].toUpperCase())) {
-      return { ok: false, reason: `worker-tokens DACL grants access to ${parts[5]}` }
+      const trustee = LITERAL_SID.test(parts[5]) ? 'another account' : parts[5]
+      return { ok: false, reason: `worker-tokens DACL grants access to ${trustee}` }
     }
   }
 
@@ -103,6 +106,8 @@ function windowsTransportFailure(reason: string): WindowsDaclVerdict {
 class WindowsTokenDirectoryChecker {
   private enabled = false
   private closing = false
+  private ready = false
+  private retired = false
   private child?: ChildProcessWithoutNullStreams
   private current?: WindowsCheck
   private readonly queue: WindowsCheck[] = []
@@ -165,6 +170,7 @@ class WindowsTokenDirectoryChecker {
     if (this.closing || !this.child) return
     // Keep the child until close so a late reply cannot reach another request.
     this.closing = true
+    this.retired = true
     this.child.kill()
   }
 
@@ -206,9 +212,12 @@ class WindowsTokenDirectoryChecker {
         this.current = undefined
       })
       child.once('close', () => {
+        const shouldRespawn = this.ready || this.retired
+        this.ready = false
+        this.retired = false
         this.child = undefined
         this.closing = false
-        if (child.pid !== undefined || this.queue.length > 0) this.pump()
+        if (shouldRespawn || this.queue.length > 0) this.pump()
       })
     }
 
@@ -243,7 +252,10 @@ class WindowsTokenDirectoryChecker {
     this.current = undefined
     request.finish(evaluateWindowsTokenSnapshot(lines.slice(1, end)))
     if (end !== 4) this.retire()
-    else this.pump()
+    else {
+      this.ready = true
+      this.pump()
+    }
   }
 }
 

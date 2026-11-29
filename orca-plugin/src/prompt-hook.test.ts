@@ -61,6 +61,12 @@ function promptEvent(prompt: string, inputKind: PromptEvent['inputKind'] = 'orch
   return { agent: null, terminalId: 't1', inputKind, prompt }
 }
 
+async function prewarmWindowsCheck(stateDir: string) {
+  // Keep PowerShell startup outside the prompt deadline, using the private fixture directory.
+  const verdict = await windowsTokenDirectoryChecker.check(stateDir, performance.now() + 10_000)
+  assert.deepEqual(verdict, { ok: true })
+}
+
 function fixture(t: NodeTestContext) {
   const stateDir = mkdtempSync(join(tmpdir(), 'odd-flow-prompt-test-'))
   t.after(() => rmSync(stateDir, { recursive: true, force: true }))
@@ -73,6 +79,7 @@ function fixture(t: NodeTestContext) {
     if (process.platform === 'win32' && !started) {
       windowsTokenDirectoryChecker.start()
       started = true
+      await prewarmWindowsCheck(stateDir)
     }
     return await promptWithWorkerMarker(promptEvent(prompt), {
       stateDir: configuredStateDir, now: () => NOW,
@@ -105,6 +112,7 @@ async function firePrompt(stateDir: string, prompt: string, inputKind?: PromptEv
   try {
     const worker = await mountWorker(main, { host })
     try {
+      if (process.platform === 'win32') await prewarmWindowsCheck(stateDir)
       return { event, decision: await worker.hooks.fire('agent.prompt.before', event), logs: [...worker.logs] }
     } finally {
       await worker.deactivate()
@@ -419,6 +427,13 @@ test('rejects and logs a Windows token dir with an extra grant to Everyone', {
   assertIssuanceFailure(logs, dir, 'WD')
 })
 
+test('rejects an unexpected literal SID in an allow ACE without logging it', () => {
+  const verdict = evaluateWindowsDaclSddl('D:(A;;FR;;;S-1-5-21-1-2-3-1234)', WINDOWS_ACL_FIXTURE.userSid)
+  assert.equal(verdict.ok, false)
+  if (verdict.ok) assert.fail('Expected rejection')
+  assert.ok(!/S-1-\d/i.test(verdict.reason), 'Rejection must not expose a literal SID')
+})
+
 const checkedSid = WINDOWS_ACL_FIXTURE.userSid
 const privateSnapshot = `${checkedSid}\r\nD:(A;;FA;;;SY)\r\n${checkedSid}\r\n`
 const writePrompt = '# Role: write\nTask body'
@@ -460,7 +475,7 @@ class FakePowerShell extends EventEmitter {
   }
 }
 
-async function fakePromptWorker(t: NodeTestContext, platform: NodeJS.Platform = 'win32') {
+async function fakePromptWorker(t: NodeTestContext, platform: NodeJS.Platform = 'win32', exitAtStartup = false) {
   const { stateDir, dir } = fixture(t)
   const priorPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!
   const priorRoot = process.env.SystemRoot
@@ -470,6 +485,7 @@ async function fakePromptWorker(t: NodeTestContext, platform: NodeJS.Platform = 
     assert.ok(children.every(child => child.exited), 'a second PowerShell was started before the first exited')
     const child = new FakePowerShell()
     children.push(child)
+    if (exitAtStartup) setTimeout(() => { if (!child.exited) child.exit(1) }, 30)
     return child
   })
   const cold = t.mock.method(childProcess, 'execFileSync', () => { throw new Error('Unexpected cold PowerShell') })
@@ -502,11 +518,18 @@ function assertMarker(decision: Awaited<ReturnType<Awaited<ReturnType<typeof fak
   assert.match(decision.event.prompt, /\nodd-flow-worker: write [0-9a-f]{32}\n$/)
 }
 
+async function readyFakePowerShell(child: FakePowerShell, dir: string) {
+  const check = windowsTokenDirectoryChecker.check(dir, performance.now() + 1500)
+  child.reply(await child.request())
+  assert.deepEqual(await check, { ok: true })
+}
+
 test('warm PowerShell discards a late reply after the request times out', { timeout: 4000 }, async (t) => {
   const { children, dir, event, worker, fire } = await fakePromptWorker(t)
   assert.equal(children.length, 1, 'activation must prewarm PowerShell')
+  await readyFakePowerShell(children[0], dir)
   const first = fire()
-  const request = await children[0].request()
+  const request = await children[0].request(1)
   assert.deepEqual(await first, { kind: 'continue', event })
   assertIssuanceFailure([...worker.logs], dir, 'timed out')
   assert.deepEqual(readdirSync(dir), [])
@@ -534,8 +557,9 @@ for (const [label, respond, reason] of [
   test(`warm PowerShell rejects a frame with ${label} and respawns`, { timeout: 3000 }, async (t) => {
     const { children, dir, event, worker, fire } = await fakePromptWorker(t)
     assert.equal(children.length, 1)
+    await readyFakePowerShell(children[0], dir)
     const result = fire()
-    const [nonce] = (await children[0].request()).split(' ')
+    const [nonce] = (await children[0].request(1)).split(' ')
     respond(children[0], nonce)
     assert.deepEqual(await result, { kind: 'continue', event })
     assertIssuanceFailure([...worker.logs], dir, reason)
@@ -571,11 +595,47 @@ test('warm PowerShell startup is covered by the hook deadline', { timeout: 3000 
   assert.equal(children[0].killed, true)
 })
 
+test('PowerShell retired during startup is replaced before the next prompt', { timeout: 4000 }, async (t) => {
+  const { children, dir, event, worker, fire } = await fakePromptWorker(t)
+  const first = fire()
+  const original = children[0]
+  const request = await original.request()
+  assert.deepEqual(await first, { kind: 'continue', event })
+  assertIssuanceFailure([...worker.logs], dir, 'timed out')
+  assert.deepEqual(readdirSync(dir), [])
+  assert.equal(original.killed, true)
+  assert.equal(children.length, 1)
+
+  original.exit(null)
+  assert.equal(children.length, 2)
+  const second = fire()
+  const replacement = children[1]
+  const nextRequest = await replacement.request()
+  assert.notEqual(nextRequest.split(' ')[0], request.split(' ')[0])
+  original.reply(request)
+  assert.deepEqual(readdirSync(dir), [])
+  replacement.reply(nextRequest)
+  assertMarker(await second)
+})
+
+test('PowerShell startup exits stop respawning until the next prompt', { timeout: 4000 }, async (t) => {
+  const { children, dir, event, worker, fire } = await fakePromptWorker(t, 'win32', true)
+  assert.equal(children.length, 1)
+  await new Promise(resolve => setTimeout(resolve, 1000))
+  assert.equal(children.length, 1)
+
+  assert.deepEqual(await fire(), { kind: 'continue', event })
+  assert.equal(children.length, 2)
+  assert.deepEqual(readdirSync(dir), [])
+  assertIssuanceFailure([...worker.logs], dir, 'exited with status 1')
+})
+
 test('warm PowerShell serializes prompts, respawns on exit and stops on deactivation', { timeout: 3000 }, async (t) => {
   const { children, dir, event, worker, fire } = await fakePromptWorker(t)
   assert.equal(children.length, 1)
+  await readyFakePowerShell(children[0], dir)
   const failed = fire()
-  await children[0].request()
+  await children[0].request(1)
   children[0].exit(1)
   assert.deepEqual(await failed, { kind: 'continue', event })
   assertIssuanceFailure([...worker.logs], dir, 'exited with status 1')
