@@ -127,13 +127,22 @@ def _state_path_error(exc, path):
     return OSError(exc.errno, exc.strerror, str(path))
 
 
+def _has_file_ancestor(path):
+    # Windows may report a path beneath a regular file as missing.
+    return any(parent.is_file() for parent in Path(path).parents)
+
+
 def remove_session_file(path, *, dir_fd=None, label="session binding"):
     """Remove a state file; return False if missing, raise ProfileError on failure."""
     if os.name == "nt" and dir_fd is not None:
-        return _remove_pinned_windows_file(path, dir_fd[path], label)
+        kernel32, handle, scanned = dir_fd
+        scanned_id, cutoff = scanned[path]
+        return _remove_pinned_windows_file(kernel32, handle, path, scanned_id, cutoff, label)
     try:
         os.unlink(os.path.basename(path) if dir_fd is not None else path, dir_fd=dir_fd)
-    except FileNotFoundError:
+    except FileNotFoundError as exc:
+        if os.name == "nt" and dir_fd is None and _has_file_ancestor(path):
+            raise ProfileError(f"{path}: cannot remove {label}: parent is not a directory") from exc
         return False
     except OSError as exc:
         detail = _state_path_error(exc, path) if dir_fd is not None else exc
@@ -148,7 +157,7 @@ def read_raw():
         with open(path, encoding="utf-8") as handle:
             text = handle.read()
     except FileNotFoundError as exc:
-        if Path(path).parent.is_file():
+        if _has_file_ancestor(path):
             raise ProfileError(f"{path}: cannot read profiles: parent is not a directory") from exc
         return "", None
     except OSError as exc:
@@ -223,8 +232,7 @@ def read_session():
         with open(path, encoding="utf-8") as handle:
             data = json.load(handle)
     except FileNotFoundError as exc:
-        parent = Path(path).parent
-        if parent.parent.is_file() or parent.is_file():
+        if _has_file_ancestor(path):
             raise ProfileError(f"{path}: unreadable session binding: parent is not a directory") from exc
         return {}, var
     except (OSError, json.JSONDecodeError) as exc:
@@ -832,12 +840,24 @@ def _win32():
         kernel32.CreateFileW.restype = wintypes.HANDLE
         kernel32.GetFileInformationByHandle.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
         kernel32.GetFileInformationByHandle.restype = wintypes.BOOL
+        kernel32.GetFileInformationByHandleEx.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+        ]
+        kernel32.GetFileInformationByHandleEx.restype = wintypes.BOOL
         kernel32.SetFileInformationByHandle.argtypes = [
             wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
         ]
         kernel32.SetFileInformationByHandle.restype = wintypes.BOOL
         kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
         kernel32.CloseHandle.restype = wintypes.BOOL
+        nt_create_file = ctypes.WinDLL("ntdll").NtCreateFile
+        nt_create_file.argtypes = [
+            ctypes.POINTER(wintypes.HANDLE), wintypes.DWORD, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
+            wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+        ]
+        nt_create_file.restype = wintypes.LONG
+        kernel32._nt_create_file = nt_create_file
     except (ImportError, OSError, AttributeError) as exc:
         raise ProfileError(f"state cleanup requires Windows Win32 handle support: {exc}") from exc
     return kernel32
@@ -877,65 +897,154 @@ def _windows_file_info(kernel32, handle):
     return info
 
 
-def _windows_file_id(info):
-    return info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow
+@contextmanager
+def _windows_relative_handle(kernel32, parent, name, access, share):
+    import ctypes
+    from ctypes import wintypes
+
+    class UnicodeString(ctypes.Structure):
+        _fields_ = [("Length", wintypes.USHORT), ("MaximumLength", wintypes.USHORT),
+                    ("Buffer", ctypes.c_void_p)]
+
+    class ObjectAttributes(ctypes.Structure):
+        _fields_ = [
+            ("Length", wintypes.ULONG), ("RootDirectory", wintypes.HANDLE),
+            ("ObjectName", ctypes.POINTER(UnicodeString)), ("Attributes", wintypes.ULONG),
+            ("SecurityDescriptor", ctypes.c_void_p), ("SecurityQualityOfService", ctypes.c_void_p),
+        ]
+
+    class IoStatusBlock(ctypes.Structure):
+        _fields_ = [("StatusOrPointer", ctypes.c_void_p), ("Information", ctypes.c_size_t)]
+
+    if name in ("", ".", "..") or any(char in name for char in "\\/:\0"):
+        raise OSError(errno.EINVAL, "invalid relative state entry")
+    encoded = name.encode("utf-16-le", errors="surrogatepass")
+    name_buffer = ctypes.create_string_buffer(encoded)
+    relative = UnicodeString(len(encoded), len(encoded), ctypes.addressof(name_buffer))
+    attributes = ObjectAttributes(ctypes.sizeof(ObjectAttributes), parent, ctypes.pointer(relative), 0x40)
+    handle = wintypes.HANDLE()
+    # FILE_OPEN, FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT.
+    status = kernel32._nt_create_file(
+        ctypes.byref(handle), access | 0x00100000, ctypes.byref(attributes),
+        ctypes.byref(IoStatusBlock()), None, 0, share, 1, 0x00200020, None, 0,
+    ) & 0xFFFFFFFF
+    if status in (0xC0000034, 0xC000003A):  # OBJECT_NAME_NOT_FOUND, OBJECT_PATH_NOT_FOUND
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT))
+    if status == 0xC0000022:  # ACCESS_DENIED
+        raise ctypes.WinError(5)
+    if status == 0xC0000043:  # SHARING_VIOLATION
+        raise ctypes.WinError(32)
+    if status != 0:
+        raise OSError(errno.EIO, f"cannot open relative state entry (NTSTATUS 0x{status:08X})")
+    try:
+        yield handle
+    finally:
+        kernel32.CloseHandle(handle)
 
 
-def _is_reparse_point(info):
-    """True for an lstat result of a symlink, junction or other Windows reparse point."""
-    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x0400)
+def _windows_file_id(kernel32, handle):
+    import ctypes
+
+    class FileIdInfo(ctypes.Structure):
+        _fields_ = [("VolumeSerialNumber", ctypes.c_uint64), ("FileId", ctypes.c_ubyte * 16)]
+
+    info = FileIdInfo()
+    if kernel32.GetFileInformationByHandleEx(handle, 18, ctypes.byref(info), ctypes.sizeof(info)):
+        file_id = bytes(info.FileId)
+        if any(file_id):
+            return info.VolumeSerialNumber, file_id
+    return None
 
 
-def _pin_windows_chain(pins, base, parts):
-    """Hold a handle on base and each part; False when one is missing or a reparse point."""
+def _windows_directory_entries(kernel32, handle):
+    import ctypes
+    import struct
+
+    # FILE_ID_EXTD_DIR_INFO up to (but not including) its variable-length FileName.
+    header = struct.Struct("<II6q4I16s")
+    buffer = ctypes.create_string_buffer(64 * 1024)
+    info_class = 20  # FileIdExtdDirectoryRestartInfo
+    while kernel32.GetFileInformationByHandleEx(handle, info_class, buffer, len(buffer)):
+        info_class = 19  # FileIdExtdDirectoryInfo
+        offset = 0
+        while True:
+            next_offset, _, _, _, mtime, _, _, _, attrs, name_size, _, _, file_id = (
+                header.unpack_from(buffer, offset)
+            )
+            start = offset + header.size
+            name = buffer[start:start + name_size].decode("utf-16-le", errors="surrogatepass")
+            if name not in (".", ".."):
+                yield name, attrs, mtime, file_id
+            if not next_offset:
+                break
+            offset += next_offset
+    error = ctypes.get_last_error()
+    if error != 18:  # ERROR_NO_MORE_FILES
+        raise ctypes.WinError(error)
+
+
+def _windows_mtime(ticks):
+    return (ticks - 116_444_736_000_000_000) / 10_000_000
+
+
+def _pin_windows_chain(pins, base, parts, parent=None):
+    """Pin each directory and return the leaf handle, or None if missing or linked."""
     path = base
-    for part in (None, *parts):
-        if part is None:
-            flags = 0x02000000  # BACKUP_SEMANTICS follows the configured base.
-        else:
+    if parent is not None:
+        kernel32, handle = parent
+    for part in ((None, *parts) if parent is None else parts):
+        if part is not None:
             path /= part
-            # OPEN_REPARSE_POINT opens a junction itself instead of its target.
-            flags = 0x02200000
         # A base failure names the requested state directory, as on POSIX.
         target = base.joinpath(*parts) if part is None else path
         try:
             # FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE, sharing read and write.
             # Windows ignores the share mode of an attribute-only handle: FILE_LIST_DIRECTORY
             # makes the missing FILE_SHARE_DELETE block renaming or removing the directory.
-            kernel32, handle = pins.enter_context(_windows_handle(path, 0x00100081, 0x3, flags))
+            if part is None:
+                kernel32, handle = pins.enter_context(_windows_handle(path, 0x00100081, 0x3, 0x02000000))
+            else:
+                handle = pins.enter_context(_windows_relative_handle(kernel32, handle, part, 0x81, 0x3))
             info = _windows_file_info(kernel32, handle)
-        except FileNotFoundError:
-            return False
+        except FileNotFoundError as exc:
+            if part is not None or not _has_file_ancestor(path):
+                return None
+            error = NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR))
+            raise _state_path_error(error, target) from exc
         except OSError as exc:
             raise _state_path_error(exc, target) from exc
         if part is not None and info.dwFileAttributes & 0x0400:  # FILE_ATTRIBUTE_REPARSE_POINT
-            return False
+            return None
         if not info.dwFileAttributes & 0x10:  # FILE_ATTRIBUTE_DIRECTORY
             error = NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR))
             raise _state_path_error(error, target)
-    return True
+    return kernel32, handle
 
 
-def _windows_scanned_id(path):
-    # An attribute-only open succeeds even while another process holds the file exclusively.
-    # FILE_READ_ATTRIBUTES, sharing everything, without following a reparse point.
-    with _windows_handle(path, 0x80, 0x7, 0x02200000) as (kernel32, handle):
-        return _windows_file_id(_windows_file_info(kernel32, handle))
+def _windows_state_file_matches(kernel32, handle, path, scanned_id, cutoff, label, action):
+    info = _windows_file_info(kernel32, handle)
+    changed = f"{path}: cannot {action} {label}: it changed since it was scanned"
+    if info.dwFileAttributes & 0x0410:  # Reparse point or directory.
+        raise ProfileError(changed)
+    identity = _windows_file_id(kernel32, handle)
+    if identity is None or not any(scanned_id):
+        raise ProfileError(f"{path}: cannot {action} {label}: no file ID")
+    # The listing and this open refer to the same volume through the pinned leaf.
+    if identity[1] != scanned_id:
+        raise ProfileError(changed)
+    written = info.ftLastWriteTime
+    ticks = written.dwHighDateTime << 32 | written.dwLowDateTime
+    return cutoff is None or _windows_mtime(ticks) < cutoff
 
 
-def _remove_pinned_windows_file(path, scanned_id, label):
+def _remove_pinned_windows_file(kernel32, parent, path, scanned_id, cutoff, label):
     try:
-        # DELETE | FILE_READ_ATTRIBUTES, sharing everything, without following a reparse point.
-        with _windows_handle(path, 0x00010080, 0x7, 0x00200000) as (kernel32, handle):
+        # Deny delete sharing so the verified name cannot change before disposition.
+        with _windows_relative_handle(kernel32, parent, path.name, 0x00010080, 0x3) as handle:
             import ctypes
 
-            info = _windows_file_info(kernel32, handle)
-            # 0x0410: reparse point or directory.
-            if info.dwFileAttributes & 0x0410 or _windows_file_id(info) != scanned_id:
-                raise ProfileError(f"{path}: cannot remove {label}: it changed since it was scanned")
-            # A zero file index cannot tell one file from another.
-            if not any(scanned_id[1:]):
-                raise ProfileError(f"{path}: cannot remove {label}: no file ID")
+            if not _windows_state_file_matches(kernel32, handle, path, scanned_id, cutoff, label, "remove"):
+                return False
             delete = ctypes.c_ubyte(1)  # FILE_DISPOSITION_INFO.DeleteFile
             if not kernel32.SetFileInformationByHandle(  # 4: FileDispositionInfo
                     handle, 4, ctypes.byref(delete), ctypes.sizeof(delete)):
@@ -949,19 +1058,16 @@ def _remove_pinned_windows_file(path, scanned_id, label):
 
 
 @contextmanager
-def _open_state_dir(base, *parts):
+def _open_state_dir(base, *parts, windows_parent=None):
     """Follow the configured base, but not symlinks inside odd-flow state.
 
     Yield None for a missing or linked directory. Otherwise yield a directory
-    descriptor or, on Windows, where the whole chain stays pinned, a dict that
-    collects the IDs of the scanned files.
+    descriptor or, on Windows, the pinned leaf handle and scanned IDs.
     """
     if os.name == "nt":
         with ExitStack() as pins:
-            if _pin_windows_chain(pins, base, parts):
-                yield {}
-                return
-        yield None
+            leaf = _pin_windows_chain(pins, base, parts, windows_parent)
+            yield (*leaf, {}) if leaf is not None else None
         return
     flags = os.O_RDONLY | os.O_DIRECTORY
     try:
@@ -1000,7 +1106,7 @@ def _record_state_error(errors, message, cause):
     errors.append(error)
 
 
-def discover_plugin_data_dirs(*, errors=None):
+def discover_plugin_data_dirs(*, errors=None, pinned=False):
     """Yield real odd-flow plugin data directories from installed runtime layouts."""
     home = Path.home()
     claude_config = os.environ.get("CLAUDE_CONFIG_DIR")
@@ -1018,11 +1124,39 @@ def discover_plugin_data_dirs(*, errors=None):
                     continue
                 reported_lookup_error = False
                 windows = os.name == "nt"
-                for entry in os.listdir(root if windows else fd):
+                if windows:
+                    kernel32, parent, _ = fd
+                    entries = _windows_directory_entries(kernel32, parent)
+                else:
+                    entries = os.listdir(fd)
+                for item in entries:
+                    entry = item[0] if windows else item
                     if not (entry == "odd-flow" if antigravity else entry.startswith("odd-flow-")):
                         continue
                     try:
-                        info = os.lstat(root / entry) if windows else os.lstat(entry, dir_fd=fd)
+                        if windows:
+                            _, attrs, _, scanned_id = item
+                            if attrs & 0x0410 != 0x10:  # Directory, not a reparse point.
+                                continue
+                            access, share = (0x81, 0x3) if pinned else (0x80, 0x7)
+                            with _windows_relative_handle(kernel32, parent, entry, access, share) as child:
+                                info = _windows_file_info(kernel32, child)
+                                if info.dwFileAttributes & 0x0410 != 0x10:
+                                    continue
+                                identity = _windows_file_id(kernel32, child)
+                                path = root / entry
+                                if identity is None or not any(scanned_id):
+                                    _record_state_error(errors, f"{path}: cannot discover plugin data: no file ID", None)
+                                    continue
+                                if identity[1] != scanned_id:
+                                    message = f"{path}: cannot discover plugin data: it changed since it was scanned"
+                                    _record_state_error(errors, message, None)
+                                    continue
+                                if identity not in found:
+                                    found.add(identity)
+                                    yield (path, (kernel32, child)) if pinned else path
+                            continue
+                        info = os.lstat(entry, dir_fd=fd)
                     except FileNotFoundError:
                         continue
                     except OSError as exc:
@@ -1032,14 +1166,6 @@ def discover_plugin_data_dirs(*, errors=None):
                             reported_lookup_error = True
                         continue
                     identity = info.st_dev, info.st_ino
-                    if windows:
-                        if _is_reparse_point(info):
-                            continue
-                        # Without a file ID, aliases of one directory cannot be told apart.
-                        if stat.S_ISDIR(info.st_mode) and not info.st_ino:
-                            message = f"{root / entry}: cannot discover plugin data: no file ID"
-                            _record_state_error(errors, message, None)
-                            continue
                     if stat.S_ISDIR(info.st_mode) and identity not in found:
                         found.add(identity)
                         yield root / entry
@@ -1052,19 +1178,27 @@ def discover_plugin_data_dirs(*, errors=None):
 
 
 def _state_folders(data_dirs):
-    yield "session_bindings", Path(home_dir()), ("sessions",), "session binding"
+    yield "session_bindings", Path(home_dir()), ("sessions",), "session binding", None
     for data_dir in data_dirs:
-        data_dir = Path(data_dir)
-        yield "prompt_sessions", data_dir.parent, (data_dir.name, "prompt-sessions"), "prompt-hook record"
-        yield "session_modes", data_dir.parent, (data_dir.name, "session-modes"), "mode-notice record"
+        if os.name == "nt" and isinstance(data_dir, tuple):
+            base, parent = data_dir
+            parts = ()
+        else:
+            data_dir = Path(data_dir)
+            base, parts, parent = data_dir.parent, (data_dir.name,), None
+        yield "prompt_sessions", base, (*parts, "prompt-sessions"), "prompt-hook record", parent
+        yield "session_modes", base, (*parts, "session-modes"), "mode-notice record", parent
 
 
-def _list_state_files(fd, folder, label, cutoff, errors, deadline):
+def _list_state_files(fd, folder, label, cutoff, errors, deadline, *, remove=False):
     windows = os.name == "nt"
-    source = folder if windows else fd
     try:
         # Automatic cleanup must not enumerate an entire directory before checking the deadline.
-        listing = nullcontext(os.listdir(source)) if deadline is None else os.scandir(source)
+        if windows:
+            kernel32, parent, scanned = fd
+            listing = nullcontext(_windows_directory_entries(kernel32, parent))
+        else:
+            listing = nullcontext(os.listdir(fd)) if deadline is None else os.scandir(fd)
     except OSError as exc:
         detail = _state_path_error(exc, folder)
         raise ProfileError(f"{folder}: cannot read {label}s: {detail}") from exc
@@ -1072,48 +1206,57 @@ def _list_state_files(fd, folder, label, cutoff, errors, deadline):
         for item in entries:
             if deadline is not None and time.monotonic() >= deadline:
                 return
-            entry = item if deadline is None else item.name
+            if windows:
+                entry, attrs, mtime, scanned_id = item
+                if attrs & 0x0410 or (cutoff is not None and _windows_mtime(mtime) >= cutoff):
+                    continue
+            else:
+                entry = item if deadline is None else item.name
             if not (entry.endswith(".json") if label == "session binding" else RECORD_NAME_RE.fullmatch(entry)):
                 continue
             path = folder / entry
             try:
                 if windows:
-                    # Read before lstat: a file replaced in between then fails the age check
-                    # or no longer matches this ID at deletion.
-                    scanned_id = _windows_scanned_id(path)
-                    info = os.lstat(path)
-                else:
-                    info = os.lstat(entry, dir_fd=fd)
+                    if deadline is not None and time.monotonic() >= deadline:
+                        return
+                    if remove:
+                        scanned[path] = scanned_id, cutoff
+                        yield path
+                        scanned.pop(path)
+                    else:
+                        with _windows_relative_handle(kernel32, parent, entry, 0x80, 0x7) as handle:
+                            if _windows_state_file_matches(
+                                kernel32, handle, path, scanned_id, cutoff, label, "inspect",
+                            ):
+                                yield path
+                    continue
+                info = os.lstat(entry, dir_fd=fd)
             except FileNotFoundError:
                 continue
             except OSError as exc:
                 detail = _state_path_error(exc, path)
                 _record_state_error(errors, f"{path}: cannot inspect {label}: {detail}", exc)
                 continue
-            if windows and _is_reparse_point(info):
-                continue
             if stat.S_ISREG(info.st_mode) and (cutoff is None or info.st_mtime < cutoff):
                 if deadline is not None and time.monotonic() >= deadline:
                     return
-                if windows:
-                    fd[path] = scanned_id
                 yield path
 
 
 def _scan_session_state(data_dirs, cutoff, *, remove, errors=None, deadline=None):
     result = {key: [] for key in ("session_bindings", "prompt_sessions", "session_modes")}
     bindings_found = False
-    for key, base, parts, label in _state_folders(data_dirs):
+    for key, base, parts, label, parent in _state_folders(data_dirs):
         if deadline is not None and time.monotonic() >= deadline:
             break
         folder = base.joinpath(*parts)
         try:
-            with _open_state_dir(base, *parts) as fd:
+            with _open_state_dir(base, *parts, windows_parent=parent) as fd:
                 if fd is None:
                     continue
                 if key == "session_bindings":
                     bindings_found = True
-                for path in _list_state_files(fd, folder, label, cutoff, errors, deadline):
+                for path in _list_state_files(fd, folder, label, cutoff, errors, deadline, remove=remove):
                     if remove:
                         try:
                             if not remove_session_file(path, dir_fd=fd, label=label):
@@ -1159,7 +1302,9 @@ def cmd_prune(args):
         raise ProfileError("prune requires O_DIRECTORY and directory file descriptor support")
     cutoff = time.time() - args.days * 86400
     errors = []
-    counts = prune_session_state(discover_plugin_data_dirs(errors=errors), cutoff, errors=errors)
+    counts = prune_session_state(
+        discover_plugin_data_dirs(errors=errors, pinned=os.name == "nt"), cutoff, errors=errors,
+    )
     suffix = f"older than {args.days} days"
     bindings = counts["session_bindings"]
     if bindings is None and not errors:
