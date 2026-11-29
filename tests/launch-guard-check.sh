@@ -207,6 +207,12 @@ class LaunchGuardCheck(unittest.TestCase):
             with self.subTest(deny=denied):
                 self.deny("win32", denied, hint, **options)
 
+    def test_quoted_launch_text_guidance_125(self):
+        command = "Write-Output 'Example: orca orchestration worker-start'"
+        for reader in readers:
+            with self.subTest(reader=reader):
+                self.deny(reader, command, "keep launch verbs out of quoted text in the same command")
+
     def test_powershell_launch_checks_125(self):
         for command, hint in (
             (f"orca --json orchestration worker-start --spec-file '{bad_backslash_spec}'", "Allowed edit surfaces"),

@@ -75,6 +75,7 @@ POWERSHELL_TOKEN = re.compile(
     r"""(?P<bare>[^\s;|&'"$`@{}()#<>,]+))(?=[ \t\r\n;|&]|\Z)"""
 )
 POWERSHELL_UNSUPPORTED = re.compile(r"[%^!\x00\u2018-\u201e]|[^\S \t\r\n]|\r(?!\n)")
+LAUNCH_ARGUMENTS_ERROR = "cannot parse the orchestration launch arguments"
 PARSE_HINT = 'Write the launch as a plain command or in an unquoted $() substitution.'
 NESTED_SHELL_ERROR = ("cannot parse the orchestration launch inside a nested shell; "
                       "run orca orchestration directly without a nested shell")
@@ -673,7 +674,7 @@ def powershell_parse_denial(command):
 
 def powershell_launches(command, *, scan):
     """Read the literal PowerShell subset before checking any launch in the command."""
-    error = "cannot parse the orchestration launch arguments"
+    error = LAUNCH_ARGUMENTS_ERROR
     if unsupported := POWERSHELL_UNSUPPORTED.search(command):
         if unsupported[0] == "!":
             raise LaunchError(f"{error}: run the launch without ! to avoid cmd.exe delayed expansion")
@@ -1015,7 +1016,7 @@ def denial_reason(payload, *, read_launches=bash_launches):
                 launches.extend(read_launches(command, scan=scan))
             except PowerShellParseError:
                 if reason := powershell_parse_denial(command):
-                    raise LaunchError(reason) from None
+                    raise LaunchError(f"{LAUNCH_ARGUMENTS_ERROR}: {reason}") from None
             if scan.nested_script and (launches or orchestration_count > scan.literal_nonlaunches):
                 raise LaunchError(NESTED_SHELL_ERROR)
             for verb, args, directory_changed in launches:
@@ -1048,7 +1049,8 @@ def denial_reason(payload, *, read_launches=bash_launches):
                 except surface.SurfaceError as exc:
                     raise LaunchError(f"{source}: {exc}") from exc
             if len(RAW_LAUNCH.findall(command)) > len(launches):
-                raise LaunchError("cannot parse the orchestration launch")
+                raise LaunchError(f"{LAUNCH_ARGUMENTS_ERROR}: keep launch verbs out of quoted text "
+                                  "in the same command, or run the launch as its own plain command")
         except LaunchError as exc:
             hint = f" {PARSE_HINT}" if str(exc).startswith("cannot parse the orchestration launch") else ""
             return f"{exc}.{hint} Pass a readable file with a literal spec path to --spec-file, and fix the spec before launching."
