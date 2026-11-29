@@ -202,6 +202,34 @@ class LaunchGuardCheck(unittest.TestCase):
             with self.subTest(deny=denied):
                 self.deny("win32", denied, "Allowed edit surfaces", **options)
 
+    def test_powershell_statement_forms_125(self):
+        worker = f"orca orchestration --json worker-start --spec-file '{bad_backslash_spec}'"
+        quoted = f"orca orchestration 'worker-start' --spec-file '{bad_backslash_spec}'"
+        array = f"@('orchestration','worker-start','--spec-file','{bad_backslash_spec}')"
+        for command in (
+            f"[string]$x = {worker}", f"[string]$x = {quoted}", f"$x[0] = {worker}", f"$x.y = {worker}",
+            f"$x = $y = {worker}", f"$x ??= {worker}", f"return {quoted}", f"throw {quoted}",
+            f"@{{a = {worker}}}", f"$h = @{{a = 1; b = {worker}}}", f"if ($true) {{ [string]$r = {worker} }}",
+            f"Start-Process orca -ArgumentList {array}", f"$a = {array}; Start-Process orca -ArgumentList $a",
+            f"[pscustomobject]@{{a = {worker}}}", f"@(@{{a = {worker}}})", f"$x.b = {worker}",
+            f"if ($true) {{ return {worker} }}", f"$a = {array}; Start-Process orca $a",
+        ):
+            for options in ({"runtime": "claude", "tool": "PowerShell"}, {"runtime": "codex"}, {"runtime": "antigravity"}):
+                with self.subTest(command=command, runtime=options["runtime"]):
+                    output = self.decision("win32", command, **options)
+                    self.assertEqual(output["decision"], "deny", output)
+
+    def test_powershell_statement_form_hint_125(self):
+        self.deny("win32", f"return orca orchestration worker-start --spec-file '{bad_backslash_spec}'",
+                  "run the orca orchestration launch as its own plain statement")
+
+    def test_powershell_start_process_aliases_125(self):
+        array = f"@('orchestration','worker-start','--spec-file','{bad_backslash_spec}')"
+        for program in ("Start-Process", "start", "saps"):
+            self.allow("win32", f"{program} orca -ArgumentList 'orchestration check'")
+        for alias in ("start", "saps"):
+            self.deny("win32", f"{alias} orca -ArgumentList {array}", "instead of through Start-Process")
+
     def test_powershell_nested_launch_checks_125(self):
         options = {"runtime": "claude", "tool": "PowerShell"}
         for template in (

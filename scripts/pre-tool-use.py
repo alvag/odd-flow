@@ -76,7 +76,16 @@ POWERSHELL_TOKEN = re.compile(
 POWERSHELL_BARE = re.compile(r"""[^\s;|&'"$`@{}()#<>,]+""")
 POWERSHELL_SINGLE = re.compile(r"""'(?:[^'"&|<>\r\n]|'')*'""")
 POWERSHELL_VARIABLE = re.compile(r"\$\{[^}\r\n]+\}|[$@][\w:?]+")
-POWERSHELL_ASSIGNMENT = re.compile(r"\s*(?:\$\{[^}\r\n]+\}|\$[\w:?]+)[ \t]*[+*/-]?=")
+POWERSHELL_ASSIGNMENT = re.compile(r"[ \t]*(?:\$\{[^}\r\n]+\}|\$[\w:?]+)[ \t]*=(?!=)")
+POWERSHELL_COMMAND_WORD = re.compile(r"(?:[^\W\d]|[.\\/])[^=]*")
+POWERSHELL_ASSIGNMENT_OPERATOR = re.compile(r"[ \t]*(?:\?\?|[+*/-])?=(?!=)")
+POWERSHELL_KEYWORDS = {
+    "begin", "break", "catch", "class", "clean", "configuration", "continue", "data", "do",
+    "dynamicparam", "else", "elseif", "end", "enum", "exit", "filter", "finally", "for",
+    "foreach", "function", "if", "in", "parallel", "param", "process", "return", "sequence",
+    "switch", "throw", "trap", "try", "until", "using", "while", "workflow",
+}
+POWERSHELL_PROCESS_STARTERS = {"start-process", "start", "saps"}
 POWERSHELL_UNSUPPORTED = re.compile(r"[%^!\x00\u2018-\u201e]|[^\S \t\r\n]|\r(?!\n)")
 PARSE_HINT = 'Write the launch as a plain command or in an unquoted $() substitution.'
 NESTED_SHELL_ERROR = ("cannot parse the orchestration launch inside a nested shell; "
@@ -609,6 +618,8 @@ def powershell_launches(command, *, scan):
             raise LaunchError(f"{error}: run the launch without ! to avoid cmd.exe delayed expansion")
         raise LaunchError(error)
     launches = []
+    command_mentions = mentions_orchestration(command, ())
+    unsupported_statement = False
 
     def quoted(pos, directory_changed):
         here = command[pos] == "@"
@@ -688,15 +699,39 @@ def powershell_launches(command, *, scan):
     def read(pos, closing, directory_changed):
         words = []
         start = pos
+        first_word = ""
+        first_end = pos
         stdin_pipe = stdin_redirect = pipe_orchestration = False
         redirect_target = call = False
 
         def finish(end):
+            nonlocal unsupported_statement
             if redirect_target or (call and not words):
                 raise LaunchError(error)
             segment = command[start:end]
             if words and words[0][1] and call and not words[0][0].startswith("{"):
                 raise LaunchError("write the literal command name after & instead of an expansion")
+            if words:
+                program = program_name(words[0][0])
+                if (command_mentions and program in POWERSHELL_PROCESS_STARTERS
+                        and any(dynamic or LAUNCHES.intersection(re.findall(r"[\w-]+", value.casefold()))
+                                for value, dynamic in words[1:])):
+                    raise LaunchError("run the launch as its own plain command: "
+                                      "invoke orca orchestration directly instead of through Start-Process")
+                if not call and mentions_orchestration(segment, words):
+                    plain_command = (
+                        not words[0][1] and bool(POWERSHELL_COMMAND_WORD.fullmatch(first_word))
+                        and first_word.casefold() not in POWERSHELL_KEYWORDS
+                        and not POWERSHELL_ASSIGNMENT_OPERATOR.match(command, first_end, end)
+                    )
+                    # A standalone group or quoted value has already been scanned for executable substitutions.
+                    expression = len(words) == 1 and first_word.startswith(
+                        ("(", "$(", "@(", "@{", "{", "'", '"', "@'", '@"')
+                    )
+                    if not plain_command and not expression:
+                        unsupported_statement = True
+                        if program not in NESTED_SHELLS:
+                            return directory_changed
             current, changed = command_launch(
                 words, segment, directory_changed, scan, stdin_script=stdin_pipe or stdin_redirect,
                 pipeline_mentions_orchestration=pipe_orchestration,
@@ -742,6 +777,7 @@ def powershell_launches(command, *, scan):
                 start = pos
                 stdin_redirect = call = False
                 continue
+            word_start = pos
             value, dynamic, bare, pos, directory_changed = word(pos, closing, directory_changed)
             if value == "--%" or (bare and value.startswith("~")):
                 raise LaunchError(error)
@@ -755,6 +791,8 @@ def powershell_launches(command, *, scan):
             if value.endswith("\\") and any(char.isspace() for char in value):
                 raise LaunchError(error)
             if not redirect_target:
+                if not words:
+                    first_word, first_end = command[word_start:pos], pos
                 words.append((value, dynamic))
             redirect_target = False
         if closing:
@@ -765,6 +803,8 @@ def powershell_launches(command, *, scan):
         read(0, "", False)
     except RecursionError as exc:
         raise LaunchError(error) from exc
+    if unsupported_statement:
+        raise LaunchError("run the orca orchestration launch as its own plain statement")
     return launches
 
 
