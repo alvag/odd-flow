@@ -84,22 +84,6 @@ function checkWindowsTokenDirectory(dir: string): WindowsDaclVerdict {
     return { ok: false, reason: 'SystemRoot is not set' }
   }
 
-  let userSid: string
-  try {
-    const whoamiOutput = execFileSync(
-      join(systemRoot, 'System32', 'whoami.exe'),
-      ['/user', '/fo', 'csv', '/nh'],
-      { encoding: 'utf8', windowsHide: true, timeout: WINDOWS_CMD_TIMEOUT_MS }
-    )
-    const match = /^"[^"]*","(S-1-[0-9-]+)"$/i.exec(whoamiOutput.trim())
-    if (!match) {
-      return { ok: false, reason: 'could not determine current user SID' }
-    }
-    userSid = match[1]
-  } catch {
-    return { ok: false, reason: 'could not determine current user SID' }
-  }
-
   const ownerHelp = 'Fix ownership of worker-tokens; see orca-plugin/README.md.'
   const permissionsHelp = 'Fix the permissions of worker-tokens; see orca-plugin/README.md.'
   let snapshot: string
@@ -110,7 +94,8 @@ function checkWindowsTokenDirectory(dir: string): WindowsDaclVerdict {
         "$ErrorActionPreference = 'Stop'; " +
           '$acl = [System.IO.Directory]::GetAccessControl($env:ODD_FLOW_TOKEN_DIR); ' +
           '$acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value; ' +
-          '$acl.GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)'],
+          '$acl.GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access); ' +
+          '[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value'],
       { encoding: 'utf8', windowsHide: true, timeout: WINDOWS_CMD_TIMEOUT_MS, env: { ...process.env, ODD_FLOW_TOKEN_DIR: dir } }
     )
   } catch (error) {
@@ -118,12 +103,12 @@ function checkWindowsTokenDirectory(dir: string): WindowsDaclVerdict {
     const reason = code === 'ETIMEDOUT' ? 'timed out'
       : typeof status === 'number' ? `exited with status ${status}`
       : 'could not run'
-    return { ok: false, reason: `worker-tokens PowerShell owner and DACL check ${reason}. ${permissionsHelp}` }
+    return { ok: false, reason: `worker-tokens PowerShell owner, DACL and current user SID check ${reason}. ${permissionsHelp}` }
   }
   const lines = snapshot.split(/\r?\n/)
   if (lines[lines.length - 1] === '') lines.pop()
-  const [ownerSid, sddl] = lines
-  if (lines.length > 2) {
+  const [ownerSid, sddl, userSid] = lines
+  if (lines.length > 3) {
     return { ok: false, reason: `worker-tokens PowerShell owner and DACL check returned extra lines. ${permissionsHelp}` }
   }
   if (!ownerSid) {
@@ -134,6 +119,12 @@ function checkWindowsTokenDirectory(dir: string): WindowsDaclVerdict {
   }
   if (!/^S-1-[0-9-]+$/i.test(ownerSid)) {
     return { ok: false, reason: `worker-tokens PowerShell owner check returned a malformed owner SID. ${ownerHelp}` }
+  }
+  if (!userSid) {
+    return { ok: false, reason: `worker-tokens PowerShell check returned bad output: missing current user SID. ${permissionsHelp}` }
+  }
+  if (/[^\x00-\x7f]/.test(userSid) || !/^S-1-[0-9-]+$/i.test(userSid)) {
+    return { ok: false, reason: `worker-tokens PowerShell check returned bad output: invalid current user SID. ${permissionsHelp}` }
   }
   if (ownerSid.toUpperCase() !== userSid.toUpperCase()) {
     return { ok: false, reason: `worker-tokens is not owned by the current user. ${ownerHelp}` }

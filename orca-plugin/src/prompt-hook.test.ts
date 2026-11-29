@@ -300,34 +300,38 @@ const privateDacl = 'D:(A;;FA;;;SY)(A;;FA;;;BA)'
 const ownershipHint = 'Fix ownership of worker-tokens; see orca-plugin/README.md.'
 const permissionsHint = 'Fix the permissions of worker-tokens; see orca-plugin/README.md.'
 for (const [name, readSnapshot, reason, hint] of [
-  ['matching SID and private DACL', (sid: string) => `${sid.toLowerCase()}\r\n${privateDacl}\r\n`, undefined],
-  ['different SID', () => `S-1-5-18\n${privateDacl}\n`, 'not owned by the current user', ownershipHint],
-  ['non-zero exit', () => { throw Object.assign(new Error('private stderr'), { status: 1 }) }, 'exited with status 1', permissionsHint],
-  ['timeout', () => { throw Object.assign(new Error(), { code: 'ETIMEDOUT' }) }, 'timed out', permissionsHint],
+  ['matching PowerShell SID and private DACL', () => `s-1-5-21-42\r\nD:(A;;FA;;;S-1-5-21-42)\r\nS-1-5-21-42\r\n`, undefined],
+  ['different SID', (sid: string) => `S-1-5-18\n${privateDacl}\n${sid}\n`, 'not owned by the current user', ownershipHint],
+  ['non-zero exit', () => { throw Object.assign(new Error('private stderr'), { status: 1 }) }, 'PowerShell owner, DACL and current user SID check exited with status 1', permissionsHint],
+  ['timeout', () => { throw Object.assign(new Error(), { code: 'ETIMEDOUT' }) }, 'PowerShell owner, DACL and current user SID check timed out', permissionsHint],
   ['could not run', () => { throw Object.assign(new Error('private path'), { code: 'ENOENT' }) }, 'could not run', permissionsHint],
   ['empty output', () => '', 'returned no owner SID', ownershipHint],
   ['missing DACL line', (sid: string) => `${sid}\n`, 'returned no DACL line', permissionsHint],
-  ['extra blank line', (sid: string) => `${sid}\r\n${privateDacl}\r\n\r\n`, 'returned extra lines', permissionsHint],
-  ['malformed owner', () => `private output\n${privateDacl}`, 'returned a malformed owner SID', ownershipHint],
-  ['empty DACL line', (sid: string) => `${sid}\r\n\r\n`, 'has a null DACL', permissionsHint],
-  ['disallowed ACE', (sid: string) => `${sid}\nD:(A;;FA;;;WD)`, 'DACL grants access to WD', permissionsHint]
+  ['extra blank line', (sid: string) => `${sid}\r\n${privateDacl}\r\n${sid}\r\n\r\n`, 'returned extra lines', permissionsHint],
+  ['malformed owner', (sid: string) => `private output\n${privateDacl}\n${sid}`, 'returned a malformed owner SID', ownershipHint],
+  ['empty DACL line', (sid: string) => `${sid}\r\n\r\n${sid}\r\n`, 'has a null DACL', permissionsHint],
+  ['disallowed ACE', (sid: string) => `${sid}\nD:(A;;FA;;;WD)\n${sid}`, 'DACL grants access to WD', permissionsHint],
+  ['missing current user SID line', (sid: string) => `${sid}\n${privateDacl}\n`, 'returned bad output: missing current user SID', permissionsHint],
+  ['empty current user SID line', (sid: string) => `${sid}\n${privateDacl}\n\n`, 'returned bad output: missing current user SID', permissionsHint],
+  ['malformed current user SID', (sid: string) => `${sid}\n${privateDacl}\nS-1-5-x`, 'returned bad output: invalid current user SID', permissionsHint],
+  ['non-ASCII current user SID', (sid: string) => `${sid}\n${privateDacl}\n\u017f${sid.slice(1)}`, 'returned bad output: invalid current user SID', permissionsHint]
 ] as const) {
   test(`checks Windows token directory owner and DACL: ${name}`, {
     skip: process.platform !== 'win32' && 'Windows ACL check only runs on win32'
   }, (t) => {
     const { dir, issue, logs } = fixture(t)
-    const sid = currentWindowsSid()
-    const run = childProcess.execFileSync
+    const sid = WINDOWS_ACL_FIXTURE.userSid
     const powerShell = windowsSystemExe(join('WindowsPowerShell', 'v1.0', 'powershell.exe'))
     const mock = t.mock.method(childProcess, 'execFileSync', (file: string, args: string[], options: {
       env?: NodeJS.ProcessEnv; timeout?: number; windowsHide?: boolean
-    }) => file === powerShell ? readSnapshot(sid) : run(file, args, options))
+    }) => file === powerShell ? readSnapshot(sid) : `"user","${sid}"\n`)
     syncBuiltinESMExports()
     t.after(() => { mock.mock.restore(); syncBuiltinESMExports() })
 
     const prompt = issue('# Role: write')
     if (reason === undefined) {
-      assert.match(prompt ?? '', /odd-flow-worker: write/)
+      assert.equal(prompt, `# Role: write\n\nodd-flow-worker: write ${TOKEN}\n`)
+      assert.deepEqual(readdirSync(dir), [recordName(TOKEN)])
       assert.deepEqual(logs, [])
     } else {
       assert.equal(prompt, undefined)
@@ -335,9 +339,13 @@ for (const [name, readSnapshot, reason, hint] of [
       assertIssuanceFailure(logs, dir, reason)
       assert.ok(logs[0].includes(hint), logs[0])
       assert.ok(!logs[0].includes('private'))
+      assert.ok(!logs[0].includes(sid))
+      assert.ok(!logs[0].includes('S-1-5-x'))
+      assert.ok(!logs[0].includes(`\u017f${sid.slice(1)}`))
     }
     const calls = mock.mock.calls.filter(call => call.arguments[0] === powerShell)
     assert.equal(calls.length, 1)
+    if (reason === undefined) assert.equal(mock.mock.callCount(), 1)
     const [, args, options] = calls[0].arguments
     if (!args || !options) throw new Error('Expected PowerShell arguments and execution options')
     assert.deepEqual(args.slice(0, 3), ['-NoProfile', '-NonInteractive', '-Command'])
@@ -345,6 +353,7 @@ for (const [name, readSnapshot, reason, hint] of [
     assert.equal(args[3].match(/\bGetAccessControl\(/g)?.length, 1)
     assert.match(args[3], /\$acl\.GetOwner\(/)
     assert.match(args[3], /\$acl\.GetSecurityDescriptorSddlForm\(/)
+    if (reason === undefined) assert.match(args[3], /\[System\.Security\.Principal\.WindowsIdentity\]::GetCurrent\(\)\.User\.Value/)
     assert.ok(!args[3].includes(dir))
     assert.equal(options.env?.ODD_FLOW_TOKEN_DIR, dir)
     assert.equal(options.timeout, 5000)
