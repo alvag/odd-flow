@@ -70,22 +70,10 @@ DOUBLE_QUOTE_PART = re.compile(r"\\[$`\"\\\n]|(?P<expansion>[$`])")
 QUOTED_FRAGMENT = re.compile(r'\\[\s\S]|\$\(|["`]|[^"`\\$]+|\$')
 BACKTICK_BODY = re.compile(r'((?:\\[\s\S]|[^\\`])*)`')
 POWERSHELL_TOKEN = re.compile(
-    r"(?P<space>[ \t]+)|(?P<redirect>(?:[0-9]|\*)?(?:>&[0-9]|>>?|<))|"
-    r"(?P<separator>\r?\n|&&|\|\||[;|&])"
+    r"(?P<space>[ \t]+)|(?P<separator>\r?\n|&&|\|\||[;|])|"
+    r"""(?:(?P<single>'(?:[^'"&|<>\r\n]|'')+')|(?P<double>"[^"$`&|<>\r\n]+")|"""
+    r"""(?P<bare>[^\s;|&'"$`@{}()#<>,]+))(?=[ \t\r\n;|&]|\Z)"""
 )
-POWERSHELL_BARE = re.compile(r"""[^\s;|&'"$`@{}()#<>,]+""")
-POWERSHELL_SINGLE = re.compile(r"""'(?:[^'"&|<>\r\n]|'')*'""")
-POWERSHELL_VARIABLE = re.compile(r"\$\{[^}\r\n]+\}|[$@][\w:?]+")
-POWERSHELL_ASSIGNMENT = re.compile(r"[ \t]*(?:\$\{[^}\r\n]+\}|\$[\w:?]+)[ \t]*=(?!=)")
-POWERSHELL_COMMAND_WORD = re.compile(r"(?:[^\W\d]|[.\\/])[^=]*")
-POWERSHELL_ASSIGNMENT_OPERATOR = re.compile(r"[ \t]*(?:\?\?|[+*/-])?=(?!=)")
-POWERSHELL_KEYWORDS = {
-    "begin", "break", "catch", "class", "clean", "configuration", "continue", "data", "do",
-    "dynamicparam", "else", "elseif", "end", "enum", "exit", "filter", "finally", "for",
-    "foreach", "function", "if", "in", "parallel", "param", "process", "return", "sequence",
-    "switch", "throw", "trap", "try", "until", "using", "while", "workflow",
-}
-POWERSHELL_PROCESS_STARTERS = {"start-process", "start", "saps"}
 POWERSHELL_UNSUPPORTED = re.compile(r"[%^!\x00\u2018-\u201e]|[^\S \t\r\n]|\r(?!\n)")
 PARSE_HINT = 'Write the launch as a plain command or in an unquoted $() substitution.'
 NESTED_SHELL_ERROR = ("cannot parse the orchestration launch inside a nested shell; "
@@ -132,57 +120,46 @@ def shell_word(raw):
     return "".join(parts), dynamic
 
 
-def orca_operand(words, i, hint, *, posix):
-    unknown_option = False
-    while i < len(words):
-        word, dynamic = words[i]
-        if dynamic:
-            raise LaunchError(hint)
-        if word == "--" or not word.startswith("-"):
-            break
-        key, equal, _ = (word if posix else word.casefold()).partition("=")
-        i += 1
-        if key in VALUE_FLAGS | SPEC_FLAGS and not equal:
-            if i < len(words) and not words[i][0].startswith("-"):
-                if words[i][1]:
-                    raise LaunchError(hint)
-                i += 1
-        elif not equal and key != "--json":
-            unknown_option = True
-    return i, unknown_option
-
-
-def launch(words, *, posix=False, start=0, scan=None, scope_positions=()):
+def launch(words, *, posix=False, start=0):
     normalize = (lambda word: word) if posix else str.casefold
-    if start < len(words) and (program_name(words[start][0]) == "orca" or words[start][1]):
-        scope, _ = orca_operand(words, start + 1,
-                                "write the literal orchestration scope instead of an expansion or splat",
-                                posix=posix)
-        if scope < len(words) and normalize(words[scope][0]) == "orchestration":
-            if not posix and words[start][1]:
-                raise LaunchError("write the literal orca program name instead of an expansion")
-            verb_index, uncertain = orca_operand(words, scope + 1, DYNAMIC_VERB_HINT, posix=posix)
-            if verb_index < len(words) and normalize(words[verb_index][0]) in LAUNCHES:
-                return normalize(words[verb_index][0]), words[scope + 1:verb_index] + words[verb_index + 1:]
-            for i in range(scope + 1, len(words)):
-                verb = normalize(words[i][0])
+
+    def operand(index):
+        uncertain = False
+        while index < len(words):
+            word, dynamic = words[index]
+            if word == "--" or not word.startswith("-") or dynamic:
+                break
+            key, equal, _ = normalize(word).partition("=")
+            index += 1
+            if key in VALUE_FLAGS | SPEC_FLAGS and not equal:
+                if index < len(words) and not words[index][0].startswith("-"):
+                    index += 1
+            elif not equal and key != "--json":
+                uncertain = True
+        return index, uncertain
+
+    orca = start < len(words) and (program_name(words[start][0]) == "orca" or words[start][1])
+    scope_index = operand(start + 1)[0] if orca else -1
+    for i in range(len(words) - 1):
+        scope = words[i][0]
+        if i == scope_index and normalize(scope) == "orchestration":
+            index, uncertain = operand(i + 1)
+            if index < len(words):
+                verb, dynamic = words[index]
+                if posix and i == start + 1 and dynamic:
+                    raise LaunchError(DYNAMIC_VERB_HINT)
+                if normalize(verb) in LAUNCHES:
+                    return normalize(verb), words[i + 1:index] + words[index + 1:]
+            for index in range(i + 1, len(words)):
+                verb = normalize(words[index][0])
                 if verb == "--":
                     break
                 if verb in LAUNCHES:
                     if uncertain:
-                        return verb, words[scope + 1:i] + words[i + 1:]
+                        return verb, words[i + 1:index] + words[index + 1:]
                     raise LaunchError("do not put the bare verb task-create or worker-start in an argument")
-            if (scan is not None and not words[start][1] and verb_index < len(words)
-                    and words[verb_index][0] not in {"", "--"}
-                    and (not posix or scope in scope_positions)):
-                scan.literal_nonlaunches += 1
-            return None
-    if posix:
-        # Preserve the existing conservative check for POSIX command prefixes.
-        for i in range(len(words) - 1):
-            verb = words[i + 1][0]
-            if words[i][0] == "orchestration" and verb in LAUNCHES:
-                return verb, words[i + 2:]
+        elif scope == "orchestration" and words[i + 1][0] in LAUNCHES:
+            return words[i + 1][0], words[i + 2:]
     return None
 
 
@@ -376,12 +353,12 @@ def resolved_command_launch(words, raw, directory_changed, scan, location, *,
     if nested_script:
         scan.nested_script = True
         nested_launch |= pipeline_mentions_orchestration or mentions_orchestration(raw, words)
-    current = None if nested_launch else launch(words, posix=posix, start=start, scan=scan,
-                                                scope_positions=scope_positions)
-    if windows_git_bash and start < len(words) and (program == "orca" or words[start][1]):
-        if (current and any(char in raw for char in "^%!")) or (
-                len(words) > start + 2 and words[start + 1][0] == "orchestration"
-                and any(char in words[start + 2][0] for char in "^%!")):
+    current = None if nested_launch else launch(words, posix=posix, start=start)
+    if (windows_git_bash and len(words) > start + 2 and (program == "orca" or words[start][1])
+            and words[start + 1][0] == "orchestration"):
+        verb = words[start + 2][0]
+        if any(char in verb for char in "^%!") or (
+                verb in LAUNCHES and any(char in raw for char in "^%!")):
             raise LaunchError("Windows Git Bash may reinterpret ^, %, or ! through cmd.exe; "
                               "run the launch without those characters")
     if nested_launch or ((current or RAW_LAUNCH.search(raw)) and any(
@@ -389,6 +366,14 @@ def resolved_command_launch(words, raw, directory_changed, scan, location, *,
         for i in range(1, len(words))
     )):
         raise LaunchError(NESTED_SHELL_ERROR)
+    if (not current and program == "orca" and len(words) > start + 2
+            and (not posix or start + 1 in scope_positions)):
+        (_, executable_dynamic), (scope, scope_dynamic), (verb, verb_dynamic) = words[start:start + 3]
+        if not posix:
+            scope, verb = scope.casefold(), verb.casefold()
+        if (not (executable_dynamic or scope_dynamic or verb_dynamic) and scope == "orchestration"
+                and verb and verb not in LAUNCHES):
+            scan.literal_nonlaunches += 1
     directory_changed |= program in DIRECTORY_CHANGES
     if not posix and start < len(words):
         directory_changed |= words[start][0].casefold() in {"cd..", "cd\\"}
@@ -610,201 +595,141 @@ def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed
         yield current
 
 
+class PowerShellParseError(LaunchError):
+    """The strict reader could not tokenize the command."""
+
+
+def powershell_parse_denial(command):
+    """Allow only non-launch wording when the strict reader cannot tokenize it."""
+    carriers = NESTED_SHELLS | {
+        "invoke-command", "start-job", "start-threadjob", "start-process", "start", "saps",
+        "set-alias", "new-alias", "sal", "nal", "invokescript",
+    }
+    if (carriers.intersection(re.findall(r"[\w-]+", command.casefold()))
+            or re.search(r"\[scriptblock\]|scriptblock\]::create\b|\.invoke\(|"
+                         r"(?:^|[;\r\n|&])[ \t]*(?:&|\.(?=\s|['\"]))|{",
+                         command, re.IGNORECASE)):
+        return ("run the orca orchestration command on its own line "
+                "without a nested shell, alias, script block or Invoke-Expression")
+    if any(verb in command.casefold() for verb in LAUNCHES):
+        return "keep launch verbs out of the line, or run the launch as its own plain command with the spec path inline"
+    if not re.search(r"\borca\b", command, re.IGNORECASE):
+        return None
+
+    scope_word = re.compile(r"\borchestration\b", re.IGNORECASE)
+    boundaries = re.compile(r"""'(?:[^']|'')*'|"(?:[^"`]|`[\s\S]|"")*"|`[\s\S]|[;\r\n|&]""")
+    skill_lookup = re.compile(
+        r"(?:^|[ \t;\r\n|&])(?:orca|'orca')[ \t]+(?:skills|'skills')[ \t]+(?:get|'get')[ \t]+$",
+        re.IGNORECASE,
+    )
+    literal_word = re.compile(r"""[a-zA-Z0-9_.:/\\=-]+|'[^'"$`(){}@\[\],;|&<>\u2013-\u2015\u2018-\u201e]*'""")
+    verb_word = re.compile(r"[a-z][a-z0-9-]*", re.IGNORECASE | re.ASCII)
+
+    def has_literal_verb(tail):
+        if not tail or not tail[0].isspace():
+            return False
+        need_value = False
+        for token in re.findall(r"""'[^']*'(?=\s|$)|\S+""", tail):
+            if not literal_word.fullmatch(token):
+                return False
+            word = token.strip("'").casefold()
+            if need_value:
+                need_value = False
+            elif not word.startswith("-"):
+                return bool(verb_word.fullmatch(word))
+            else:
+                key, equal, _ = word.partition("=")
+                if key in VALUE_FLAGS:
+                    need_value = not equal
+                elif key != "--json":
+                    return False
+        return False
+
+    # Keep separators inside quotes from ending a statement.
+    separators = []
+    quotes = []
+    for boundary in boundaries.finditer(command):
+        if boundary[0][0] in "'\"":
+            quotes.append(boundary)
+        elif not boundary[0].startswith("`"):
+            separators.append(boundary.start())
+    for occurrence in scope_word.finditer(command):
+        start, end = occurrence.span()
+        quote = next((match for match in quotes if match.start() < start < match.end()), None)
+        if quote is None:
+            statement_end = next((pos for pos in separators if pos >= end), len(command))
+            tail = command[end:statement_end]
+            before, after = command[:start], command[end:end + 1]
+        else:
+            tail = command[end:quote.end() - 1]
+            before = (command[:quote.start()] if quote[0] == f"'{occurrence[0]}'" else "")
+            after = command[quote.end():quote.end() + 1]
+        if skill_lookup.search(before) and (not after or after in " \t\r\n;|&><"):
+            continue
+        if not has_literal_verb(tail):
+            return "put the orca orchestration command on its own line with literal arguments and the spec path inline"
+    return None
+
+
 def powershell_launches(command, *, scan):
-    """Read PowerShell words, checking executable groups without evaluating them."""
+    """Read the literal PowerShell subset before checking any launch in the command."""
     error = "cannot parse the orchestration launch arguments"
     if unsupported := POWERSHELL_UNSUPPORTED.search(command):
         if unsupported[0] == "!":
             raise LaunchError(f"{error}: run the launch without ! to avoid cmd.exe delayed expansion")
-        raise LaunchError(error)
+        raise PowerShellParseError(error)
     launches = []
-    command_mentions = mentions_orchestration(command, ())
-    unsupported_statement = False
-
-    def quoted(pos, directory_changed):
-        here = command[pos] == "@"
-        quote = command[pos + here]
-        if not here and quote == "'":
-            match = POWERSHELL_SINGLE.match(command, pos)
-            if match is None:
-                raise LaunchError(error)
-            return match[0][1:-1].replace("''", "'"), False, match.end(), directory_changed
-        pos += 1 + here
-        if here:
-            if command.startswith("\r\n", pos):
-                pos += 2
-            elif command.startswith("\n", pos):
-                pos += 1
-            else:
-                raise LaunchError(error)
-        start = pos
-        dynamic = here
-        while pos < len(command):
-            char = command[pos]
-            if here:
-                if command[pos - 1] == "\n" and command.startswith(quote + "@", pos):
-                    return command[start:pos], dynamic, pos + 2, directory_changed
-            elif char == quote:
-                return command[start:pos], dynamic, pos + 1, directory_changed
-            elif char in "&|<>\r\n":
-                raise LaunchError(error)
-            if quote == '"' and char == "$":
-                dynamic = True
-                if command.startswith("$(", pos):
-                    pos, directory_changed = read(pos + 2, ")", directory_changed)
-                    continue
-            elif quote == '"' and char == "`":
-                dynamic = True
-                pos += 1
-            pos += 1
-        raise LaunchError(error)
-
-    def word(pos, closing, directory_changed):
-        parts = []
-        dynamic = False
-        bare = False
-        while pos < len(command):
-            char = command[pos]
-            if char in ")}" or POWERSHELL_TOKEN.match(command, pos):
-                break
-            start = pos
-            if char in "'\"" or command.startswith(("@'", '@"'), pos):
-                value, expanded, pos, directory_changed = quoted(pos, directory_changed)
-            elif char in "({" or command.startswith(("$(", "@(", "@{"), pos):
-                opener = pos + (char in "$@")
-                pos, directory_changed = read(opener + 1, ")" if command[opener] == "(" else "}",
-                                              directory_changed)
-                value, expanded = command[start:pos], True
-            elif char in "$@":
-                match = POWERSHELL_VARIABLE.match(command, pos)
-                if match is None or "`" in match[0]:
-                    raise LaunchError(error)
-                value, expanded, pos = match[0], True, match.end()
-            elif char == "`" and pos + 1 < len(command):
-                pos += 3 if command.startswith("\r\n", pos + 1) else 2
-                value, expanded = command[start:pos], True
-            elif char == "," and closing:
-                value, expanded, pos = char, True, pos + 1
-            elif match := POWERSHELL_BARE.match(command, pos):
-                value, expanded, pos = match[0], False, match.end()
-                bare = not parts
-            else:
-                raise LaunchError(error)
-            parts.append(value)
-            dynamic |= expanded
-        if not parts or (not closing and not dynamic and (len(parts) > 1 or not parts[0])):
-            raise LaunchError(error)
-        return "".join(parts), dynamic or len(parts) > 1, bare, pos, directory_changed
-
-    def read(pos, closing, directory_changed):
-        words = []
-        start = pos
-        first_word = ""
-        first_end = pos
-        stdin_pipe = stdin_redirect = pipe_orchestration = False
-        redirect_target = call = False
-
-        def finish(end):
-            nonlocal unsupported_statement
-            if redirect_target or (call and not words):
-                raise LaunchError(error)
-            segment = command[start:end]
-            if words and words[0][1] and call and not words[0][0].startswith("{"):
-                raise LaunchError("write the literal command name after & instead of an expansion")
-            if words:
-                program = program_name(words[0][0])
-                if (command_mentions and program in POWERSHELL_PROCESS_STARTERS
-                        and any(dynamic or LAUNCHES.intersection(re.findall(r"[\w-]+", value.casefold()))
-                                for value, dynamic in words[1:])):
-                    raise LaunchError("run the launch as its own plain command: "
-                                      "invoke orca orchestration directly instead of through Start-Process")
-                if not call and mentions_orchestration(segment, words):
-                    plain_command = (
-                        not words[0][1] and bool(POWERSHELL_COMMAND_WORD.fullmatch(first_word))
-                        and first_word.casefold() not in POWERSHELL_KEYWORDS
-                        and not POWERSHELL_ASSIGNMENT_OPERATOR.match(command, first_end, end)
-                    )
-                    # A standalone group or quoted value has already been scanned for executable substitutions.
-                    expression = len(words) == 1 and first_word.startswith(
-                        ("(", "$(", "@(", "@{", "{", "'", '"', "@'", '@"')
-                    )
-                    if not plain_command and not expression:
-                        unsupported_statement = True
-                        if program not in NESTED_SHELLS:
-                            return directory_changed
-            current, changed = command_launch(
-                words, segment, directory_changed, scan, stdin_script=stdin_pipe or stdin_redirect,
+    words = []
+    pos = 0
+    start = 0
+    directory_changed = False
+    stdin_script = False
+    pipe_orchestration = False
+    while pos < len(command):
+        token = POWERSHELL_TOKEN.match(command, pos)
+        if token is None:
+            raise PowerShellParseError(error)
+        pos = token.end()
+        kind, raw = token.lastgroup, token[0]
+        if kind == "space":
+            continue
+        if kind == "separator":
+            if raw.endswith("\n") and stdin_script and not words:
+                continue
+            segment = command[start:token.start()]
+            current, directory_changed = command_launch(
+                words, segment, directory_changed, scan, stdin_script=stdin_script,
                 pipeline_mentions_orchestration=pipe_orchestration,
             )
             if current:
                 launches.append(current)
-            return changed
-
-        while pos < len(command):
-            if pos == start and (assignment := POWERSHELL_ASSIGNMENT.match(command, pos)):
-                pos = assignment.end()
-                continue
-            if command.startswith(("`\n", "`\r\n"), pos):
-                pos += 3 if command[pos + 1] == "\r" else 2
-                continue
-            if command[pos] in ")}":
-                if command[pos] != closing:
-                    raise LaunchError(error)
-                return pos + 1, finish(pos)
-            token = POWERSHELL_TOKEN.match(command, pos)
-            if token:
-                pos = token.end()
-                kind, raw = token.lastgroup, token[0]
-                if kind == "space":
-                    continue
-                if kind == "redirect":
-                    if redirect_target:
-                        raise LaunchError(error)
-                    stdin_redirect |= raw.endswith("<")
-                    redirect_target = ">&" not in raw
-                    continue
-                if raw == "&" and not words and not call and not redirect_target:
-                    call = True
-                    continue
-                if raw.endswith("\n") and stdin_pipe and not words:
-                    continue
-                directory_changed = finish(token.start())
-                stdin_pipe = raw == "|"
-                pipe_orchestration = bool(stdin_pipe and (
-                    pipe_orchestration or mentions_orchestration(command[start:token.start()], words)
-                ))
-                words = []
-                start = pos
-                stdin_redirect = call = False
-                continue
-            word_start = pos
-            value, dynamic, bare, pos, directory_changed = word(pos, closing, directory_changed)
-            if value == "--%" or (bare and value.startswith("~")):
-                raise LaunchError(error)
-            if bare and "." in value:
-                option = normalize_powershell_dash(value)
-                if option.startswith("-") and not value.startswith("--"):
-                    program, _, _ = command_start(words, posix=False)
-                    if (program >= len(words) or program_name(words[program][0]) not in POWERSHELLS
-                            or not POWERSHELL_FILE_OPTION.fullmatch(option)):
-                        raise LaunchError(f"{error}: quote dotted arguments that start with a dash")
-            if value.endswith("\\") and any(char.isspace() for char in value):
-                raise LaunchError(error)
-            if not redirect_target:
-                if not words:
-                    first_word, first_end = command[word_start:pos], pos
-                words.append((value, dynamic))
-            redirect_target = False
-        if closing:
-            raise LaunchError(error)
-        return pos, finish(pos)
-
-    try:
-        read(0, "", False)
-    except RecursionError as exc:
-        raise LaunchError(error) from exc
-    if unsupported_statement:
-        raise LaunchError("run the orca orchestration launch as its own plain statement")
+            stdin_script = raw == "|"
+            pipe_orchestration = bool(stdin_script and (pipe_orchestration or mentions_orchestration(segment, words)))
+            words = []
+            start = pos
+            continue
+        value = raw if kind == "bare" else raw[1:-1]
+        if kind == "single":
+            value = value.replace("''", "'")
+        # Native binding honors even a quoted stop-parsing token.
+        if value == "--%" or (kind == "bare" and value.startswith("~")):
+            raise PowerShellParseError(error)
+        if kind == "bare" and "." in value:
+            option = normalize_powershell_dash(value)
+            if option.startswith("-") and not value.startswith("--"):
+                program, _, _ = command_start(words, posix=False)
+                if (program >= len(words) or program_name(words[program][0]) not in POWERSHELLS
+                        or not POWERSHELL_FILE_OPTION.fullmatch(option)):
+                    raise LaunchError(f"{error}: quote dotted arguments that start with a dash")
+        if value.endswith("\\") and any(char.isspace() for char in value):
+            raise PowerShellParseError(error)
+        words.append((value, False))
+    current, _ = command_launch(
+        words, command[start:], directory_changed, scan, stdin_script=stdin_script,
+        pipeline_mentions_orchestration=pipe_orchestration,
+    )
+    if current:
+        launches.append(current)
     return launches
 
 
@@ -1086,15 +1011,15 @@ def denial_reason(payload, *, read_launches=bash_launches):
         launches = []
         try:
             scan = LaunchScan(mentions_orca_batch=mentions_orca_batch)
-            launches.extend(read_launches(command, scan=scan))
+            try:
+                launches.extend(read_launches(command, scan=scan))
+            except PowerShellParseError:
+                if reason := powershell_parse_denial(command):
+                    raise LaunchError(reason) from None
             if scan.nested_script and (launches or orchestration_count > scan.literal_nonlaunches):
                 raise LaunchError(NESTED_SHELL_ERROR)
             for verb, args, directory_changed in launches:
                 selected = launch_spec(verb, args)
-                if selected and selected[0] == "--spec-file" and selected[2]:
-                    raise LaunchError("write the spec path inline instead of in a variable or expansion")
-                if read_launches is powershell_launches and any(dynamic for _, dynamic in args):
-                    raise LaunchError("write the launch arguments literally instead of using expansions or splats")
                 if selected is None:
                     continue
                 key, value, dynamic = selected
@@ -1105,7 +1030,7 @@ def denial_reason(payload, *, read_launches=bash_launches):
                     surface = load_surface()
                 try:
                     if key == "--spec-file":
-                        if any(c in value for c in "$`") or glob.has_magic(value) or value == "-":
+                        if dynamic or any(c in value for c in "$`") or glob.has_magic(value) or value == "-":
                             raise LaunchError(f"{value!r} is not a literal spec path")
                         path_type = PureWindowsPath if read_launches is powershell_launches else Path
                         if directory_changed and not path_type(value).is_absolute():
@@ -1123,9 +1048,6 @@ def denial_reason(payload, *, read_launches=bash_launches):
                 except surface.SurfaceError as exc:
                     raise LaunchError(f"{source}: {exc}") from exc
             if len(RAW_LAUNCH.findall(command)) > len(launches):
-                if read_launches is powershell_launches:
-                    raise LaunchError("keep launch verbs out of quoted text in the same command, "
-                                      "or run the launch as its own plain command")
                 raise LaunchError("cannot parse the orchestration launch")
         except LaunchError as exc:
             hint = f" {PARSE_HINT}" if str(exc).startswith("cannot parse the orchestration launch") else ""

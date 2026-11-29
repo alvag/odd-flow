@@ -43,6 +43,9 @@ readers = ("linux", "win32")
 nested_hint = "run orca orchestration directly without a nested shell"
 cwd_hint = "pass an absolute --spec-file path or run the launch without changing directory"
 verb_hint = "write the literal orchestration verb"
+plain_hint = "on its own line with literal arguments"
+launch_text_hint = "keep launch verbs out of the line"
+carrier_hint = "without a nested shell, alias, script block or Invoke-Expression"
 
 
 class LaunchGuardCheck(unittest.TestCase):
@@ -148,6 +151,38 @@ class LaunchGuardCheck(unittest.TestCase):
             with self.subTest(issue="#79", platform=platform):
                 self.allow(platform, f"TASK_ID=$({relative})", runtime="codex")
 
+    def test_powershell_launch_carriers_125(self):
+        bad = f"--spec-file '{bad_backslash_spec}'"
+        quoted = f"orchestration 'worker-start' {bad}"
+        script = f"$s = 'orca orchestration --json worker-start --spec-file {bad_backslash_spec}'; "
+        for command in (
+            f"Set-Alias o orca; o {quoted}", f"New-Alias o orca; o {quoted}", f"o {quoted}",
+            f'Set-Alias o orca; o orchestration "worker-start" {bad}',
+            f"Set-Alias o orca; o orchestration 'task-create' {bad}",
+            f"orca.ps1 {quoted}", f"& orca.ps1 {quoted}", f"npx orca {quoted}", f"wsl orca {quoted}",
+            f"$o='orchestration'; Set-Alias o orca; o $o worker-start {bad}",
+            f"$w='worker-start'; Set-Alias o orca; o orchestration $w {bad}",
+            f"$o='orchestration'; return orca $o worker-start {bad}",
+            f"$o='orchestration'; [string]$x = orca $o worker-start {bad}",
+            f"$o='orchestration'; $x = $y = orca $o worker-start {bad}",
+            f"$o='orchestration'; $x ??= orca $o worker-start {bad}",
+            f"$o='orchestration'; $x[0] = orca $o worker-start {bad}",
+            f"$o='orchestration'; @{{a = orca $o worker-start {bad}}}",
+            script + "[scriptblock]::Create($s).Invoke()",
+            script + "$ExecutionContext.InvokeCommand.InvokeScript($s)",
+            script + "Invoke-Command -ScriptBlock ([scriptblock]::Create($s))",
+            script + "Start-Job -ScriptBlock ([scriptblock]::Create($s))",
+            f"Start-Process orca -ArgumentList 'orchestration worker-start --spec-file {bad_backslash_spec}'",
+        ):
+            for options in ({"runtime": "claude", "tool": "PowerShell"}, {"runtime": "codex"}, {"runtime": "antigravity"}):
+                with self.subTest(command=command, runtime=options["runtime"]):
+                    output = self.decision("win32", command, **options)
+                    self.assertEqual(output["decision"], "deny", output)
+        for command in ("Set-Alias o orca; o orchestration worker-start --spec-file valid.md",
+                        "orca.ps1 orchestration worker-start --spec-file valid.md"):
+            with self.subTest(allow=command):
+                self.allow("win32", command, runtime="claude", tool="PowerShell")
+
     def test_powershell_nonlaunches_125(self):
         claude = {"runtime": "claude", "tool": "PowerShell"}
         codex = {"runtime": "codex"}
@@ -155,17 +190,17 @@ class LaunchGuardCheck(unittest.TestCase):
         for allowed, denied, hint, options in (
             (f"$p = '{spec}'; Get-Content $p | Select-String 'orchestration'",
              f"$p = '{bad_backslash_spec}'; orca orchestration worker-start --spec-file $p",
-             "write the spec path inline", codex),
+             launch_text_hint, codex),
             (f"orca skills get orchestration > '{scratch / 'o.md'}'",
              f"orca orchestration worker-start --spec-file '{bad_backslash_spec}' > '{scratch / 'o.md'}'",
-             "Allowed edit surfaces", claude),
+             launch_text_hint, claude),
             (f"$f = '{scratch / 'b.md'}'; Set-Content -Path $f -Value \"Then run orca orchestration send --to x\"",
              f"$f = '{scratch / 'b.md'}'; Set-Content -Path $f -Value "
              f"\"Then run orca orchestration worker-start --spec-file {bad_backslash_spec}\"",
-             "keep launch verbs out of quoted text", claude),
+             launch_text_hint, claude),
             (f"$b = '{scratch / 'b.md'}'; orca orchestration send --to bot:x --type status --subject s --body-file $b --json",
              "$s = 'valid.md'; orca orchestration worker-start --spec-file $s",
-             "write the spec path inline", claude),
+             launch_text_hint, claude),
         ):
             with self.subTest(allow=allowed):
                 self.allow("win32", allowed, **options)
@@ -175,15 +210,15 @@ class LaunchGuardCheck(unittest.TestCase):
     def test_powershell_launch_checks_125(self):
         for command, hint in (
             (f"orca --json orchestration worker-start --spec-file '{bad_backslash_spec}'", "Allowed edit surfaces"),
-            ("$v='worker-start'; orca orchestration $v --spec-file valid.md", verb_hint),
-            ("orca orchestration $('worker'+'-start') --spec-file valid.md", verb_hint),
-            ("$a = @('orchestration','worker-start','--spec-file','valid.md'); orca @a", "write the literal orchestration scope"),
-            (f"& orca orchestration worker-start --spec-file '{bad_backslash_spec}'", "Allowed edit surfaces"),
-            (f"& 'orca' orchestration worker-start --spec-file '{bad_backslash_spec}'", "Allowed edit surfaces"),
+            ("$v='worker-start'; orca orchestration $v --spec-file valid.md", launch_text_hint),
+            ("orca orchestration $('worker'+'-start') --spec-file valid.md", plain_hint),
+            ("$a = @('orchestration','worker-start','--spec-file','valid.md'); orca @a", launch_text_hint),
+            (f"& orca orchestration worker-start --spec-file '{bad_backslash_spec}'", carrier_hint),
+            (f"& 'orca' orchestration worker-start --spec-file '{bad_backslash_spec}'", carrier_hint),
             ("Start-Process orca -ArgumentList 'orchestration worker-start --spec-file valid.md'",
-             "run the launch as its own plain command"),
-            ("$o='orchestration'; orca $o worker-start --spec-file valid.md", "write the literal orchestration scope"),
-            ("orca orchestration --environment $e check", verb_hint),
+             "Write the launch as a plain command"),
+            ("$o='orchestration'; orca $o worker-start --spec-file valid.md", launch_text_hint),
+            ("orca orchestration --environment $e check", plain_hint),
         ):
             with self.subTest(command=command):
                 self.deny("win32", command, hint, runtime="claude", tool="PowerShell")
@@ -200,7 +235,8 @@ class LaunchGuardCheck(unittest.TestCase):
             with self.subTest(allow=allowed):
                 self.allow("win32", allowed, **options)
             with self.subTest(deny=denied):
-                self.deny("win32", denied, "Allowed edit surfaces", **options)
+                self.deny("win32", denied, launch_text_hint if denied.startswith(prefix) else "Allowed edit surfaces",
+                          **options)
 
     def test_powershell_statement_forms_125(self):
         worker = f"orca orchestration --json worker-start --spec-file '{bad_backslash_spec}'"
@@ -221,32 +257,51 @@ class LaunchGuardCheck(unittest.TestCase):
 
     def test_powershell_statement_form_hint_125(self):
         self.deny("win32", f"return orca orchestration worker-start --spec-file '{bad_backslash_spec}'",
-                  "run the orca orchestration launch as its own plain statement")
+                  "Allowed edit surfaces")
+
+    def test_powershell_parse_allowance_boundaries_125(self):
+        for options in ({"runtime": "claude", "tool": "PowerShell"}, {"runtime": "codex"}, {"runtime": "antigravity"}):
+            for prefix in ("", "--json "):
+                with self.subTest(runtime=options["runtime"], nested_prefix=prefix):
+                    self.deny("win32", f"orca orchestration {prefix}check; iex $x", carrier_hint, **options)
+            with self.subTest(runtime=options["runtime"], single_quoted_verb=True):
+                self.allow("win32", "orca orchestration --environment 'local' 'check' > $log", **options)
+            for command in (
+                'orca orchestration "check" > $log',
+                "orca orchestration --unknown local check > $log",
+                'Write-Output "orca orchestration"; Write-Output check > $log',
+                "Write-Output orca orchestration | check > $log",
+            ):
+                with self.subTest(runtime=options["runtime"], command=command):
+                    self.deny("win32", command, plain_hint, **options)
 
     def test_powershell_start_process_aliases_125(self):
         array = f"@('orchestration','worker-start','--spec-file','{bad_backslash_spec}')"
         for program in ("Start-Process", "start", "saps"):
             self.allow("win32", f"{program} orca -ArgumentList 'orchestration check'")
         for alias in ("start", "saps"):
-            self.deny("win32", f"{alias} orca -ArgumentList {array}", "instead of through Start-Process")
+            self.deny("win32", f"{alias} orca -ArgumentList {array}", carrier_hint)
 
     def test_powershell_nested_launch_checks_125(self):
         options = {"runtime": "claude", "tool": "PowerShell"}
-        for template in (
-            "$p = $({})", "$p = ({})", "$p = @({})", "& {{ {} }}",
-            'Write-Output "value: $({})"', 'Write-Output @"\nvalue: $({})\n"@',
+        for template, hint in (
+            ("$p = $({})", launch_text_hint), ("$p = ({})", launch_text_hint), ("$p = @({})", launch_text_hint),
+            ("& {{ {} }}", carrier_hint), ('Write-Output "value: $({})"', launch_text_hint),
+            ('Write-Output @"\nvalue: $({})\n"@', launch_text_hint),
         ):
-            with self.subTest(template=template):
-                self.allow("win32", template.format(relative), **options)
-                self.deny("win32", template.format(f"{launch}'{bad_backslash_spec}'"),
-                          "Allowed edit surfaces", **options)
+            for spec_arg in ("valid.md", f"'{bad_backslash_spec}'"):
+                with self.subTest(template=template, spec=spec_arg):
+                    self.deny("win32", template.format(launch + spec_arg), hint, **options)
 
     def test_powershell_redirection_nonlaunches_125(self):
         options = {"runtime": "claude", "tool": "PowerShell"}
         for redirect in (">", ">>", "2>", "2>&1", "*>", "<", "3>>"):
-            target = "" if redirect == "2>&1" else " 'worker-start'"
             with self.subTest(redirect=redirect):
-                self.allow("win32", f"orca orchestration check {redirect}{target}", **options)
+                if redirect == "2>&1":
+                    self.allow("win32", "orca orchestration check 2>&1", **options)
+                else:
+                    self.deny("win32", f"orca orchestration check {redirect} 'worker-start'",
+                              launch_text_hint, **options)
 
     def test_options_before_launch_verb_125(self):
         bad = "issue-125-bad.md"
