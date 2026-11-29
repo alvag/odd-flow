@@ -13,11 +13,12 @@ if os.name != "nt":
     print("SKIP Windows session-state checks (not running on Windows)")
     sys.exit(0)
 
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import ctypes
 from ctypes import wintypes
 import hashlib
 import importlib.util
+import io
 import json
 import msvcrt
 from pathlib import Path
@@ -37,6 +38,8 @@ profile_script = root / "skills/odd-flow/scripts/profile.py"
 install_script = root / "skills/odd-flow/scripts/install_check.py"
 hook_script = root / "scripts/session-start.py"
 buckets = ("prompt-sessions", "session-modes")
+nothing_removed = [f"removed 0 {kind} older than 30 days"
+                   for kind in ("session binding(s)", "prompt-hook record(s)", "mode-notice record(s)")]
 
 
 def key(name):
@@ -139,6 +142,35 @@ class WinStateDirCheck(unittest.TestCase):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return module
+
+    def prune_in_process(self, module, **env):
+        out, err = io.StringIO(), io.StringIO()
+        with patch.dict(os.environ, dict(self.env, **env), clear=True), \
+                redirect_stdout(out), redirect_stderr(err):
+            code = module.main(["prune", "--days", "30"])
+        return code, out.getvalue().splitlines(), err.getvalue().splitlines()
+
+    def prune_retargeted(self, **env):
+        """Prune in process, retargeting junction j from a to b just before the first delete."""
+        alias = self.state / "j"
+        junction(alias, self.state / "a")
+        module = self.module()
+        remove = module.remove_session_file
+        calls = []
+
+        def retarget_then_remove(path, **kwargs):
+            if not calls:
+                alias.rmdir()
+                junction(alias, self.state / "b")
+            calls.append(path)
+            return remove(path, **kwargs)
+
+        with patch.object(module, "remove_session_file", retarget_then_remove):
+            code, lines, errors = self.prune_in_process(module, **env)
+        self.assertEqual((code, errors), (0, []))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(os.path.realpath(alias), os.path.realpath(self.state / "b"))
+        return lines
 
     def seed(self):
         old = [record(self.bindings / "old.json")]
@@ -375,26 +407,94 @@ class WinStateDirCheck(unittest.TestCase):
         self.assert_present([target])
 
     def test_retargeted_ancestor_does_not_redirect_prune(self):
-        old = record(self.state / "a" / "s" / "sessions" / "old.json")
-        untouched = record(self.state / "b" / "s" / "sessions" / "keep.json")
-        alias = self.state / "j"
-        junction(alias, self.state / "a")
-        module = self.module()
-        remove = module.remove_session_file
-
-        def retarget_then_remove(path, **kwargs):
-            alias.rmdir()
-            junction(alias, self.state / "b")
-            return remove(path, **kwargs)
-
-        errors = []
-        with patch.dict(os.environ, dict(self.env, ODD_FLOW_HOME=str(alias / "s")), clear=True), \
-                patch.object(module, "remove_session_file", retarget_then_remove):
-            counts = module.prune_session_state([], time.time() - 30 * day, errors=errors)
-        self.assert_present([untouched])
-        self.assertEqual(errors, [])
-        self.assertEqual(counts["session_bindings"], 1)
+        old, twin = (record(self.state / side / "s" / "sessions" / "old.json") for side in "ab")
+        lines = self.prune_retargeted(ODD_FLOW_HOME=str(self.state / "j" / "s"))
+        self.assertEqual(lines[0], "removed 1 session binding(s) older than 30 days")
         self.assert_gone([old])
+        self.assert_present([twin])
+
+    def test_retargeted_plugin_data_ancestor_does_not_redirect_prune(self):
+        name = Path("plugins/data/odd-flow-m/prompt-sessions") / key("old")
+        old, twin = (record(self.state / side / "c" / name) for side in "ab")
+        lines = self.prune_retargeted(CLAUDE_CONFIG_DIR=str(self.state / "j" / "c"))
+        self.assertEqual(lines[1], "removed 1 prompt-hook record(s) older than 30 days")
+        self.assert_gone([old])
+        self.assert_present([twin])
+
+    def test_relative_opens_do_not_request_backup_intent(self):
+        old, new = self.seed()
+        module = self.module()
+        win32 = module._win32
+        options = []
+
+        def recording_win32():
+            kernel32 = win32()
+            create = kernel32._nt_create_file
+            kernel32._nt_create_file = lambda *args: options.append(args[8]) or create(*args)
+            return kernel32
+
+        with patch.object(module, "_win32", recording_win32):
+            code, _, errors = self.prune_in_process(module)
+        self.assertEqual((code, errors), (0, []))
+        self.assertTrue(options)
+        self.assertEqual([option for option in options if option & 0x4000], [])  # FILE_OPEN_FOR_BACKUP_INTENT
+        self.assert_gone(old)
+        self.assert_present(new)
+
+    def test_zero_listed_file_id_fails_closed(self):
+        old, new = self.seed()
+        module = self.module()
+        entries = module._windows_directory_entries
+
+        def zero_file_ids(kernel32, handle):
+            for name, attrs, mtime, file_id in entries(kernel32, handle):
+                yield name, attrs, mtime, file_id if attrs & 0x10 else bytes(16)
+
+        with patch.object(module, "_windows_directory_entries", zero_file_ids):
+            code, lines, errors = self.prune_in_process(module)
+        self.assertEqual((code, lines), (2, nothing_removed))
+        self.assertEqual(len(errors), len(old), errors)
+        self.assertTrue(all(error.endswith("no file ID") for error in errors), errors)
+        self.assert_present(old + new)
+
+    def test_zero_listed_directory_id_skips_plugin_data(self):
+        old, new = self.seed()
+        module = self.module()
+        entries = module._windows_directory_entries
+
+        def zero_directory_ids(kernel32, handle):
+            for name, attrs, mtime, file_id in entries(kernel32, handle):
+                yield name, attrs, mtime, bytes(16) if attrs & 0x10 else file_id
+
+        with patch.object(module, "_windows_directory_entries", zero_directory_ids):
+            code, lines, errors = self.prune_in_process(module)
+        self.assertEqual((code, lines[1:]), (2, nothing_removed[1:]))
+        self.assertEqual(len(errors), 2, errors)
+        self.assertTrue(all(error.endswith("cannot discover plugin data: no file ID") for error in errors), errors)
+        self.assert_present(old[1:] + new)
+
+    def test_unmapped_ntstatus_keeps_the_file(self):
+        target = record(self.bindings / "old.json")
+        module = self.module()
+        relative = module._windows_relative_handle
+
+        @contextmanager
+        def delete_pending(kernel32, parent, name, access, share):
+            real = kernel32._nt_create_file
+            if access & DELETE:
+                kernel32._nt_create_file = lambda *args: 0xC0000056  # STATUS_DELETE_PENDING
+            try:
+                with relative(kernel32, parent, name, access, share) as handle:
+                    yield handle
+            finally:
+                kernel32._nt_create_file = real
+
+        with patch.object(module, "_windows_relative_handle", delete_pending):
+            code, lines, errors = self.prune_in_process(module)
+        self.assertEqual((code, lines[0]), (2, nothing_removed[0]))
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("NTSTATUS 0xC0000056", errors[0])
+        self.assert_present([target])
 
     def test_file_id_info_unsupported_fails_closed(self):
         self.assert_file_id_info_fails_closed("unsupported")
