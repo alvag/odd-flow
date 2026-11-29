@@ -344,8 +344,10 @@ class WinStateDirCheck(unittest.TestCase):
         deletions = []
         load = ctypes.WinDLL
 
-        def recording_dll(*args, **kwargs):
-            library = load(*args, **kwargs)
+        def recording_dll(name, *args, **kwargs):
+            library = load(name, *args, **kwargs)
+            if name.lower() != "kernel32":
+                return library
             real = library.SetFileInformationByHandle
 
             class Recorder:
@@ -372,9 +374,37 @@ class WinStateDirCheck(unittest.TestCase):
         self.assertEqual((deletions, unlink.call_count), ([], 0))
         self.assert_present([target])
 
-    def test_zero_file_id_fails_closed(self):
+    def test_retargeted_ancestor_does_not_redirect_prune(self):
+        old = record(self.state / "a" / "s" / "sessions" / "old.json")
+        untouched = record(self.state / "b" / "s" / "sessions" / "keep.json")
+        alias = self.state / "j"
+        junction(alias, self.state / "a")
+        module = self.module()
+        remove = module.remove_session_file
+
+        def retarget_then_remove(path, **kwargs):
+            alias.rmdir()
+            junction(alias, self.state / "b")
+            return remove(path, **kwargs)
+
+        errors = []
+        with patch.dict(os.environ, dict(self.env, ODD_FLOW_HOME=str(alias / "s")), clear=True), \
+                patch.object(module, "remove_session_file", retarget_then_remove):
+            counts = module.prune_session_state([], time.time() - 30 * day, errors=errors)
+        self.assert_present([untouched])
+        self.assertEqual(errors, [])
+        self.assertEqual(counts["session_bindings"], 1)
+        self.assert_gone([old])
+
+    def test_file_id_info_unsupported_fails_closed(self):
+        self.assert_file_id_info_fails_closed("unsupported")
+
+    def test_file_id_info_zero_fails_closed(self):
+        self.assert_file_id_info_fails_closed("zero")
+
+    def assert_file_id_info_fails_closed(self, failure):
         old, new = self.seed()
-        runner = self.state / "zero-file-id.py"
+        runner = self.state / "bad-id.py"
         runner.write_text("""
 import ctypes
 import os
@@ -382,29 +412,41 @@ import runpy
 import sys
 
 load = ctypes.WinDLL
+failure = sys.argv[2]
 
 
-def zero_id_dll(*args, **kwargs):
-    library = load(*args, **kwargs)
-    query = library.GetFileInformationByHandle
+def bad_id_dll(name, *args, **kwargs):
+    library = load(name, *args, **kwargs)
+    if name.lower() != "kernel32":
+        return library
+    query = library.GetFileInformationByHandleEx
 
-    def zero_id(handle, pointer):
-        result = query(handle, pointer)
-        pointer._obj.nFileIndexHigh = pointer._obj.nFileIndexLow = 0
+    def bad_id(handle, info_class, pointer, size):
+        if info_class != 18:  # FileIdInfo
+            return query(handle, info_class, pointer, size)
+        tag = (ctypes.c_uint32 * 2)()  # FILE_ATTRIBUTE_TAG_INFO
+        if query(handle, 9, ctypes.byref(tag), ctypes.sizeof(tag)) and tag[0] & 0x10:
+            return query(handle, info_class, pointer, size)
+        if failure == "unsupported":
+            ctypes.set_last_error(50)  # ERROR_NOT_SUPPORTED
+            return 0
+        result = query(handle, info_class, pointer, size)
+        if result:
+            ctypes.memset(pointer, 0, size)
         return result
 
-    library.GetFileInformationByHandle = zero_id
+    library.GetFileInformationByHandleEx = bad_id
     library.SetFileInformationByHandle = lambda *call: print("SetFileInformationByHandle") or 1
     return library
 
 
-ctypes.WinDLL = zero_id_dll
+ctypes.WinDLL = bad_id_dll
 os.unlink = lambda *args, **kwargs: print("os.unlink")
 script = sys.argv[1]
 sys.argv = [script, "prune"]
 runpy.run_path(script, run_name="__main__")
 """, encoding="utf-8")
-        result = self.run_script(runner, str(profile_script))
+        result = self.run_script(runner, str(profile_script), failure)
         self.assertEqual(result.returncode, 2, result)
         self.assertEqual(result.stdout.decode().splitlines(), [
             "removed 0 session binding(s) older than 30 days",
@@ -416,6 +458,14 @@ runpy.run_path(script, run_name="__main__")
         for error in errors:
             self.assertTrue(error.endswith("no file ID"), error)
         self.assert_present(old + new)
+
+    def test_prune_keeps_fresh_binding(self):
+        old = record(self.bindings / "old.json")
+        fresh = record(self.bindings / "new.json", 0.5)
+        lines, _ = self.prune()
+        self.assertEqual(lines[0], "removed 1 session binding(s) older than 30 days")
+        self.assert_gone([old])
+        self.assert_present([fresh])
 
     def test_missing_win32_symbol_fails_closed(self):
         old, new = self.seed()
