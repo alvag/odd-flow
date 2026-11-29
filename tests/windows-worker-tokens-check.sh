@@ -73,6 +73,18 @@ for label, sddl, expected in owner_cases:
     actual = prompt_submit.windows_owner_matches(sddl, user_sid)
     check(label, actual is expected, f"expected {expected!r}, got {actual!r}")
 
+non_ascii_sid = "\u017f" + user_sid[1:]
+check(
+    "non-ASCII owner SID rejected",
+    not prompt_submit.windows_owner_matches(f"O:{non_ascii_sid}D:(A;;FA;;;SY)", user_sid),
+    "expected rejection, got acceptance",
+)
+check(
+    "non-ASCII user SID rejected",
+    not prompt_submit.windows_owner_matches(f"O:{user_sid}D:(A;;FA;;;SY)", non_ascii_sid),
+    "expected rejection, got acceptance",
+)
+
 if os.name != "nt":
     print("SKIP Windows hook integration checks (not running on Windows)")
     sys.exit(1 if failed else 0)
