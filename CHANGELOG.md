@@ -19,6 +19,7 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Fixed
 
+- On Windows, `scripts/prompt-submit.py` rejects non-ASCII SIDs in the worker-token owner check. The Orca plugin gives a permissions hint for DACL failures and reads the current-user SID with the owner and DACL in one PowerShell call instead of running `whoami.exe`. SID lookup failures report the cause without exposing the SID. Plugin tests now cover dispatch-list timeouts, direct execution with argument passthrough, non-private token directories via DACL, and junction rejection on Windows (#116, #54).
 - The ODD Flow Orca panel keeps cached active runs and runs with worker-loading errors visible, and forgets session sightings for terminals Orca no longer lists (#32).
 - On Windows, `profile.py` reports an error when `ODD_FLOW_HOME` points to a file instead of falling back to organic mode.
 - On Windows, the Orca launch guard uses PowerShell rules for Claude Code's PowerShell tool and Codex's Bash tool, catches abbreviated nested PowerShell commands and unsafe arguments, requires drive-letter or UNC spec paths after a directory change, and rejects cmd.exe metacharacters in Git Bash launches (#106, #99, #91, #78, #79).
