@@ -175,7 +175,7 @@ if case in ("orca-catalog", "orca-duplicate", "orca-commit-diff"):
         assert report["warnings"] == [
             "More than one ODD Flow Orca plugin copy is enabled; each copy runs a worker and a prompt hook."
         ], report
-elif case == "sync":
+elif case in ("sync", "antigravity-drift"):
     legacy_report = {key: value for key, value in report.items()
                      if key not in ("session_state", "init_blocks")}
     assert report.get("init_blocks") == {
@@ -189,7 +189,7 @@ elif case == "sync":
         {key: value for key, value in row.items() if key not in ("plugin_key", "source")}
         for row in report["installs"]
     ]
-    assert legacy_report == {
+    expected = {
         "schema": "odd-flow.install-check/v1",
         "installs": [
             {"runtime": runtime, "status": "in sync", "path": path, "version": version,
@@ -200,7 +200,11 @@ elif case == "sync":
              "expected_version": orca_version, "plugin_status": "running"}
         ],
         "warnings": [],
-    }, legacy_report
+    }
+    if case == "antigravity-drift":
+        antigravity = next(row for row in expected["installs"] if row["runtime"] == "antigravity")
+        antigravity.update(status="files differ", files_differ=["hooks.json"])
+    assert legacy_report == expected, legacy_report
     assert report.get("session_state") == {
         "session_bindings": 2, "prompt_sessions": 1, "session_modes": 3,
     }, report
@@ -464,10 +468,21 @@ check human 0
 grep -Fx "Claude Code: in sync [$shown_claude] (odd-flow $version)" out
 grep -Fx "Codex: in sync [$shown_codex_path] (odd-flow $version)" out
 grep -Fx "Antigravity: in sync [$shown_agy] (odd-flow $version)" out
+! grep -F 'Hint: to reinstall for Antigravity' out || exit 1
 grep -Fx "ODD Flow Orca plugin [local.odd-flow-profiles]: in sync (ODD Flow Orca plugin $ORCA_VERSION; Orca status: running; source: folder)" out
 grep -F 'ignored' out
 grep -Fx 'Session state: 2 session binding(s), 1 prompt-hook record(s), 3 mode-notice record(s)' out
 diff -r "$scratch/before" "$HOME"
+
+printf '\n' >> "$agy/hooks.json"
+check antigravity-drift 1 --json
+assert_json antigravity-drift
+check human-antigravity-drift 1
+grep -Fx 'Hint: to reinstall for Antigravity, run `agy plugin install <checkout>`. On Windows, close Antigravity sessions and editors that have %USERPROFILE%\.gemini open first. If the rename fails with "Access is denied", the folder may still be in use.' out || {
+    echo 'FAIL human-antigravity-drift: missing reinstall hint' >&2
+    exit 1
+}
+cp "$root/hooks.json" "$agy/hooks.json"
 
 ORCA_EXTRA=',5,{"pluginKey":123,"version":"0.0.1","status":"running"}' check orca-malformed-entry 0 --json
 assert_json sync

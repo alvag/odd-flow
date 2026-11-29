@@ -145,7 +145,7 @@ Codex and Antigravity do not auto-update; use the manual commands below. Claude 
 
 - Claude Code: run `claude plugin marketplace update odd-flow`, then `claude plugin update odd-flow@odd-flow` and restart Claude Code.
 - Codex: run `codex plugin marketplace upgrade odd-flow`, then `codex plugin add odd-flow@odd-flow`.
-- Antigravity: from the parent directory of the clone, run `git -C ./odd-flow pull`, then `agy plugin install ./odd-flow`.
+- Antigravity: from the parent directory of the clone, run `git -C ./odd-flow pull`, then `agy plugin install ./odd-flow`. On Windows, close Antigravity sessions and any editor windows (such as VS Code) that have `%USERPROFILE%\.gemini` open before installing. If the rename fails with "Access is denied", close those sessions and windows and retry.
 
 Claude Code detects updates by reading `version` from `plugin.json` first, then from the marketplace entry if the manifest omits it. odd-flow pins its version, so Claude Code users won't receive a push without a version bump, even with auto-update enabled.
 
