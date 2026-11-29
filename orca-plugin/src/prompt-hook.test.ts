@@ -1,16 +1,18 @@
 import { execFileSync } from 'node:child_process'
 import childProcess from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { EventEmitter, once } from 'node:events'
+import { PassThrough, Writable } from 'node:stream'
 import { chownSync } from 'node:fs'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import fs, { utimesSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
-import { test } from 'node:test'
+import { test, type TestContext as NodeTestContext } from 'node:test'
 import type { PluginHooks } from 'orca/host'
 import { assert, hostError, mockHost, mountWorker } from 'orca/testing'
-import { evaluateWindowsDaclSddl, promptWithWorkerMarker } from './prompt-hook'
+import { evaluateWindowsDaclSddl, promptWithWorkerMarker, windowsTokenDirectoryChecker } from './prompt-hook'
 import * as main from './worker'
 
 type PromptEvent = PluginHooks['agent.prompt.before']['event']
@@ -59,17 +61,25 @@ function promptEvent(prompt: string, inputKind: PromptEvent['inputKind'] = 'orch
   return { agent: null, terminalId: 't1', inputKind, prompt }
 }
 
-function fixture(t: { after: (cleanup: () => void) => void }) {
+function fixture(t: NodeTestContext) {
   const stateDir = mkdtempSync(join(tmpdir(), 'odd-flow-prompt-test-'))
   t.after(() => rmSync(stateDir, { recursive: true, force: true }))
   if (process.platform === 'win32') resetPrivateWindowsAcl(stateDir)
   const dir = join(stateDir, 'worker-tokens')
   const logs: string[] = []
-  const issue = (prompt: string, configuredStateDir = stateDir) => promptWithWorkerMarker(promptEvent(prompt), {
-    stateDir: configuredStateDir, now: () => NOW,
-    randomBytes: (size: number) => Buffer.from(TOKEN.slice(0, size * 2), 'hex'),
-    log: (message: string) => { logs.push(message) }
-  })
+  let started = false
+  t.after(async () => { if (started) await windowsTokenDirectoryChecker.stop() })
+  const issue = async (prompt: string, configuredStateDir = stateDir) => {
+    if (process.platform === 'win32' && !started) {
+      windowsTokenDirectoryChecker.start()
+      started = true
+    }
+    return await promptWithWorkerMarker(promptEvent(prompt), {
+      stateDir: configuredStateDir, now: () => NOW,
+      randomBytes: (size: number) => Buffer.from(TOKEN.slice(0, size * 2), 'hex'),
+      log: (message: string) => { logs.push(message) }
+    })
+  }
   return { stateDir, dir, issue, logs }
 }
 
@@ -129,11 +139,11 @@ test('appends the lowercase first matching role and token after writing its priv
   assert.deepEqual(logs, [])
 })
 
-test('logs once, passes unchanged and creates no record when the record write fails', (t) => {
+test('logs once, passes unchanged and creates no record when the record write fails', async (t) => {
   const { dir, issue, logs } = fixture(t)
   mkdirSync(dir, { mode: 0o700 })
   mkdirSync(join(dir, recordName(TOKEN)))
-  assert.equal(issue('# Role: write\nTask body'), undefined)
+  assert.equal(await issue('# Role: write\nTask body'), undefined)
   assert.equal(statSync(join(dir, recordName(TOKEN))).isDirectory(), true)
   assert.deepEqual(readdirSync(dir), [recordName(TOKEN)])
   assertIssuanceFailure(logs, dir, 'could not save token record')
@@ -154,7 +164,7 @@ test('logs once through Orca and leaves the prompt unchanged for a non-private t
 for (const [permission, mode] of [['setgid', 0o2700], ['sticky', 0o1700]] as const) {
   test(`rejects and logs a ${permission} token directory`, {
     skip: process.platform === 'win32' && 'Windows has no setgid or sticky bits'
-  }, (t) => {
+  }, async (t) => {
     const { dir, issue, logs } = fixture(t)
     mkdirSync(dir, { mode: 0o700 })
     if (process.getuid && process.getgid) {
@@ -165,31 +175,31 @@ for (const [permission, mode] of [['setgid', 0o2700], ['sticky', 0o1700]] as con
       t.skip(`The filesystem did not retain the ${permission} bit on the token directory.`)
       return
     }
-    assert.equal(issue('# Role: write\nTask body'), undefined)
+    assert.equal(await issue('# Role: write\nTask body'), undefined)
     assert.deepEqual(readdirSync(dir), [])
     assertIssuanceFailure(logs, dir, 'must have mode 0700')
   })
 }
 
-test('rejects and logs a relative state directory without creating a token directory', (t) => {
+test('rejects and logs a relative state directory without creating a token directory', async (t) => {
   const { stateDir, dir, issue, logs } = fixture(t)
   const relativeStateDir = relative(process.cwd(), stateDir)
-  assert.equal(issue('# Role: write\nTask body', relativeStateDir), undefined)
+  assert.equal(await issue('# Role: write\nTask body', relativeStateDir), undefined)
   assert.equal(existsSync(dir), false)
   assertIssuanceFailure(logs, join(relativeStateDir, 'worker-tokens'), 'state directory must be absolute')
 })
 
-test('rejects and logs a token directory symlink without writing into its target', (t) => {
+test('rejects and logs a token directory symlink without writing into its target', async (t) => {
   const { stateDir, dir, issue, logs } = fixture(t)
   const target = join(stateDir, 'target')
   mkdirSync(target, { mode: 0o700 })
   symlinkSync(target, dir, process.platform === 'win32' ? 'junction' : 'dir')
-  assert.equal(issue('# Role: write\nTask body'), undefined)
+  assert.equal(await issue('# Role: write\nTask body'), undefined)
   assert.deepEqual(readdirSync(target), [])
   assertIssuanceFailure(logs, dir, 'must be a real directory')
 })
 
-test('rejects and logs a token directory owned by a different user', (t) => {
+test('rejects and logs a token directory owned by a different user', async (t) => {
   const getuid = process.getuid
   if (!getuid) {
     t.skip('Windows does not expose a POSIX user ID')
@@ -199,7 +209,7 @@ test('rejects and logs a token directory owned by a different user', (t) => {
   mkdirSync(dir, { mode: 0o700 })
   process.getuid = () => statSync(dir).uid + 1
   try {
-    assert.equal(issue('# Role: write\nTask body'), undefined)
+    assert.equal(await issue('# Role: write\nTask body'), undefined)
     assert.deepEqual(readdirSync(dir), [])
     assertIssuanceFailure(logs, dir, 'must be owned by the running user')
   } finally {
@@ -236,19 +246,19 @@ test('passes unknown roles and malformed role lines unchanged', async (t) => {
   }
 })
 
-test('still appends when a tokened marker is not on the last non-empty line', (t) => {
+test('still appends when a tokened marker is not on the last non-empty line', async (t) => {
   const original = `# Role: write\nodd-flow-worker: write ${'a'.repeat(32)}\nTask body`
   const { issue } = fixture(t)
-  assert.equal(issue(original), original + `\n\nodd-flow-worker: write ${TOKEN}\n`)
+  assert.equal(await issue(original), original + `\n\nodd-flow-worker: write ${TOKEN}\n`)
 })
 
-test('appends a tokened marker even when a bare marker is already last', (t) => {
+test('appends a tokened marker even when a bare marker is already last', async (t) => {
   const original = '# Role: write\nTask body\nodd-flow-worker: write'
   const { issue } = fixture(t)
-  assert.equal(issue(original), original + `\n\nodd-flow-worker: write ${TOKEN}\n`)
+  assert.equal(await issue(original), original + `\n\nodd-flow-worker: write ${TOKEN}\n`)
 })
 
-test('prunes older numeric timestamps on issuance but keeps cutoff and malformed records', (t) => {
+test('prunes older numeric timestamps on issuance but keeps cutoff and malformed records', async (t) => {
   const { dir, issue } = fixture(t)
   mkdirSync(dir, { mode: 0o700 })
   const expired = recordName('a'.repeat(32))
@@ -261,7 +271,7 @@ test('prunes older numeric timestamps on issuance but keeps cutoff and malformed
   ] as const) {
     writeFileSync(join(dir, name), JSON.stringify({ role: 'write', issuedAt }), { mode: 0o600 })
   }
-  issue('# Role: write\nTask body')
+  await issue('# Role: write\nTask body')
   assert.deepEqual(readdirSync(dir).sort(), [cutoff, malformed, recordName(TOKEN)].sort())
 })
 
@@ -294,7 +304,7 @@ test('rejects non-ASCII Windows DACL allow trustees', () => {
   assert.equal(verdict.ok, false)
 })
 
-test('prunes stale ACL scratch directories but preserves fresh ones', (t) => {
+test('prunes stale ACL scratch directories but preserves fresh ones', async (t) => {
   const { dir, issue } = fixture(t)
   mkdirSync(dir, { mode: 0o700 })
   const stale = join(dir, 'odd-flow-acl-stale')
@@ -305,7 +315,7 @@ test('prunes stale ACL scratch directories but preserves fresh ones', (t) => {
   const cutoff = NOW - LIFETIME
   utimesSync(stale, new Date(cutoff - 60_000), new Date(cutoff - 60_000))
   utimesSync(fresh, new Date(cutoff + 60_000), new Date(cutoff + 60_000))
-  assert.match(issue('# Role: write') ?? '', /odd-flow-worker: write/)
+  assert.match(await issue('# Role: write') ?? '', /odd-flow-worker: write/)
   assert.equal(existsSync(stale), false)
   assert.equal(existsSync(fresh), true)
 })
@@ -333,23 +343,30 @@ for (const [name, readSnapshot, reason, hint] of [
 ] as const) {
   test(`checks Windows token directory owner and DACL: ${name}`, {
     skip: process.platform !== 'win32' && 'Windows ACL check only runs on win32'
-  }, (t) => {
-    const { dir, issue, logs } = fixture(t)
+  }, async (t) => {
+    const { children, dir, worker, fire } = await fakePromptWorker(t)
     const sid = WINDOWS_ACL_FIXTURE.userSid
-    const powerShell = windowsSystemExe(join('WindowsPowerShell', 'v1.0', 'powershell.exe'))
-    const mock = t.mock.method(childProcess, 'execFileSync', (file: string, args: string[], options: {
-      env?: NodeJS.ProcessEnv; timeout?: number; windowsHide?: boolean
-    }) => file === powerShell ? readSnapshot(sid) : `"user","${sid}"\n`)
-    syncBuiltinESMExports()
-    t.after(() => { mock.mock.restore(); syncBuiltinESMExports() })
+    const result = fire()
+    const request = await children[0].request()
+    const child = children[0]
+    const nonce = request.split(' ')[0]
+    try {
+      const snapshot = readSnapshot(sid)
+      child.reply(request, snapshot && !snapshot.endsWith('\n') ? snapshot + '\n' : snapshot)
+    } catch (error) {
+      const { code, status } = error as NodeJS.ErrnoException & { status?: number }
+      if (typeof status === 'number') child.exit(status)
+      else if (code !== 'ETIMEDOUT') child.emit('error', error)
+    }
 
-    const prompt = issue('# Role: write')
+    const decision = await result
+    const logs = [...worker.logs]
     if (reason === undefined) {
-      assert.equal(prompt, `# Role: write\n\nodd-flow-worker: write ${TOKEN}\n`)
-      assert.deepEqual(readdirSync(dir), [recordName(TOKEN)])
+      assertMarker(decision)
+      assert.equal(readdirSync(dir).length, 1)
       assert.deepEqual(logs, [])
     } else {
-      assert.equal(prompt, undefined)
+      assert.deepEqual(decision, { kind: 'continue', event: promptEvent(writePrompt) })
       assert.deepEqual(readdirSync(dir), [])
       assertIssuanceFailure(logs, dir, reason)
       assert.ok(logs[0].includes(hint), logs[0])
@@ -358,30 +375,16 @@ for (const [name, readSnapshot, reason, hint] of [
       assert.ok(!logs[0].includes('S-1-5-x'))
       assert.ok(!logs[0].includes(`\u017f${sid.slice(1)}`))
     }
-    const calls = mock.mock.calls.filter(call => call.arguments[0] === powerShell)
-    assert.equal(calls.length, 1)
-    if (reason === undefined) assert.equal(mock.mock.callCount(), 1)
-    const [, args, options] = calls[0].arguments
-    if (!args || !options) throw new Error('Expected PowerShell arguments and execution options')
-    assert.deepEqual(args.slice(0, 3), ['-NoProfile', '-NonInteractive', '-Command'])
-    assert.equal(args.length, 4)
-    assert.equal(args[3].match(/\bGetAccessControl\(/g)?.length, 1)
-    assert.match(args[3], /\$acl\.GetOwner\(/)
-    assert.match(args[3], /\$acl\.GetSecurityDescriptorSddlForm\(/)
-    if (reason === undefined) assert.match(args[3], /\[System\.Security\.Principal\.WindowsIdentity\]::GetCurrent\(\)\.User\.Value/)
-    assert.ok(!args[3].includes(dir))
-    assert.equal(options.env?.ODD_FLOW_TOKEN_DIR, dir)
-    assert.equal(options.timeout, 5000)
-    assert.equal(options.windowsHide, true)
+    assert.match(nonce, /^[0-9a-f]{32}$/)
   })
 }
 
 test('issues a token and writes its record in a fresh private temp state dir on Windows', {
   skip: process.platform !== 'win32' && 'Windows ACL check only runs on win32'
-}, (t) => {
+}, async (t) => {
   const { dir, issue, logs } = fixture(t)
   const original = '# Role: write\nTask body'
-  assert.equal(issue(original), original + `\n\nodd-flow-worker: write ${TOKEN}\n`)
+  assert.equal(await issue(original), original + `\n\nodd-flow-worker: write ${TOKEN}\n`)
   assert.deepEqual(readdirSync(dir), [recordName(TOKEN)])
   assert.deepEqual(JSON.parse(readFileSync(join(dir, recordName(TOKEN)), 'utf8')), { role: 'write', issuedAt: NOW })
   assert.deepEqual(logs, [])
@@ -389,7 +392,7 @@ test('issues a token and writes its record in a fresh private temp state dir on 
 
 test('issues a Windows token without creating an ACL scratch directory', {
   skip: process.platform !== 'win32' && 'Windows ACL check only runs on win32'
-}, (t) => {
+}, async (t) => {
   const { dir, issue } = fixture(t)
   const tempScratch = () => readdirSync(tmpdir(), { withFileTypes: true })
     .filter(entry => entry.isDirectory() && entry.name.startsWith('odd-flow-acl-'))
@@ -399,7 +402,7 @@ test('issues a Windows token without creating an ACL scratch directory', {
   syncBuiltinESMExports()
   t.after(() => { mock.mock.restore(); syncBuiltinESMExports() })
 
-  assert.match(issue('# Role: write') ?? '', /odd-flow-worker: write/)
+  assert.match(await issue('# Role: write') ?? '', /odd-flow-worker: write/)
   assert.equal(mock.mock.callCount(), 0)
   assert.deepEqual(readdirSync(dir), [recordName(TOKEN)])
   assert.deepEqual(tempScratch(), before)
@@ -407,11 +410,237 @@ test('issues a Windows token without creating an ACL scratch directory', {
 
 test('rejects and logs a Windows token dir with an extra grant to Everyone', {
   skip: process.platform !== 'win32' && 'Windows ACL check only runs on win32'
-}, (t) => {
+}, async (t) => {
   const { dir, issue, logs } = fixture(t)
   mkdirSync(dir, { mode: 0o700 })
   grantWindowsEveryoneRead(dir)
-  assert.equal(issue('# Role: write\nTask body'), undefined)
+  assert.equal(await issue('# Role: write\nTask body'), undefined)
   assert.deepEqual(readdirSync(dir), [])
   assertIssuanceFailure(logs, dir, 'WD')
+})
+
+const checkedSid = WINDOWS_ACL_FIXTURE.userSid
+const privateSnapshot = `${checkedSid}\r\nD:(A;;FA;;;SY)\r\n${checkedSid}\r\n`
+const writePrompt = '# Role: write\nTask body'
+
+class FakePowerShell extends EventEmitter {
+  pid = 1
+  requests: string[] = []
+  stdout = new PassThrough()
+  stderr = new PassThrough()
+  stdin = new Writable({
+    write: (chunk, _encoding, done) => {
+      this.requests.push(chunk.toString())
+      this.emit('request')
+      done()
+    }
+  })
+  killed = false
+  exited = false
+
+  kill() {
+    this.killed = true
+    return true
+  }
+
+  exit(status: number | null) {
+    this.exited = true
+    this.emit('exit', status, status === null ? 'SIGTERM' : null)
+    this.emit('close', status, status === null ? 'SIGTERM' : null)
+  }
+
+  async request(index = 0) {
+    while (this.requests.length <= index) await once(this, 'request')
+    return this.requests[index]
+  }
+
+  reply(request: string, snapshot = privateSnapshot) {
+    const nonce = request.split(' ')[0]
+    this.stdout.write(`START ${nonce}\r\n${snapshot}END ${nonce}\r\n`)
+  }
+}
+
+async function fakePromptWorker(t: NodeTestContext, platform: NodeJS.Platform = 'win32') {
+  const { stateDir, dir } = fixture(t)
+  const priorPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  const priorRoot = process.env.SystemRoot
+  const priorState = process.env.ODD_FLOW_STATE_DIR
+  const children: FakePowerShell[] = []
+  const spawns = t.mock.method(childProcess, 'spawn', () => {
+    assert.ok(children.every(child => child.exited), 'a second PowerShell was started before the first exited')
+    const child = new FakePowerShell()
+    children.push(child)
+    return child
+  })
+  const cold = t.mock.method(childProcess, 'execFileSync', () => { throw new Error('Unexpected cold PowerShell') })
+  syncBuiltinESMExports()
+  Object.defineProperty(process, 'platform', { ...priorPlatform, value: platform })
+  process.env.SystemRoot ||= stateDir
+  process.env.ODD_FLOW_STATE_DIR = stateDir
+  const worker = await mountWorker(main)
+  t.after(async () => {
+    const stopping = worker.deactivate()
+    for (const child of children) if (!child.exited) child.exit(null)
+    await stopping
+    spawns.mock.restore()
+    cold.mock.restore()
+    syncBuiltinESMExports()
+    Object.defineProperty(process, 'platform', priorPlatform)
+    if (priorRoot === undefined) delete process.env.SystemRoot
+    else process.env.SystemRoot = priorRoot
+    if (priorState === undefined) delete process.env.ODD_FLOW_STATE_DIR
+    else process.env.ODD_FLOW_STATE_DIR = priorState
+  })
+  const event = promptEvent(writePrompt)
+  return { children, dir, event, worker, fire: () => worker.hooks.fire('agent.prompt.before', event) }
+}
+
+function assertMarker(decision: Awaited<ReturnType<Awaited<ReturnType<typeof fakePromptWorker>>['fire']>>) {
+  assert.equal(decision.kind, 'continue')
+  if (decision.kind !== 'continue') assert.fail('Expected continue')
+  assert.equal(typeof decision.event.prompt, 'string')
+  assert.match(decision.event.prompt, /\nodd-flow-worker: write [0-9a-f]{32}\n$/)
+}
+
+test('warm PowerShell discards a late reply after the request times out', { timeout: 4000 }, async (t) => {
+  const { children, dir, event, worker, fire } = await fakePromptWorker(t)
+  assert.equal(children.length, 1, 'activation must prewarm PowerShell')
+  const first = fire()
+  const request = await children[0].request()
+  assert.deepEqual(await first, { kind: 'continue', event })
+  assertIssuanceFailure([...worker.logs], dir, 'timed out')
+  assert.deepEqual(readdirSync(dir), [])
+  assert.equal(children[0].killed, true)
+
+  const second = fire()
+  children[0].reply(request)
+  assert.equal(children.length, 1)
+  children[0].exit(null)
+  assert.equal(children.length, 2)
+  const nextRequest = await children[1].request()
+  assert.notEqual(nextRequest.split(' ')[0], request.split(' ')[0])
+  assert.deepEqual(readdirSync(dir), [])
+  children[1].reply(nextRequest)
+  assertMarker(await second)
+})
+
+for (const [label, respond, reason] of [
+  ['wrong nonce', (child, nonce) => child.stdout.write(`START wrong\n${privateSnapshot}END ${nonce}\n`), 'could not run'],
+  ['missing end', (child, nonce) => child.stdout.write(`START ${nonce}\n${privateSnapshot}`), 'timed out'],
+  ['extra inside', (child, nonce) => child.stdout.write(`START ${nonce}\n${privateSnapshot}extra\nEND ${nonce}\n`), 'returned extra lines'],
+  ['extra before', (child, nonce) => child.stdout.write(`extra\nSTART ${nonce}\n${privateSnapshot}END ${nonce}\n`), 'could not run'],
+  ['extra after', (child, nonce) => child.stdout.write(`START ${nonce}\n${privateSnapshot}END ${nonce}\nextra\n`), 'could not run']
+] as Array<[string, (child: FakePowerShell, nonce: string) => unknown, string]>) {
+  test(`warm PowerShell rejects a frame with ${label} and respawns`, { timeout: 3000 }, async (t) => {
+    const { children, dir, event, worker, fire } = await fakePromptWorker(t)
+    assert.equal(children.length, 1)
+    const result = fire()
+    const [nonce] = (await children[0].request()).split(' ')
+    respond(children[0], nonce)
+    assert.deepEqual(await result, { kind: 'continue', event })
+    assertIssuanceFailure([...worker.logs], dir, reason)
+    assert.deepEqual(readdirSync(dir), [])
+    assert.equal(children[0].killed, true)
+    children[0].exit(null)
+    assert.equal(children.length, 2)
+  })
+}
+
+test('warm PowerShell sends hostile path text only as base64-encoded data', { timeout: 3000 }, async (t) => {
+  const { children, dir } = await fakePromptWorker(t)
+  assert.equal(children.length, 1)
+  const hostile = dir + `-'"${'$'}${String.fromCharCode(96)};ñ`
+  const result = windowsTokenDirectoryChecker.check(hostile, performance.now() + 1500)
+  const request = await children[0].request()
+  const match = /^([0-9a-f]{32}) ([A-Za-z0-9+/]+={0,2})\n$/.exec(request)
+  assert.ok(match)
+  assert.ok(!request.includes(hostile))
+  assert.equal(Buffer.from(match[2], 'base64').toString('utf8'), hostile)
+  children[0].reply(request)
+  assert.deepEqual(await result, { ok: true })
+})
+
+test('warm PowerShell startup is covered by the hook deadline', { timeout: 3000 }, async (t) => {
+  const { children, dir, event, worker, fire } = await fakePromptWorker(t)
+  assert.equal(children.length, 1)
+  const start = performance.now()
+  assert.deepEqual(await fire(), { kind: 'continue', event })
+  const elapsed = performance.now() - start
+  assert.ok(elapsed >= 1450 && elapsed < 1900, `hook took ${elapsed} ms`)
+  assertIssuanceFailure([...worker.logs], dir, 'timed out')
+  assert.equal(children[0].killed, true)
+})
+
+test('warm PowerShell serializes prompts, respawns on exit and stops on deactivation', { timeout: 3000 }, async (t) => {
+  const { children, dir, event, worker, fire } = await fakePromptWorker(t)
+  assert.equal(children.length, 1)
+  const failed = fire()
+  await children[0].request()
+  children[0].exit(1)
+  assert.deepEqual(await failed, { kind: 'continue', event })
+  assertIssuanceFailure([...worker.logs], dir, 'exited with status 1')
+  assert.equal(children.length, 2)
+
+  const first = fire()
+  const second = fire()
+  const request = await children[1].request()
+  assert.equal(children[1].requests.length, 1)
+  children[1].reply(request)
+  assertMarker(await first)
+  children[1].reply(await children[1].request(1))
+  assertMarker(await second)
+  assert.equal(children.length, 2)
+  const stopping = worker.deactivate()
+  assert.equal(children[1].killed, true)
+  children[1].exit(null)
+  await stopping
+  assert.equal(children.length, 2)
+
+  const restarted = await mountWorker(main)
+  try {
+    assert.equal(children.length, 3)
+    const result = restarted.hooks.fire('agent.prompt.before', event)
+    children[2].reply(await children[2].request())
+    assertMarker(await result)
+    assert.equal(children.length, 3)
+  } finally {
+    const stopped = restarted.deactivate()
+    const child = children.at(-1)
+    if (child && !child.exited) child.exit(null)
+    await stopped
+  }
+})
+
+test('worker activation and prompts on a non-Windows platform do not start PowerShell', async (t) => {
+  const { children, fire } = await fakePromptWorker(t, 'linux')
+  assert.equal((await fire()).kind, 'continue')
+  assert.equal(children.length, 0)
+})
+
+test('real warm PowerShell checks a private Windows directory with special characters', {
+  skip: process.platform !== 'win32' && 'Windows ACL check only runs on win32'
+}, async (t) => {
+  const { stateDir } = fixture(t)
+  const hostile = join(stateDir, `single' dollar$ backtick${String.fromCharCode(96)} semi; ñ`)
+  mkdirSync(hostile)
+  const spy = t.mock.method(childProcess, 'spawn')
+  syncBuiltinESMExports()
+  t.after(() => { spy.mock.restore(); syncBuiltinESMExports() })
+  const result = await firePrompt(hostile, writePrompt)
+  assertMarker(result.decision)
+  assert.deepEqual(result.logs, [])
+  assert.equal(readdirSync(join(hostile, 'worker-tokens')).length, 1)
+  const powershell = windowsSystemExe(join('WindowsPowerShell', 'v1.0', 'powershell.exe'))
+  const calls = spy.mock.calls.filter(call => call.arguments[0] === powershell)
+  assert.equal(calls.length, 1)
+  const [, args, options] = calls[0].arguments
+  assert.ok(args && options)
+  assert.deepEqual(args.slice(0, 3), ['-NoProfile', '-NonInteractive', '-Command'])
+  assert.equal(args.length, 4)
+  assert.match(args[3], /\[System\.IO\.Directory\]::GetAccessControl\(/)
+  assert.match(args[3], /\$acl\.GetOwner\(/)
+  assert.match(args[3], /\$acl\.GetSecurityDescriptorSddlForm\(/)
+  assert.match(args[3], /\[System\.Security\.Principal\.WindowsIdentity\]::GetCurrent\(\)\.User\.Value/)
+  assert.ok(!args[3].includes(hostile))
+  assert.equal(options.windowsHide, true)
 })

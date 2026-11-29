@@ -9,7 +9,7 @@ import { createBlockedAlertTracker, deliverBlockedAlerts, formatWaitDuration, ha
   type BlockedAlertCandidate } from './blocked-alert'
 import { attentionItems, currentWork, featureOwners, hiddenDashboardWork, isActiveDispatch, parseGit, parseOrcaTime, selectFeatureDoc,
   workerRows, type FeatureOwnership, type RawDispatch, type RawRun, type RawTask } from './dashboard'
-import { promptWithWorkerMarker } from './prompt-hook'
+import { promptWithWorkerMarker, windowsTokenDirectoryChecker } from './prompt-hook'
 import { isAgentKind, isMode, type Agent, type AgentRow, type Dashboard, type OddState, type ProfileList,
   type MutationResult, type Script, type SessionTarget, type State } from './protocol'
 import { isFile, resolveScript } from './script'
@@ -1035,14 +1035,16 @@ export function createWorker({
 
 let stop: (() => void) | undefined
 export default function activate(orca: OrcaWorkerApi): void {
-  orca.hooks.on('agent.prompt.before', (event, next) => {
-    const prompt = promptWithWorkerMarker(event, { stateDir: process.env.ODD_FLOW_STATE_DIR, log: (message) => orca.log(message) })
+  if (process.platform === 'win32') windowsTokenDirectoryChecker.start()
+  orca.hooks.on('agent.prompt.before', async (event, next) => {
+    const prompt = await promptWithWorkerMarker(event, { stateDir: process.env.ODD_FLOW_STATE_DIR, log: (message) => orca.log(message) })
     if (prompt !== undefined) return next({ ...event, prompt })
   })
   stop = createWorker()(orca)
 }
 
-export function deactivate(): void {
+export async function deactivate(): Promise<void> {
   stop?.()
   stop = undefined
+  await windowsTokenDirectoryChecker.stop()
 }
