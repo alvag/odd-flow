@@ -301,6 +301,33 @@ class LaunchGuardCheck(unittest.TestCase):
                     output = self.decision("win32", command, **options)
                     self.assertEqual(output["decision"], "deny", output)
 
+    def test_powershell_parse_allowance_redirects_125(self):
+        bad = f"--spec-file {bad_backslash_spec}"
+        for command in (
+            f"Write-Output worker '-start' | Join-String | Set-Variable v; orca orchestration > check $v {bad}",
+            f"orca orchestration >check $env:ODDVERB {bad}",
+            f"orca orchestration 2> check $env:ODDVERB {bad}",
+            f"orca orchestration *> check $env:ODDVERB {bad}",
+            f"orca orchestration --name > x check $env:ODDVERB {bad}",
+            "orca orchestration check < in.txt $x",
+            "orca orchestration check 3>> log.txt $x",
+        ):
+            for options in ({"runtime": "claude", "tool": "PowerShell"}, {"runtime": "codex"}, {"runtime": "antigravity"}):
+                with self.subTest(command=command, runtime=options["runtime"]):
+                    output = self.decision("win32", command, **options)
+                    self.assertEqual(output["decision"], "deny", output)
+
+    def test_powershell_parse_allowance_carriers_125(self):
+        for command in (
+            "orca orchestration check; Start-ThreadJob -FilePath $f",
+            "sal o orca; orca orchestration check $x",
+            "nal o orca; orca orchestration check $x",
+            "orca orchestration check $x; . ./o.ps1",
+        ):
+            for options in ({"runtime": "claude", "tool": "PowerShell"}, {"runtime": "codex"}, {"runtime": "antigravity"}):
+                with self.subTest(command=command, runtime=options["runtime"]):
+                    self.deny("win32", command, carrier_hint, **options)
+
     def test_powershell_nonlaunches_125(self):
         claude = {"runtime": "claude", "tool": "PowerShell"}
         codex = {"runtime": "codex"}
@@ -433,7 +460,9 @@ class LaunchGuardCheck(unittest.TestCase):
         for reader in readers:
             options = {"runtime": "claude", "tool": "PowerShell" if reader == "win32" else "Bash"}
             for prefix in ("--json worker-start", "--environment local worker-start",
-                           "--on-client X task-create", "--frobnicate X worker-start"):
+                           "--on-client X task-create", "--frobnicate X worker-start",
+                           "--on-client=X task-create", "--timeout-ms -5 worker-start",
+                           *(("--ON-CLIENT X worker-start", "--json 'Worker-Start'") if reader == "win32" else ())):
                 with self.subTest(reader=reader, prefix=prefix):
                     self.deny(reader, f"orca orchestration {prefix} --spec-file {bad}",
                               "Allowed edit surfaces", **options)
@@ -442,6 +471,11 @@ class LaunchGuardCheck(unittest.TestCase):
                           "do not put the bare verb", **options)
             with self.subTest(reader=reader, valid=True):
                 self.allow(reader, "orca orchestration --json task-create --spec-file valid.md", **options)
+        posix = {"runtime": "claude", "tool": "Bash"}
+        self.deny("linux", f"orca --repo x orchestration --frobnicate y task-create --spec-file {bad}",
+                  "Allowed edit surfaces", **posix)
+        self.deny("linux", 'w=worker-start; orca orchestration --json "$w" --spec-file valid.md', verb_hint, **posix)
+        self.allow("linux", "orca orchestration send -- worker-start", **posix)
 
     def test_nested_shell_launches_require_direct_commands(self):
         for reader in readers:
