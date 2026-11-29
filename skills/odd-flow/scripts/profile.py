@@ -127,13 +127,20 @@ def _state_path_error(exc, path):
     return OSError(exc.errno, exc.strerror, str(path))
 
 
+def _has_file_ancestor(path):
+    # Windows may report a path beneath a regular file as missing.
+    return any(parent.is_file() for parent in Path(path).parents)
+
+
 def remove_session_file(path, *, dir_fd=None, label="session binding"):
     """Remove a state file; return False if missing, raise ProfileError on failure."""
     if os.name == "nt" and dir_fd is not None:
         return _remove_pinned_windows_file(path, dir_fd[path], label)
     try:
         os.unlink(os.path.basename(path) if dir_fd is not None else path, dir_fd=dir_fd)
-    except FileNotFoundError:
+    except FileNotFoundError as exc:
+        if os.name == "nt" and dir_fd is None and _has_file_ancestor(path):
+            raise ProfileError(f"{path}: cannot remove {label}: parent is not a directory") from exc
         return False
     except OSError as exc:
         detail = _state_path_error(exc, path) if dir_fd is not None else exc
@@ -148,7 +155,7 @@ def read_raw():
         with open(path, encoding="utf-8") as handle:
             text = handle.read()
     except FileNotFoundError as exc:
-        if Path(path).parent.is_file():
+        if _has_file_ancestor(path):
             raise ProfileError(f"{path}: cannot read profiles: parent is not a directory") from exc
         return "", None
     except OSError as exc:
@@ -223,8 +230,7 @@ def read_session():
         with open(path, encoding="utf-8") as handle:
             data = json.load(handle)
     except FileNotFoundError as exc:
-        parent = Path(path).parent
-        if parent.parent.is_file() or parent.is_file():
+        if _has_file_ancestor(path):
             raise ProfileError(f"{path}: unreadable session binding: parent is not a directory") from exc
         return {}, var
     except (OSError, json.JSONDecodeError) as exc:
@@ -904,8 +910,11 @@ def _pin_windows_chain(pins, base, parts):
             # makes the missing FILE_SHARE_DELETE block renaming or removing the directory.
             kernel32, handle = pins.enter_context(_windows_handle(path, 0x00100081, 0x3, flags))
             info = _windows_file_info(kernel32, handle)
-        except FileNotFoundError:
-            return False
+        except FileNotFoundError as exc:
+            if part is not None or not _has_file_ancestor(path):
+                return False
+            error = NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR))
+            raise _state_path_error(error, target) from exc
         except OSError as exc:
             raise _state_path_error(exc, target) from exc
         if part is not None and info.dwFileAttributes & 0x0400:  # FILE_ATTRIBUTE_REPARSE_POINT

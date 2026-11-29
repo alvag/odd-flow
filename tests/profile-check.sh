@@ -442,8 +442,30 @@ done
 NF="$T/homefile"; : > "$NF"
 ARGS="mode --json"; out=$(run ODD_FLOW_HOME="$(native_path "$NF")"); ec=$?
 expect "ODD_FLOW_HOME as file: mode fails" "odd-flow: $(native_path "$NF")" "$out" 2 $ec
+sep=/; if [[ "$platform" == win32 ]]; then sep='\'; fi
+file_home=$(native_path "$NF")
+nested_home="$file_home${sep}nested"
+ARGS="mode --json"; out=$(run ODD_FLOW_HOME="$nested_home"); ec=$?
+expect "ODD_FLOW_HOME below a file: mode fails" "odd-flow: $nested_home${sep}profiles.json: cannot read profiles:" "$out" 2 $ec
+out=$(set -o pipefail; ODD_FLOW_HOME="$nested_home" CLAUDE_CODE_SESSION_ID=s1 python3 -I - "$P" <<'PY' 2>&1 | sed 's/\r$//'
+import runpy
+import sys
+
+profile = runpy.run_path(sys.argv[1])
+try:
+    profile["read_session"]()
+except profile["ProfileError"] as exc:
+    print(f"odd-flow: {exc}", file=sys.stderr)
+    sys.exit(2)
+PY
+); ec=$?
+expect "ODD_FLOW_HOME below a file: session read fails" "odd-flow: $nested_home${sep}sessions${sep}s1.json: unreadable session binding:" "$out" 2 $ec
+ARGS="clear"; out=$(run CODEX_THREAD_ID=s1 ODD_FLOW_HOME="$file_home"); ec=$?
+expect "ODD_FLOW_HOME as file: clear fails" "odd-flow: $file_home${sep}sessions${sep}s1.json: cannot remove session binding:" "$out" 2 $ec
 ARGS="prune"; out=$(run ODD_FLOW_HOME="$NF"); ec=$?
 expect "ODD_FLOW_HOME as file: prune fails" "odd-flow: $(native_path "$NF")" "$out" 2 $ec
+out=$(run ODD_FLOW_HOME="$nested_home"); ec=$?
+expect "ODD_FLOW_HOME below a file: prune fails" "odd-flow: $nested_home${sep}sessions: cannot read session bindings:" "$out" 2 $ec
 SF="$T/sessions-as-file"; mkdir -p "$SF"; : > "$SF/sessions"
 ARGS="prune --days 30"; out=$(run ODD_FLOW_HOME="$SF"); ec=$?
 sessions_path=$(native_path "$SF/sessions")
@@ -451,18 +473,25 @@ sessions_errno=$(python3 -I -c 'import errno, sys; print(OSError(errno.ENOTDIR, 
 expect "sessions as file: prune keeps full path in errno" "$prune_zero"$'\n'"odd-flow: $sessions_path: cannot read session bindings: $sessions_errno" "$out" 2 $ec exact
 
 if python3 -I - "$P" "$T" "$read_restricted" "$write_restricted" <<'PY'
+import atexit
 import errno
 import hashlib
 import os
 import runpy
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 script, scratch, read_restricted, write_restricted = sys.argv[1:]
 root = Path(scratch) / "session-state"
-home, claude, codex, state = (root / name for name in ("home", "claude", "codex", "state"))
+if sys.platform == "win32":
+    # Two 64-character record names on the same path leave little room for TMPDIR.
+    root = Path(tempfile.mkdtemp(prefix="odd-", dir=os.environ["TEMP"]))
+    atexit.register(shutil.rmtree, root)
+home, claude, codex, state = (root / name for name in ("h", "c", "x", "s"))
 outside = root / "other-plugin"
 env = {
     "HOME": str(home), "USERPROFILE": str(home), "CLAUDE_CONFIG_DIR": str(claude), "CODEX_HOME": str(codex),
@@ -504,7 +533,7 @@ def symlink(name, link, target, directory=False):
 
 claude_data = claude / "plugins/data"
 data_dirs = (
-    claude_data / "odd-flow-market",
+    claude_data / "odd-flow-m",
     home / ".claude/plugins/data/odd-flow-market",
     codex / "plugins/data/odd-flow-one",
     codex / "plugins/data/odd-flow-two",
@@ -659,6 +688,8 @@ expect "missing files: show stays none/organic" "profile: none" "$out" 0 $ec
 expect "missing files: show reports organic" "mode: organic (default)" "$out" 0 $ec
 ARGS="mode"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$M/absent"); ec=$?
 expect "missing home dir: mode stays organic" "organic" "$out" 0 $ec
+ARGS="clear"; out=$(run CODEX_THREAD_ID=s1 ODD_FLOW_HOME="$M/absent"); ec=$?
+expect "missing home dir: clear stays a no-op" "no session binding for this session" "$out" 0 $ec exact
 
 echo "passed=$pass failed=$fail scratch=$T"
 [ "$fail" -eq 0 ]
