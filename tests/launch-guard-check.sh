@@ -244,6 +244,33 @@ class LaunchGuardCheck(unittest.TestCase):
                     output = self.decision("win32", command, **options)
                     self.assertEqual(output["decision"], "deny", output)
 
+    def test_powershell_parse_allowance_dynamic_125(self):
+        bad = f"--spec-file {bad_backslash_spec}"
+        join = ("Write-Output orches tration | Join-String | Set-Variable o; "
+                "Write-Output worker '-start' | Join-String | Set-Variable v; ")
+        for command in (
+            f"orca orchestration check; {join}orca $o $v {bad}",
+            f"{join}orca $o $v {bad} --name orchestration check",
+            f"orca $o $v orchestration check {bad}",
+            f"orca $o $v {bad}; orca orchestration check",
+            f"orca orchestration check; orca $env:ODD_SCOPE $env:ODD_VERB {bad}",
+            "orca orchestration check; Get-Content o.txt | Set-Variable o; "
+            f"Get-Content v.txt | Set-Variable v; orca $o $v {bad}",
+            f"orca orchestration check; return orca $o $v {bad}",
+            f"orca orchestration --json check; orca --json $o $v {bad}",
+            f"orca skills get orchestration; orca $o $v {bad}",
+            f"orca orchestration check; wsl orca $o $v {bad}",
+            f"orca orchestration check; wsl 'orca' $o $v {bad}",
+            f"o orchestration $env:V {bad}",
+            "orca orchestration check; $PSNativeCommandArgumentPassing = 'Legacy'; "
+            f"orca 'orches\"\"tration' 'worker\"\"-start' {bad}",
+            f"orca orchestration check; orca 'orches\"\"tration' 'worker\"\"-start' {bad}",
+        ):
+            for options in ({"runtime": "claude", "tool": "PowerShell"}, {"runtime": "codex"}, {"runtime": "antigravity"}):
+                with self.subTest(command=command, runtime=options["runtime"]):
+                    output = self.decision("win32", command, **options)
+                    self.assertEqual(output["decision"], "deny", output)
+
     def test_powershell_nonlaunches_125(self):
         claude = {"runtime": "claude", "tool": "PowerShell"}
         codex = {"runtime": "codex"}

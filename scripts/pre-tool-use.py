@@ -621,7 +621,7 @@ def powershell_parse_denial(command):
     if "`" in command:
         return plain
     name = r"(?!_(?![A-Za-z0-9_]))[A-Za-z_][A-Za-z0-9_]*"
-    token = rf"""[A-Za-z0-9_.:/\\=-]+|'(?:[^'\u2018-\u201e]|'')*'|"[^"$\u2018-\u201e]*"|\$(?:[Ee][Nn][Vv]:)?{name}"""
+    token = rf"""[A-Za-z0-9_.:/\\=-]+|'(?:[^'"\u2018-\u201e]|'')*'|"[^"$\u2018-\u201e]*"|\$(?:[Ee][Nn][Vv]:)?{name}"""
     items = re.compile(
         rf"[ \t]+|(?P<separator>\r?\n|[;|])|(?P<merge>2>&1)|(?P<redirect>>>|[2*]?>)|"
         rf"(?P<token>{token})(?=[ \t\r\n;|]|\Z)"
@@ -637,6 +637,10 @@ def powershell_parse_denial(command):
             statements.append([])
         elif item.lastgroup:
             statements[-1].append(item)
+    orca_word = re.compile(r"\borca\b", re.IGNORECASE)
+    scope_word = re.compile(r"\borchestration\b", re.IGNORECASE)
+    literal_word = re.compile(r"""[a-zA-Z0-9_.:/\\=-]+|'[^'"$`(){}@\[\],;|&<>\u2013-\u2015\u2018-\u201e]*'""")
+    piece = re.compile(r"""'[^']*'(?=\s|$)|\S+""")
     for statement in filter(None, statements):
         words = [item[0] for item in statement]
         kinds = "".join(item.lastgroup[0] for item in statement)
@@ -644,24 +648,52 @@ def powershell_parse_denial(command):
         command_word = re.fullmatch(r"[A-Za-z0-9_:/\\=-][A-Za-z0-9_.:/\\=-]*", words[0])
         if not (assignment or command_word and re.fullmatch(r"t(?:t|rt|m)*", kinds)):
             return plain
+        # A $name or double-quoted token can carry the orca scope or verb, so everything up to
+        # the verb must be literal (None marks a token that is not). Multi-word quoted text
+        # naming orca is left to the scope check below.
+        values = [None if item[0].startswith(("$", '"')) else item[0].strip("'").casefold()
+                  for item in statement if item.lastgroup == "token"]
+        if any(orca_word.search(item[0]) for item in statement
+               if not (item[0][0] in "'\"" and re.search(r"\s", item[0]))):
+            end = len(values)
+            if "orchestration" in values:
+                scope = end = values.index("orchestration") + 1
+                if values[scope - 4:scope - 1] != ["orca", "skills", "get"]:
+                    need_value = False
+                    for end, value in enumerate(values[scope:], scope + 1):
+                        if value is None or not (need_value or value.startswith("-")):
+                            break
+                        key, equal, _ = value.partition("=")
+                        need_value = not need_value and key in VALUE_FLAGS and not equal
+            if None in values[:end]:
+                return plain
 
-    if not re.search(r"\borca\b", command, re.IGNORECASE):
+    if not orca_word.search(command):
+        # An alias or function can stand in for orca, so the words after orchestration must be literal.
+        for statement in statements:
+            words = [item[0] for item in statement if item.lastgroup == "token"]
+            for index, word in enumerate(words):
+                for occurrence in scope_word.finditer(word):
+                    if word[0] in "'\"" and word[1:-1].casefold() != "orchestration":
+                        tail = piece.findall(word[occurrence.end():-1])
+                    else:
+                        tail = words[index + 1:]
+                    if not all(literal_word.fullmatch(token) for token in tail):
+                        return plain
         return None
 
-    scope_word = re.compile(r"\borchestration\b", re.IGNORECASE)
     boundaries = re.compile(r"""'(?:[^']|'')*'|"(?:[^"`]|`[\s\S]|"")*"|`[\s\S]|[;\r\n|&]""")
     skill_lookup = re.compile(
         r"(?:^|[ \t;\r\n|&])(?:orca|'orca')[ \t]+(?:skills|'skills')[ \t]+(?:get|'get')[ \t]+$",
         re.IGNORECASE,
     )
-    literal_word = re.compile(r"""[a-zA-Z0-9_.:/\\=-]+|'[^'"$`(){}@\[\],;|&<>\u2013-\u2015\u2018-\u201e]*'""")
     verb_word = re.compile(r"[a-z][a-z0-9-]*", re.IGNORECASE | re.ASCII)
 
     def has_literal_verb(tail):
         if not tail or not tail[0].isspace():
             return False
         need_value = False
-        for token in re.findall(r"""'[^']*'(?=\s|$)|\S+""", tail):
+        for token in piece.findall(tail):
             if not literal_word.fullmatch(token):
                 return False
             word = token.strip("'").casefold()
