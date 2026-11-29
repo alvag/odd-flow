@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import { test, type TestContext } from 'node:test'
@@ -94,6 +94,14 @@ async function temp(t: { after: (cleanup: () => Promise<void>) => void }): Promi
   t.after(() => rm(dir, { recursive: true, force: true }))
   return dir
 }
+
+async function nodePreload(home: string, source: string): Promise<string> {
+  const preload = join(home, 'preload.cjs')
+  await writeFile(preload, source)
+  return `--require "${preload.split(sep).join('/')}"`
+}
+
+const sleepPreload = 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20000)\n'
 
 async function scriptAt(path: string): Promise<string> {
   await mkdir(dirname(path), { recursive: true })
@@ -320,14 +328,13 @@ test('loads many pages on a cold read even when their elapsed time exceeds five 
 })
 
 test('reports the shorter page timeout applied near the dispatch scan deadline', async (t) => {
-  const sleeper = join(await temp(t), 'sleep.cjs')
-  await writeFile(sleeper, 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20000)\n')
+  const NODE_OPTIONS = await nodePreload(await temp(t), sleepPreload)
   // The scan fixes its deadline before it resolves the executable, so 250 ms of budget remain.
   let nearDeadline = false
   t.mock.method(performance, 'now', () => nearDeadline ? 59_750 : 0)
   const worker = await fixture({ profileScript: currentScript }, [terminalOnly], {
     // Node preloads the sleeper before it would fail to load the dispatch-list argv as a script.
-    env: { NODE_OPTIONS: `--require "${sleeper.split(sep).join('/')}"` },
+    env: { NODE_OPTIONS },
     resolveOrca: async () => { nearDeadline = true; return process.execPath },
     runExecutable: undefined
   })
@@ -400,21 +407,22 @@ test('resolves an absolute configured file, then orca.exe on PATH, then the bund
   }
 })
 
-test('executes the Orca file directly and passes the dispatch list argv unchanged', {
-  skip: process.platform === 'win32' && 'runs a POSIX shell-script fixture'
-}, async (t) => {
+test('executes the Orca file directly and passes the dispatch list argv unchanged', async (t) => {
   const home = await temp(t)
-  const executable = join(home, 'orca literal; $(printf marker)')
-  await writeFile(executable, `#!/bin/sh
-[ "$#" -eq 5 ] && [ "$1" = orchestration ] && [ "$2" = worker-list ] &&
-[ "$3" = --environment ] && [ "$4" = local ] && [ "$5" = --json ] || exit 9
-printf '%s\\n' '${dispatches([terminalOnly.terminalId]).stdout}'
-`, { mode: 0o755 })
+  const executable = join(home, 'orca literal; $(printf marker).exe')
+  await copyFile(process.execPath, executable)
+  // Node resolves the script argument in process.argv; the report retains the original command line.
+  const NODE_OPTIONS = await nodePreload(home, `
+require('node:assert/strict').deepEqual(process.report.getReport().header.commandLine.slice(1), ${JSON.stringify(workerListArgv)})
+require('node:fs').writeSync(1, ${JSON.stringify(dispatches([terminalOnly.terminalId]).stdout)})
+process.exit(0)
+`)
   const worker = await fixture({ profileScript: currentScript }, [terminalOnly], {
-    env: { ORCA_CLI_COMMAND: executable }, resolveOrca: undefined, runExecutable: undefined
+    env: { ORCA_CLI_COMMAND: executable, NODE_OPTIONS }, resolveOrca: undefined, runExecutable: undefined
   })
   try {
     const state = await worker.request('state')
+    assert.equal(state.workerCheckError, undefined)
     assert.equal(state.agents[0].isWorker, true)
   } finally {
     await worker.deactivate()
@@ -757,16 +765,14 @@ for (const [name, result, expected] of [
   ['invalid payload', { stdout: '{"ok":true,"result":{"workers":[{}]}}', stderr: '' }, /invalid dispatch list/i],
   ['ok false', { stdout: '{"ok":false}', stderr: '' }, /reported failure/i]
 ] as const) {
-  test(`fails closed on dispatch-list ${name}, preserving rows and rejecting every mutation before Python`, {
-    skip: name === 'timeout' && process.platform === 'win32' && 'runs a POSIX shell-script fixture'
-  }, async (t) => {
+  test(`fails closed on dispatch-list ${name}, preserving rows and rejecting every mutation before Python`, async (t) => {
     const commands: string[] = []
     if (name === 'timeout') {
-      const executable = join(await temp(t), 'sleeping-orca')
-      await writeFile(executable, '#!/bin/sh\nexec /bin/sleep 20\n', { mode: 0o755 })
+      const NODE_OPTIONS = await nodePreload(await temp(t), sleepPreload)
       const native = await fixture({ profileScript: currentScript }, [terminalOnly], {
+        env: { NODE_OPTIONS },
         run: async (argv, childEnv) => { commands.push(argv[2]); return fakeRun(argv, childEnv) },
-        resolveOrca: async () => executable,
+        resolveOrca: async () => process.execPath,
         runExecutable: undefined
       })
       try {

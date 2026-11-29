@@ -109,7 +109,10 @@ def windows_owner_matches(sddl, user_sid):
     if not isinstance(sddl, str) or not isinstance(user_sid, str) or not user_sid:
         return False
     match = re.match(r"O:([^:]+?)(?=[GDS]:|$)", sddl)
-    return match is not None and match.group(1).upper() == user_sid.upper()
+    if match is None:
+        return False
+    owner_sid = match.group(1)
+    return owner_sid.isascii() and user_sid.isascii() and owner_sid.upper() == user_sid.upper()
 
 
 def _windows_token_dir_trusted(tokens_dir):
