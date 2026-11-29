@@ -16,7 +16,7 @@ import * as main from './worker'
 type PromptEvent = PluginHooks['agent.prompt.before']['event']
 type WindowsAclFixture = {
   userSid: string
-  cases: Array<{ name: string; sddl: string; accept: boolean }>
+  cases: Array<{ name: string; sddl: string; accept: boolean; unsupportedAceType?: string }>
 }
 const TOKEN = '0123456789abcdef'.repeat(2)
 const NOW = 1_800_000_000_000
@@ -191,7 +191,10 @@ test('rejects and logs a token directory symlink without writing into its target
 
 test('rejects and logs a token directory owned by a different user', (t) => {
   const getuid = process.getuid
-  if (!getuid) return
+  if (!getuid) {
+    t.skip('Windows does not expose a POSIX user ID')
+    return
+  }
   const { dir, issue, logs } = fixture(t)
   mkdirSync(dir, { mode: 0o700 })
   process.getuid = () => statSync(dir).uid + 1
@@ -262,14 +265,25 @@ test('prunes older numeric timestamps on issuance but keeps cutoff and malformed
   assert.deepEqual(readdirSync(dir).sort(), [cutoff, malformed, recordName(TOKEN)].sort())
 })
 
-test('evaluates shared Windows SDDL DACL fixtures', () => {
+test('uses unique names for shared Windows SDDL DACL fixtures', () => {
   const seen = new Set<string>()
   for (const item of WINDOWS_ACL_FIXTURE.cases) {
     assert.equal(seen.has(item.name), false, `duplicate fixture name: ${item.name}`)
     seen.add(item.name)
+  }
+})
+
+for (const item of WINDOWS_ACL_FIXTURE.cases) {
+  test(`evaluates Windows SDDL DACL fixture: ${item.name}`, () => {
     const verdict = evaluateWindowsDaclSddl(item.sddl, WINDOWS_ACL_FIXTURE.userSid)
     assert.equal(verdict.ok, item.accept, `${item.name}: expected accept=${item.accept}, got ${JSON.stringify(verdict)}`)
-  }
+    if (!verdict.ok && item.unsupportedAceType) {
+      assert.equal(verdict.reason, `worker-tokens DACL contains unsupported ACE type ${item.unsupportedAceType}`)
+    }
+  })
+}
+
+test('rejects a flagged null Windows DACL', () => {
   const nullDacl = evaluateWindowsDaclSddl('D:PAINO_ACCESS_CONTROL', WINDOWS_ACL_FIXTURE.userSid)
   assert.equal(nullDacl.ok, false)
   if (!nullDacl.ok) assert.match(nullDacl.reason, /null DACL/i)
@@ -299,6 +313,7 @@ test('prunes stale ACL scratch directories but preserves fresh ones', (t) => {
 const privateDacl = 'D:(A;;FA;;;SY)(A;;FA;;;BA)'
 const ownershipHint = 'Fix ownership of worker-tokens; see orca-plugin/README.md.'
 const permissionsHint = 'Fix the permissions of worker-tokens; see orca-plugin/README.md.'
+const sidOutputHint = 'Report the PowerShell check failure.'
 for (const [name, readSnapshot, reason, hint] of [
   ['matching PowerShell SID and private DACL', () => `s-1-5-21-42\r\nD:(A;;FA;;;S-1-5-21-42)\r\nS-1-5-21-42\r\n`, undefined],
   ['different SID', (sid: string) => `S-1-5-18\n${privateDacl}\n${sid}\n`, 'not owned by the current user', ownershipHint],
@@ -307,14 +322,14 @@ for (const [name, readSnapshot, reason, hint] of [
   ['could not run', () => { throw Object.assign(new Error('private path'), { code: 'ENOENT' }) }, 'could not run', permissionsHint],
   ['empty output', () => '', 'returned no owner SID', ownershipHint],
   ['missing DACL line', (sid: string) => `${sid}\n`, 'returned no DACL line', permissionsHint],
-  ['extra blank line', (sid: string) => `${sid}\r\n${privateDacl}\r\n${sid}\r\n\r\n`, 'returned extra lines', permissionsHint],
+  ['extra blank line', (sid: string) => `${sid}\r\n${privateDacl}\r\n${sid}\r\n\r\n`, 'PowerShell owner, DACL and current user SID check returned extra lines', permissionsHint],
   ['malformed owner', (sid: string) => `private output\n${privateDacl}\n${sid}`, 'returned a malformed owner SID', ownershipHint],
   ['empty DACL line', (sid: string) => `${sid}\r\n\r\n${sid}\r\n`, 'has a null DACL', permissionsHint],
   ['disallowed ACE', (sid: string) => `${sid}\nD:(A;;FA;;;WD)\n${sid}`, 'DACL grants access to WD', permissionsHint],
-  ['missing current user SID line', (sid: string) => `${sid}\n${privateDacl}\n`, 'returned bad output: missing current user SID', permissionsHint],
-  ['empty current user SID line', (sid: string) => `${sid}\n${privateDacl}\n\n`, 'returned bad output: missing current user SID', permissionsHint],
-  ['malformed current user SID', (sid: string) => `${sid}\n${privateDacl}\nS-1-5-x`, 'returned bad output: invalid current user SID', permissionsHint],
-  ['non-ASCII current user SID', (sid: string) => `${sid}\n${privateDacl}\n\u017f${sid.slice(1)}`, 'returned bad output: invalid current user SID', permissionsHint]
+  ['missing current user SID line', (sid: string) => `${sid}\n${privateDacl}\n`, 'returned bad output: missing current user SID', sidOutputHint],
+  ['empty current user SID line', (sid: string) => `${sid}\n${privateDacl}\n\n`, 'returned bad output: missing current user SID', sidOutputHint],
+  ['malformed current user SID', (sid: string) => `${sid}\n${privateDacl}\nS-1-5-x`, 'returned bad output: invalid current user SID', sidOutputHint],
+  ['non-ASCII current user SID', (sid: string) => `${sid}\n${privateDacl}\n\u017f${sid.slice(1)}`, 'returned bad output: invalid current user SID', sidOutputHint]
 ] as const) {
   test(`checks Windows token directory owner and DACL: ${name}`, {
     skip: process.platform !== 'win32' && 'Windows ACL check only runs on win32'

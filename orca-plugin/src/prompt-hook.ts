@@ -57,14 +57,7 @@ export function evaluateWindowsDaclSddl(sddl: string, userSid: string): WindowsD
       return { ok: false, reason: 'worker-tokens has an unparsable DACL' }
     }
 
-    const aceType = parts[0].toUpperCase()
-    if (aceType === 'D') {
-      if (parts.length !== 6) {
-        return { ok: false, reason: 'worker-tokens has an unparsable DACL' }
-      }
-      continue
-    }
-    if (aceType !== 'A') {
+    if (parts[0].toUpperCase() !== 'A') {
       return { ok: false, reason: `worker-tokens DACL contains unsupported ACE type ${parts[0]}` }
     }
     if (parts.length !== 6 || !parts[5]) {
@@ -86,6 +79,7 @@ function checkWindowsTokenDirectory(dir: string): WindowsDaclVerdict {
 
   const ownerHelp = 'Fix ownership of worker-tokens; see orca-plugin/README.md.'
   const permissionsHelp = 'Fix the permissions of worker-tokens; see orca-plugin/README.md.'
+  const sidOutputHelp = 'Report the PowerShell check failure.'
   let snapshot: string
   try {
     snapshot = execFileSync(
@@ -109,7 +103,7 @@ function checkWindowsTokenDirectory(dir: string): WindowsDaclVerdict {
   if (lines[lines.length - 1] === '') lines.pop()
   const [ownerSid, sddl, userSid] = lines
   if (lines.length > 3) {
-    return { ok: false, reason: `worker-tokens PowerShell owner and DACL check returned extra lines. ${permissionsHelp}` }
+    return { ok: false, reason: `worker-tokens PowerShell owner, DACL and current user SID check returned extra lines. ${permissionsHelp}` }
   }
   if (!ownerSid) {
     return { ok: false, reason: `worker-tokens PowerShell owner check returned no owner SID. ${ownerHelp}` }
@@ -121,10 +115,10 @@ function checkWindowsTokenDirectory(dir: string): WindowsDaclVerdict {
     return { ok: false, reason: `worker-tokens PowerShell owner check returned a malformed owner SID. ${ownerHelp}` }
   }
   if (!userSid) {
-    return { ok: false, reason: `worker-tokens PowerShell check returned bad output: missing current user SID. ${permissionsHelp}` }
+    return { ok: false, reason: `worker-tokens PowerShell check returned bad output: missing current user SID. ${sidOutputHelp}` }
   }
   if (/[^\x00-\x7f]/.test(userSid) || !/^S-1-[0-9-]+$/i.test(userSid)) {
-    return { ok: false, reason: `worker-tokens PowerShell check returned bad output: invalid current user SID. ${permissionsHelp}` }
+    return { ok: false, reason: `worker-tokens PowerShell check returned bad output: invalid current user SID. ${sidOutputHelp}` }
   }
   if (ownerSid.toUpperCase() !== userSid.toUpperCase()) {
     return { ok: false, reason: `worker-tokens is not owned by the current user. ${ownerHelp}` }

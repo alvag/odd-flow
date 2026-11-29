@@ -44,12 +44,20 @@
     {
       "name": "deny_only_dacl",
       "sddl": "D:(D;;FA;;;WD)",
-      "accept": true
+      "accept": false,
+      "unsupportedAceType": "D"
     },
     {
       "name": "deny_everyone_plus_allow_user",
       "sddl": "D:(D;;FA;;;WD)(A;;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)",
-      "accept": true
+      "accept": false,
+      "unsupportedAceType": "D"
+    },
+    {
+      "name": "deny_current_user",
+      "sddl": "D:(D;;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)(A;;FA;;;SY)",
+      "accept": false,
+      "unsupportedAceType": "D"
     },
     {
       "name": "null_dacl",
@@ -109,7 +117,8 @@
     {
       "name": "object_ace_type",
       "sddl": "D:(OA;;FA;;;SY)",
-      "accept": false
+      "accept": false,
+      "unsupportedAceType": "OA"
     },
     {
       "name": "callback_ace_type",
