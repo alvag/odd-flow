@@ -1118,7 +1118,7 @@ class LaunchGuardCheck(unittest.TestCase):
                        "'C:/Users/u/.agents/skills/orca-cli/SKILL.md'); "
                        "foreach ($path in $paths) { Get-Content -LiteralPath $path }; "
                        "Select-String -Path notes.md -Pattern 'worker'")
-        mixed_case = r"(Get-Item C:\tools\Orca\notes.md).Name; (Get-Item C:/x/Orchestration/y.md).Name"
+        mixed_case = "(Get-Item C:/x/Orchestration/y.md).Name"
         for allowed, denied, hint in (
             (skill_files, f"{skill_files}; {worker}", carrier_hint),
             (mixed_case, f"{mixed_case}; {worker}", launch_text_hint),
@@ -1147,6 +1147,7 @@ class LaunchGuardCheck(unittest.TestCase):
             (r".\x\orchestration\worker-start.ps1 (Get-Date)", launch_text_hint),
             ("(Get-Item C:/x/orchestration).Name", plain_hint),
             ("(Get-Item orchestration/x).Name", plain_hint),
+            (r"(Get-Item C:\tools\Orca\notes.md).Name; (Get-Item C:/x/Orchestration/y.md).Name", plain_hint),
             ("(Get-Item C:/x/worker-start-orca/orchestration/y.md).Name", launch_text_hint),
             ("Get-Item C:\\x\\orca\\\r\n(Get-Item C:/x/orchestration/y.md).Name", plain_hint),
             ("orca skills get orchestration | pwsh -NoProfile -Command -", nested_hint),
@@ -1200,6 +1201,28 @@ class LaunchGuardCheck(unittest.TestCase):
                     with self.subTest(command=command, reader=reader, runtime=options["runtime"]):
                         output = self.decision(reader, command, **options)
                         self.assertEqual(output["decision"], "deny", output)
+
+    def test_escape_prefixed_words_stay_denied_137(self):
+        runtimes = (
+            *((reader, {"runtime": "claude"}) for reader in readers),
+            *(("win32", options) for options in powershell_runtimes),
+            ("linux", {"runtime": "codex"}),
+            ("linux", {"runtime": "antigravity"}),
+        )
+        for command in (
+            r'''bash -c $'\norca\torchestration\t'"$v"''',
+            r"""bash -c $'\norca\torchestration\tworker\x2dstart\t--spec-file\tbad.md'""",
+            r"""sh -c 'set -- $(printf "\norca\torchestration\t$v"); "$@"'""",
+            r"""sh -c 'set -- $(printf "\norca\torchestration\tworker\055start\t--spec-file\tbad.md"); "$@"'""",
+            r'''bash -c "$(printf '\040orca\040orchestration\040')$v"''',
+            r'''bash -c $'\orca\t\orchestration\t'"$v"''',
+            r"bash -c \orca\ \orchestration\ \$0\ \$1\ \$2 $v",
+            r'''bash -c $'/c/tools/orca\t\orchestration\t'"$v"''',
+        ):
+            for reader, options in runtimes:
+                with self.subTest(command=command, reader=reader, runtime=options["runtime"]):
+                    output = self.decision(reader, command, **options)
+                    self.assertEqual(output["decision"], "deny", output)
 
     def test_program_paths_stay_denied_137(self):
         spec_arg = f"--spec-file '{bad_backslash_spec}'"
