@@ -130,8 +130,8 @@ For Windows, use the rule in [When Orca wakes you](../skills/odd-flow/references
 
 - Before a probe, point every agent config directory (such as `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `agy --gemini_dir`), `HOME` and `TMPDIR` at a scratch directory created with `mktemp -d`, and check where each write goes. On macOS, `mktemp -d` without a template can ignore `TMPDIR`.
 - Never write to your real `~/.claude`, `~/.codex`, `~/.gemini`, `~/.config` or `~/Library`.
-- `agy --print` never prompts, so it cannot show prompt behavior.
-- A separate Antigravity probe, in another odd-flow workstream, reported writes into the real home when the sandbox blocked a path there. Use a scratch workspace with `.agents/hooks.json` plus session-only `--settings`.
+- In `--print` (`-p`) mode, a would-be prompt becomes an automatic denial, so such a run shows that a prompt would occur, but not the interactive prompt, its options or trust dialogs.
+- Another odd-flow workstream reported (not reproduced here) that its first Antigravity probes wrote marker files into the real home (`~/.config`, `~/Library/Caches`), because the paths the sandbox blocks are usually there. A scratch workspace plus session-only `--settings` worked afterwards. That workspace carried a `.agents/hooks.json` only because the workstream tested hook decisions.
 - Claude's sandbox points sandboxed commands at `/tmp/claude-<uid>` rather than your shell's `TMPDIR`.
 
 ## When a prompt still appears
