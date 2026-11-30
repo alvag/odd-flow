@@ -1174,6 +1174,33 @@ class LaunchGuardCheck(unittest.TestCase):
             with self.subTest(command=continued, reader=reader):
                 self.deny(reader, continued, verb_hint, runtime="claude")
 
+    def test_delimited_segments_stay_denied_137(self):
+        spec_arg = "--spec-file,C:/tmp/bad.md"
+        cmd_lines = (
+            rf"cmd /c C:\tools\orca.cmd,orchestration,worker^-start,{spec_arg}",
+            r"cmd /c C:\tools\orca.cmd=orchestration=worker^-start=--spec-file=C:/tmp/bad.md",
+            rf"cmd /c C:\tools\orca.cmd,orchestration,task^-create,{spec_arg}",
+            rf"cmd /c C:\tools\orca.cmd,orchestration,%v%,{spec_arg}",
+            rf"cmd /c C:\tools\orca,orchestration,worker^-start,{spec_arg}",
+            rf'cmd.exe /c "C:\tools\orca.cmd,orchestration,worker^-start,{spec_arg}"',
+        )
+        split_verbs = (
+            "(Get-Item C:/x/worker^-start-orca/orchestration/y.md).Name",
+            r"(Get-Item C:/x/worker\-start-orca/orchestration/y.md).Name",
+        )
+        non_ascii = "(Get-Item C:/x/orche\u017ftration/y.md).Name"
+        bash_runtimes = tuple((reader, {"runtime": "claude"}) for reader in readers)
+        windows_runtimes = tuple(("win32", options) for options in powershell_runtimes)
+        for commands, runtimes in (
+            (cmd_lines, bash_runtimes + windows_runtimes),
+            ((*split_verbs, non_ascii), windows_runtimes),
+        ):
+            for command in commands:
+                for reader, options in runtimes:
+                    with self.subTest(command=command, reader=reader, runtime=options["runtime"]):
+                        output = self.decision(reader, command, **options)
+                        self.assertEqual(output["decision"], "deny", output)
+
     def test_program_paths_stay_denied_137(self):
         spec_arg = f"--spec-file '{bad_backslash_spec}'"
         exe = rf"C:\tools\orca\orca.exe orchestration worker-start {spec_arg}"

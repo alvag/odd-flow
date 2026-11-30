@@ -47,11 +47,13 @@ RAW_LAUNCH = re.compile(r"(?<![\w-])orchestration(?:\s|\\\n)+(?:task-create|work
 ORCHESTRATION_ARG = re.compile(r"(?<![\w-])orchestration(?![\w-])", re.IGNORECASE)
 # Spellings of the launch words that start no launch: a directory segment that names them, or the
 # whole statement that prints the skill. A single | does not bound that statement because it feeds
-# the next command. A segment stops at expansions and separators, so none of them is masked. A
-# backslash before a newline continues the line, so it does not close a segment.
-PATH_SEGMENT_CHAR = r"""[^/\\\s'"`$(){};|&<>]"""
+# the next command. A segment holds only the listed ASCII characters, so no expansion, escape or
+# shell delimiter (cmd.exe also splits words on , and =) is masked. A backslash before a newline
+# continues the line, so it does not close a segment.
+PATH_SEGMENT_CHAR = r"[A-Za-z0-9._-]"
 ORCHESTRATION_DECOY = re.compile(
-    rf"(?<=[/\\]){PATH_SEGMENT_CHAR}*(?i:orca|orchestration){PATH_SEGMENT_CHAR}*(?=/|\\(?!\r?\n))|"
+    # The a flag keeps case folding from matching non-ASCII lookalikes such as the long s.
+    rf"(?<=[/\\]){PATH_SEGMENT_CHAR}*(?ai:orca|orchestration){PATH_SEGMENT_CHAR}*(?=/|\\(?!\r?\n))|"
     r"(?:\A|(?<=[;\n])|(?<=&&)|(?<=\|\|))[ \t]*orca skills get orchestration"
     r"(?=[ \t]*(?:\Z|[;<>]|\r?\n|&&|\|\|)|[ \t]+[0-9*]>)"
 )
@@ -1067,14 +1069,16 @@ def codex_spawn_prompt(tool_input):
 
 def names_only_decoys(command):
     """Whether the line shows no launch verb, and no scope word or evaluator outside the decoys."""
+    unmasked = command.casefold()
     masked = ORCHESTRATION_DECOY.sub("", command).casefold()
     # Quotes, escapes and line continuations can split a word that the shell still joins, as in or\ca.
-    joined = masked.replace("\\\n", "").translate(SHELL_QUOTING)
+    unmasked_joined, masked_joined = (text.replace("\\\n", "").translate(SHELL_QUOTING)
+                                      for text in (unmasked, masked))
     # A launch verb counts even inside a masked segment.
-    return not any(verb in command.casefold() for verb in LAUNCHES) and not any(
+    return not any(verb in text for text in (unmasked, unmasked_joined) for verb in LAUNCHES) and not any(
         any(word in text for word in ("orchestration", "orca", *LAUNCHES))
         or EVAL_COMMANDS.intersection(re.findall(r"[\w-]+", text))
-        for text in (masked, joined)
+        for text in (masked, masked_joined)
     )
 
 
