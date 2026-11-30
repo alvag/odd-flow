@@ -6,6 +6,7 @@ import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promi
 import { fileURLToPath } from 'node:url'
 import type { HostMethods } from 'orca/host'
 import { assert, hostError, mockHost, mountWorker, type MockHostOptions } from 'orca/testing'
+import type { OrcaWorkerApi } from 'orca/worker'
 import * as main from './worker'
 import type { Agent, State } from './protocol'
 
@@ -70,7 +71,8 @@ async function fixture(
   settings: MockHostOptions['settings'],
   agents: ReturnType<typeof agent>[],
   options: Partial<import('./worker').WorkerOptions> = {},
-  results: MockHostOptions['results'] = { 'agents.list': { agents } }
+  results: MockHostOptions['results'] = { 'agents.list': { agents } },
+  double: (api: OrcaWorkerApi) => OrcaWorkerApi = (api) => api
 ) {
   const host = mockHost({
     capabilities: ['agent:read', 'workspace:read', 'settings:own'],
@@ -84,9 +86,17 @@ async function fixture(
   let stop: (() => void) | undefined
   const activate = main.createWorker({ ...defaults, ...options })
   return mountWorker({
-    default: (api) => { stop = activate(api) },
+    default: (api) => { stop = activate(double(api)) },
     deactivate: () => stop?.()
   }, { host })
+}
+
+// mockHost rejects blank session IDs, so this answers agents.list without its schema check.
+function uncheckedAgentList(orca: OrcaWorkerApi, list: () => HostMethods['agents.list']['result']): OrcaWorkerApi {
+  const call = ((method, ...args) => method === 'agents.list'
+    ? Promise.resolve(list())
+    : orca.host.call(method, ...args)) as OrcaWorkerApi['host']['call']
+  return { ...orca, host: { ...orca.host, call } }
 }
 
 async function temp(t: { after: (cleanup: () => Promise<void>) => void }): Promise<string> {
@@ -1895,7 +1905,8 @@ async function sessionDashboardFixture(
   tasks: {
     id: string; seconds: number; spec?: string; finished?: boolean; attention?: string[]; dispatchState?: string | null
   }[] = [],
-  failingCommand?: 'task-list' | 'worker-list'
+  failingCommand?: 'task-list' | 'worker-list',
+  allowBlankSessionIds = false
 ) {
   const root = await temp(t)
   let now = sessionSighting - 10_000
@@ -1904,6 +1915,7 @@ async function sessionDashboardFixture(
   let newerRuns = 0
   let refresh: (() => Promise<void>) | undefined
   t.mock.method(Date, 'now', () => now)
+  const listAgents = () => ({ agents: terminalPresent ? [agent('codex', sessionId)] : [] })
   const worker = await fixture({ profileScript: currentScript }, [], {
     scheduleRefresh: (callback) => {
       refresh = callback
@@ -1939,27 +1951,28 @@ async function sessionDashboardFixture(
       return cliOk({ workers: run === 'run' ? workers : [] })
     }
   }, {
-    'agents.list': () => ({ agents: terminalPresent ? [agent('codex', sessionId)] : [] }),
+    'agents.list': listAgents,
     'workspace.readContext': { workspaceId: 'focus', branch: 'main', displayName: 'Dashboard', terminals: [{ id: 'codex' }] },
     'workspace.list': {
       workspaces: [{ id: 'focus', kind: 'worktree', name: 'Dashboard', path: root, branch: 'main', hostId: 'local' }],
       truncated: false
     }
-  })
+  }, allowBlankSessionIds ? (api) => uncheckedAgentList(api, listAgents) : undefined)
   t.after(() => worker.deactivate())
   return {
     root,
     dashboard: async () => (await worker.request('state')).dashboards?.codex,
     addNewerRuns: (count: number) => { newerRuns = count },
+    readAs: (id: string, elapsed: number) => {
+      sessionId = id
+      now = sessionSighting + elapsed
+      return worker.request('state')
+    },
     switchSession: async (terminalDisappears = false) => {
       await worker.request('state')
       now = sessionSighting + 500
       await refresh?.()
       now += 10_000
-      sessionId = ''
-      await refresh?.()
-      sessionId = '  '
-      await refresh?.()
       sessionId = null
       await refresh?.()
       if (terminalDisappears) {
@@ -2018,6 +2031,21 @@ test('keeps session sightings for live blank terminals but forgets absent termin
     assert.equal((await session.dashboard())?.current?.objective, 'Dashboard work')
   })
 })
+
+for (const [label, blank] of [['an empty', ''], ['a whitespace', '  ']] as const) {
+  test(`keeps the last session sighting through ${label} session ID`, async (t) => {
+    const session = await sessionDashboardFixture(t, -1, [
+      { id: 'before-sighting', seconds: -1, finished: true }, { id: 'after-sighting', seconds: 5, finished: true }
+    ], undefined, true)
+    await session.readAs('session-a', 500)
+    const unreported = await session.readAs(blank, 10_500)
+    assert.equal(unreported.error, undefined)
+    assert.deepEqual(unreported.agents.map(({ sessionId, reason }) => [sessionId, reason]),
+      [[blank, 'No session ID reported.']])
+    const switched = await session.readAs('session-b', 20_500)
+    assert.deepEqual(switched.dashboards?.codex.workers.map(({ dispatchId }) => dispatchId), ['after-sighting'])
+  })
+}
 
 test('hides a run created before the old session was last seen by a status refresh', async (t) => {
   const session = await sessionDashboardFixture(t, -1)
