@@ -6,8 +6,9 @@ import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promi
 import { fileURLToPath } from 'node:url'
 import type { HostMethods } from 'orca/host'
 import { assert, hostError, mockHost, mountWorker, type MockHostOptions } from 'orca/testing'
+import type { OrcaWorkerApi } from 'orca/worker'
 import * as main from './worker'
-import type { Agent } from './protocol'
+import type { Agent, State } from './protocol'
 
 const keys = {
   CLAUDE_CODE_SESSION_ID: 'parent-claude',
@@ -70,7 +71,8 @@ async function fixture(
   settings: MockHostOptions['settings'],
   agents: ReturnType<typeof agent>[],
   options: Partial<import('./worker').WorkerOptions> = {},
-  results: MockHostOptions['results'] = { 'agents.list': { agents } }
+  results: MockHostOptions['results'] = { 'agents.list': { agents } },
+  double: (api: OrcaWorkerApi) => OrcaWorkerApi = (api) => api
 ) {
   const host = mockHost({
     capabilities: ['agent:read', 'workspace:read', 'settings:own'],
@@ -84,9 +86,17 @@ async function fixture(
   let stop: (() => void) | undefined
   const activate = main.createWorker({ ...defaults, ...options })
   return mountWorker({
-    default: (api) => { stop = activate(api) },
+    default: (api) => { stop = activate(double(api)) },
     deactivate: () => stop?.()
   }, { host })
+}
+
+// mockHost rejects blank session IDs, so this answers agents.list without its schema check.
+function uncheckedAgentList(orca: OrcaWorkerApi, list: () => HostMethods['agents.list']['result']): OrcaWorkerApi {
+  const call = ((method, ...args) => method === 'agents.list'
+    ? Promise.resolve(list())
+    : orca.host.call(method, ...args)) as OrcaWorkerApi['host']['call']
+  return { ...orca, host: { ...orca.host, call } }
 }
 
 async function temp(t: { after: (cleanup: () => Promise<void>) => void }): Promise<string> {
@@ -1090,6 +1100,148 @@ test('Open ODD Flow panel settles after three status reads despite overlapping e
   }
 })
 
+const realTimeout = setTimeout
+// A panel read runs after its event refresh settles, so give it real time even while timers are mocked.
+const panelReads = () => new Promise<void>((resolve) => { realTimeout(resolve, 50) })
+
+function postedModes(posts: readonly { payload?: unknown }[]) {
+  return posts.map(({ payload }) => ((payload as State).agents[0].odd as { mode?: string }).mode)
+}
+
+test('posts one state per throttle window to a loaded panel and stops at deactivation', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let rows = [agent('codex')]
+  const fixture = await controlsFixture(() => rows)
+  const { worker } = fixture
+  async function burst() {
+    for (let index = 0; index < 20; index++) await worker.emit('agent.status.changed', agentEvent)
+    await panelReads()
+  }
+  try {
+    await burst()
+    assert.deepEqual(worker.posts, [], 'no panel has loaded')
+    await worker.request('state')
+    await burst()
+    assert.equal(worker.posts.length, 1)
+    rows = [agent('codex'), agent('antigravity')]
+    await burst()
+    assert.equal(worker.posts.length, 1, 'a post inside the window waits')
+    t.mock.timers.tick(250)
+    assert.equal(worker.posts.length, 2)
+    assert.deepEqual(worker.posts[1], { event: 'state', payload: await worker.request('state') })
+    t.mock.timers.tick(250)
+    assert.equal(worker.posts.length, 2)
+    await burst()
+    assert.equal(worker.posts.length, 3)
+    await burst()
+    await worker.deactivate()
+    t.mock.timers.tick(250)
+    assert.equal(worker.posts.length, 3)
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('does not post a panel read that began before a mutation, and posts the changed state', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let mode = 'organic'
+  let hold = false
+  let started!: () => void
+  let release!: () => void
+  const startedRead = new Promise<void>((resolve) => { started = resolve })
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  const fixture = await controlsFixture(() => [agent('codex')], {
+    run: async (argv) => {
+      if (argv[2] === 'session-mode') { mode = argv[3]; return { stdout: '', stderr: '' } }
+      if (argv[2] === 'show') return { stdout: JSON.stringify({ ...show, mode }), stderr: '' }
+      // Only a panel read lists profiles, and it starts the list before its Show.
+      if (hold) {
+        hold = false
+        started()
+        await gate
+      }
+      return { stdout: JSON.stringify(list), stderr: '' }
+    }
+  })
+  const { worker } = fixture
+  try {
+    await worker.request('state')
+    hold = true
+    await worker.emit('agent.status.changed', agentEvent)
+    await startedRead
+    await worker.request('sessionMode', { agent: 'codex', sessionId: 'codex', mode: 'full-delegation' })
+    release()
+    await panelReads()
+    t.mock.timers.tick(250)
+    assert.deepEqual(postedModes(worker.posts), ['full-delegation'])
+  } finally {
+    release()
+    await worker.deactivate()
+  }
+})
+
+test('drops a state waiting for the throttle window when a mutation finishes', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let mode = 'organic'
+  const fixture = await controlsFixture(() => [agent('codex')], {
+    run: async (argv) => {
+      if (argv[2] === 'list') return { stdout: JSON.stringify(list), stderr: '' }
+      if (argv[2] === 'session-mode') { mode = argv[3]; return { stdout: '', stderr: '' } }
+      return { stdout: JSON.stringify({ ...show, mode }), stderr: '' }
+    }
+  })
+  const { worker } = fixture
+  try {
+    await worker.request('state')
+    for (let read = 0; read < 2; read++) {
+      await worker.emit('agent.status.changed', agentEvent)
+      await panelReads()
+    }
+    assert.deepEqual(postedModes(worker.posts), ['organic'])
+    await worker.request('sessionMode', { agent: 'codex', sessionId: 'codex', mode: 'full-delegation' })
+    await panelReads()
+    t.mock.timers.tick(250)
+    assert.deepEqual(postedModes(worker.posts), ['organic', 'full-delegation'])
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('updates the status bar while a panel read is pending', { timeout: 5000 }, async () => {
+  let rows = [agent('codex')]
+  let hold = false
+  let started!: () => void
+  let release!: () => void
+  const startedRead = new Promise<void>((resolve) => { started = resolve })
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  const fixture = await controlsFixture(() => rows, {
+    run: async (argv, env) => {
+      if (hold && argv[2] === 'list') {
+        started()
+        await gate
+      }
+      return fakeRun(argv, env)
+    }
+  })
+  const { worker } = fixture
+  try {
+    await worker.request('state')
+    hold = true
+    await worker.emit('agent.status.changed', agentEvent)
+    await startedRead
+    await panelReads()
+    assert.equal(fixture.status()?.text, 'odd: test · organic')
+    rows = [agent('codex'), agent('antigravity')]
+    await worker.emit('agent.status.changed', agentEvent)
+    await panelReads()
+    assert.equal(fixture.status()?.text, 'odd: 2 sessions')
+    assert.deepEqual(worker.posts, [])
+  } finally {
+    release()
+    await worker.deactivate()
+  }
+})
+
 test('logs a background refresh rejection without rejecting the event or leaking error details', async () => {
   const failure = Object.defineProperty(new Error('Host read failed.'), 'stderr', {
     get: () => { throw new Error('Private refresh failure details.') }
@@ -1822,7 +1974,8 @@ async function sessionDashboardFixture(
   tasks: {
     id: string; seconds: number; spec?: string; finished?: boolean; attention?: string[]; dispatchState?: string | null
   }[] = [],
-  failingCommand?: 'task-list' | 'worker-list'
+  failingCommand?: 'task-list' | 'worker-list',
+  allowBlankSessionIds = false
 ) {
   const root = await temp(t)
   let now = sessionSighting - 10_000
@@ -1831,6 +1984,7 @@ async function sessionDashboardFixture(
   let newerRuns = 0
   let refresh: (() => Promise<void>) | undefined
   t.mock.method(Date, 'now', () => now)
+  const listAgents = () => ({ agents: terminalPresent ? [agent('codex', sessionId)] : [] })
   const worker = await fixture({ profileScript: currentScript }, [], {
     scheduleRefresh: (callback) => {
       refresh = callback
@@ -1866,27 +2020,28 @@ async function sessionDashboardFixture(
       return cliOk({ workers: run === 'run' ? workers : [] })
     }
   }, {
-    'agents.list': () => ({ agents: terminalPresent ? [agent('codex', sessionId)] : [] }),
+    'agents.list': listAgents,
     'workspace.readContext': { workspaceId: 'focus', branch: 'main', displayName: 'Dashboard', terminals: [{ id: 'codex' }] },
     'workspace.list': {
       workspaces: [{ id: 'focus', kind: 'worktree', name: 'Dashboard', path: root, branch: 'main', hostId: 'local' }],
       truncated: false
     }
-  })
+  }, allowBlankSessionIds ? (api) => uncheckedAgentList(api, listAgents) : undefined)
   t.after(() => worker.deactivate())
   return {
     root,
     dashboard: async () => (await worker.request('state')).dashboards?.codex,
     addNewerRuns: (count: number) => { newerRuns = count },
+    readAs: (id: string, elapsed: number) => {
+      sessionId = id
+      now = sessionSighting + elapsed
+      return worker.request('state')
+    },
     switchSession: async (terminalDisappears = false) => {
       await worker.request('state')
       now = sessionSighting + 500
       await refresh?.()
       now += 10_000
-      sessionId = ''
-      await refresh?.()
-      sessionId = '  '
-      await refresh?.()
       sessionId = null
       await refresh?.()
       if (terminalDisappears) {
@@ -1945,6 +2100,21 @@ test('keeps session sightings for live blank terminals but forgets absent termin
     assert.equal((await session.dashboard())?.current?.objective, 'Dashboard work')
   })
 })
+
+for (const [label, blank] of [['an empty', ''], ['a whitespace', '  ']] as const) {
+  test(`keeps the last session sighting through ${label} session ID`, async (t) => {
+    const session = await sessionDashboardFixture(t, -1, [
+      { id: 'before-sighting', seconds: -1, finished: true }, { id: 'after-sighting', seconds: 5, finished: true }
+    ], undefined, true)
+    await session.readAs('session-a', 500)
+    const unreported = await session.readAs(blank, 10_500)
+    assert.equal(unreported.error, undefined)
+    assert.deepEqual(unreported.agents.map(({ sessionId, reason }) => [sessionId, reason]),
+      [[blank, 'No session ID reported.']])
+    const switched = await session.readAs('session-b', 20_500)
+    assert.deepEqual(switched.dashboards?.codex.workers.map(({ dispatchId }) => dispatchId), ['after-sighting'])
+  })
+}
 
 test('hides a run created before the old session was last seen by a status refresh', async (t) => {
   const session = await sessionDashboardFixture(t, -1)
@@ -2087,7 +2257,6 @@ test('notifies once after the status update when a worker starts needing attenti
   const cases: { state: Agent['state']; flag?: string; detail: string }[] = [
     { state: 'waiting', detail: ', waiting 5s' },
     { state: 'blocked', detail: ', blocked 5s' },
-    { state: 'working', flag: 'input', detail: ', needs input' },
     { state: 'working', flag: 'escalation', detail: ', escalated' }
   ]
   for (const { state, flag, detail } of cases) {
@@ -2117,6 +2286,25 @@ test('notifies once after the status update when a worker starts needing attenti
     } finally {
       await fixture.worker.deactivate()
     }
+  }
+})
+
+test('shows input attention in the status without sending a notification', async () => {
+  const row = { ...dispatched, state: 'working' as Agent['state'] }
+  let attention: string[] = []
+  const fixture = await controlsFixture(() => [agent('codex'), row], {
+    capabilities: notificationCapabilities,
+    runExecutable: async () => cliOk({ workers: [{ ...activeWorkerDispatch, attention }] })
+  })
+  try {
+    await fixture.tick()
+    attention = ['input']
+    await fixture.tick()
+    assert.equal(fixture.status()?.text, 'odd: ⚠ needs you')
+    assert.equal(fixture.status()?.tooltip, `${task.title} — claude/test`)
+    assert.equal(fixture.worker.host.callsOf('notifications.show').length, 0)
+  } finally {
+    await fixture.worker.deactivate()
   }
 })
 

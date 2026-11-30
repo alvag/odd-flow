@@ -98,4 +98,7 @@ declare module 'orca' {
     sessionMode: { input: SessionTarget & { mode: Mode }; output: MutationResult }
     clear: { input: SessionTarget; output: MutationResult }
   }
+  interface PluginPanelEvents {
+    state: State
+  }
 }

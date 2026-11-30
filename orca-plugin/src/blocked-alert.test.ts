@@ -22,11 +22,10 @@ test('formats a notification for each trigger without inventing a wait time', ()
     candidate('Review', { state: 'waiting', stateStartedAt: now - 5000 }),
     candidate('Build', { state: 'blocked', agent: 'codex', stateStartedAt: 0 }),
     candidate('', { state: 'blocked', stateStartedAt: Infinity }),
-    candidate('Draft', { state: 'working', attention: ['input'], stateStartedAt: 0 }),
     candidate('Deploy', { attention: ['input', 'escalation'] })
   ]
   for (const [index, body] of ['Review, waiting 5s', 'Build — codex, blocked 2m', 'Worker, blocked',
-    'Draft, needs input', 'Deploy, escalated'].entries()) {
+    'Deploy, escalated'].entries()) {
     assert.deepEqual(formatBlockedAlert(workers[index], now), { title: 'Worker needs you', body })
   }
 })
@@ -38,7 +37,7 @@ test('formats elapsed seconds, minutes, hours, and days and clamps future times'
   assert.equal(formatWaitDuration(undefined, now), '')
 })
 
-test('baselines existing waits, then alerts only on new waiting, blocked, input, or escalation', () => {
+test('baselines existing waits, then alerts only on new waiting, blocked, or escalation', () => {
   const tracker = createBlockedAlertTracker()
   const existing = candidate('Existing', { state: 'waiting', stateStartedAt: now - 5000 })
   assert.deepEqual(tracker.update([existing], now), [])
@@ -46,7 +45,7 @@ test('baselines existing waits, then alerts only on new waiting, blocked, input,
     candidate('Review', { state: 'waiting' }), candidate('Build', { state: 'blocked' }),
     candidate('Draft', { attention: ['input'] }), candidate('Deploy', { attention: ['escalation'] }),
     candidate('Working', { state: 'working' }), candidate('Done', { state: 'done' })
-  ], now).map(({ body }) => body), ['Review, waiting', 'Build, blocked', 'Draft, needs input', 'Deploy, escalated'])
+  ], now).map(({ body }) => body), ['Review, waiting', 'Build, blocked', 'Deploy, escalated'])
 })
 
 test('deduplicates a wait episode even if flags reorder or the wait grows longer', () => {
@@ -58,12 +57,21 @@ test('deduplicates a wait episode even if flags reorder or the wait grows longer
   assert.equal(tracker.update([{ ...wait, stateStartedAt: now }], now + 1000).length, 1)
 })
 
-test('keeps one episode when input attention turns into a timed wait and then clears', () => {
+test('alerts for a timed wait that follows silent input attention', () => {
   const tracker = createBlockedAlertTracker()
   tracker.update([], now)
   const input = candidate('Review', { state: 'working', attention: ['input'] })
   const wait = { ...input, state: 'waiting' as const, stateStartedAt: now - 5000 }
-  assert.equal(tracker.update([input], now).length, 1)
+  assert.deepEqual(tracker.update([input], now), [])
+  assert.equal(tracker.update([wait], now).length, 1)
+})
+
+test('keeps one episode when escalation turns into a timed wait and then clears', () => {
+  const tracker = createBlockedAlertTracker()
+  tracker.update([], now)
+  const escalated = candidate('Review', { state: 'working', attention: ['escalation'] })
+  const wait = { ...escalated, state: 'waiting' as const, stateStartedAt: now - 5000 }
+  assert.equal(tracker.update([escalated], now).length, 1)
   assert.deepEqual(tracker.update([wait], now), [])
   assert.deepEqual(tracker.update([{ ...wait, attention: [] }], now), [])
 })
@@ -120,17 +128,34 @@ test('contains notification failures and does not report errors after cancellati
   const controller = new AbortController()
   const notification = { title: 'Worker needs you', body: 'Build, blocked' }
   const errors: unknown[] = []
-  const denied = Object.assign(new Error('Denied'), { code: 'capability_denied' })
+  const failure = Object.assign(new Error('Unavailable'), { code: 'unavailable' })
   let attempts = 0
   const host: Parameters<typeof deliverBlockedAlerts>[0] = {
     has: () => true,
     call: async () => {
       if (++attempts === 2) controller.abort()
-      throw denied
+      throw failure
     }
   }
   const options = { signal: controller.signal, onError: (error: unknown) => { errors.push(error) } }
   await deliverBlockedAlerts(host, [notification, notification, notification], options)
   assert.equal(attempts, 2)
+  assert.deepEqual(errors, [failure])
+})
+
+test('stops a batch at a denied notification and reports it once', async () => {
+  const notification = { title: 'Worker needs you', body: 'Build, blocked' }
+  const errors: unknown[] = []
+  const denied = Object.assign(new Error('Denied'), { code: 'capability_denied' })
+  let attempts = 0
+  const host: Parameters<typeof deliverBlockedAlerts>[0] = {
+    has: () => true,
+    call: async () => {
+      attempts++
+      throw denied
+    }
+  }
+  await deliverBlockedAlerts(host, [notification, notification], { onError: (error) => { errors.push(error) } })
+  assert.equal(attempts, 1)
   assert.deepEqual(errors, [denied])
 })
