@@ -24,6 +24,7 @@ separately; see the [compatibility table](docs/compatibility.md).
 ### Fixed
 
 - The ODD Flow Orca plugin 0.2.3 panel no longer sends a request for each agent status or workspace event, which could exceed Orca's panel message limit. The plugin worker sends it throttled state updates, and the panel keeps the last state when a refresh is rate limited (#141).
+- The ODD Flow Orca plugin 0.2.3 no longer sends a desktop notification for `input` attention alone, because a worker's question goes to its parent session first; the panel and status bar still show it. When `notifications:show` is denied, it logs the failure once per refresh instead of once per worker (#118).
 - `tests/run.sh` reports suites that exit 77 as skipped and counts them in the summary; `tests/version-check.sh` and `tests/orca-catalog-paths-check.sh` exit 77 when git history is missing (#129). `profile.py` adds a terminal sandbox hint when reading `profiles.json` fails with `EPERM` (#114). The write and verify role texts give mutation evidence to the verify role (#128).
 - The Antigravity reinstall hint now includes the checkout path and appears for unreadable installs. The Windows pane docs cover nested Bash launches and the best-effort settle deadline, and the unreadable parent test label is fixed. Wider timing windows keep the Windows pane checks reliable under load. Explore workers report process spawn failures with sandbox EPERM as blocked and include the error instead of returning no output (#122, #124, #130).
 

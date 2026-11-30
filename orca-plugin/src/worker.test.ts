@@ -2160,7 +2160,6 @@ test('notifies once after the status update when a worker starts needing attenti
   const cases: { state: Agent['state']; flag?: string; detail: string }[] = [
     { state: 'waiting', detail: ', waiting 5s' },
     { state: 'blocked', detail: ', blocked 5s' },
-    { state: 'working', flag: 'input', detail: ', needs input' },
     { state: 'working', flag: 'escalation', detail: ', escalated' }
   ]
   for (const { state, flag, detail } of cases) {
@@ -2190,6 +2189,25 @@ test('notifies once after the status update when a worker starts needing attenti
     } finally {
       await fixture.worker.deactivate()
     }
+  }
+})
+
+test('shows input attention in the status without sending a notification', async () => {
+  const row = { ...dispatched, state: 'working' as Agent['state'] }
+  let attention: string[] = []
+  const fixture = await controlsFixture(() => [agent('codex'), row], {
+    capabilities: notificationCapabilities,
+    runExecutable: async () => cliOk({ workers: [{ ...activeWorkerDispatch, attention }] })
+  })
+  try {
+    await fixture.tick()
+    attention = ['input']
+    await fixture.tick()
+    assert.equal(fixture.status()?.text, 'odd: ⚠ needs you')
+    assert.equal(fixture.status()?.tooltip, `${task.title} — claude/test`)
+    assert.equal(fixture.worker.host.callsOf('notifications.show').length, 0)
+  } finally {
+    await fixture.worker.deactivate()
   }
 })
 
