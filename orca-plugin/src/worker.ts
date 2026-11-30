@@ -36,6 +36,7 @@ const PANEL_ID = 'odd-flow-profiles'
 const STATUS_ID = 'odd-flow-status'
 const STATUS_REFRESH_MS = 15_000
 const MAX_STATUS_REFRESH_ROUNDS = 3
+const PANEL_POST_INTERVAL_MS = 250
 // Orca's statusBar.update schema measures these limits in UTF-16 code units.
 const STATUS_TEXT_LIMIT = 64
 const STATUS_TOOLTIP_LIMIT = 256
@@ -816,6 +817,25 @@ export function createWorker({
     let panelOpenError: string | undefined
     let refreshing: Promise<void> | undefined
     let refreshAgain = false
+    let panelLoaded = false
+    let panelStateDue = false
+    let postWindow: ReturnType<typeof setTimeout> | undefined
+    let waitingState: State | undefined
+
+    // A state that arrives inside the window replaces the waiting one, which is posted when the window closes.
+    function postState(next: State) {
+      waitingState = next
+      if (!postWindow) flushState()
+    }
+
+    function flushState() {
+      const next = waitingState
+      waitingState = undefined
+      postWindow = undefined
+      if (!next) return
+      orca.panels.post('state', next)
+      postWindow = setTimeout(flushState, PANEL_POST_INTERVAL_MS)
+    }
 
     function refreshStatus(snapshot?: StatusSnapshot): Promise<void> {
       const { signal } = lifetime
@@ -829,9 +849,13 @@ export function createWorker({
         try {
           for (let round = 0; round < MAX_STATUS_REFRESH_ROUNDS; round++) {
             refreshAgain = false
-            const current = await (snapshot ?? readState(signal, false, false, true))
+            // A supplied snapshot already answers a request, so only a read made here is posted.
+            const forPanel = !snapshot && panelStateDue
+            if (forPanel) panelStateDue = false
+            const current = await (snapshot ?? readState(signal, forPanel, forPanel, true))
             snapshot = undefined
             if (signal.aborted) return
+            if (forPanel) postState(current.snapshot)
             const { activeDispatches } = current
             const { agents, error, workerCheckError } = current.snapshot
             const rows = coordinators(current.snapshot)
@@ -982,6 +1006,8 @@ export function createWorker({
         }
         await run(['-I', script.path, command, ...args], sessionEnv(cleanEnv, { agent, sessionId }), signal)
         const current = await readState(signal, true, !soleCoordinator, true)
+        // A refresh already running might have read the bindings before this change.
+        if (refreshing) panelStateDue = panelLoaded
         void refreshStatus(signal.aborted ? undefined : current)
         return { state: current.snapshot }
       } catch (cause) {
@@ -989,7 +1015,10 @@ export function createWorker({
       }
     }
 
-    orca.panels.handle('state', (_input, { signal }) => state(signal))
+    orca.panels.handle('state', (_input, { signal }) => {
+      panelLoaded = true
+      return state(signal)
+    })
     orca.panels.handle('use', (input, { signal }) => mutate('use', input, signal))
     orca.panels.handle('sessionMode', (input, { signal }) => mutate('session-mode', input, signal))
     orca.panels.handle('clear', (input, { signal }) => mutate('clear', input, signal))
@@ -1021,6 +1050,7 @@ export function createWorker({
         return `Switched odd-flow mode to ${mode}.`
       }))
     const refreshOnEvent = () => {
+      panelStateDue = panelLoaded
       void refreshStatus()
     }
     orca.events.on('agent.status.changed', refreshOnEvent)
@@ -1029,6 +1059,7 @@ export function createWorker({
     return () => {
       lifetime.abort()
       stopRefresh()
+      clearTimeout(postWindow)
     }
   }
 }

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import type { HostMethods } from 'orca/host'
 import { assert, hostError, mockHost, mountWorker, type MockHostOptions } from 'orca/testing'
 import * as main from './worker'
-import type { Agent } from './protocol'
+import type { Agent, State } from './protocol'
 
 const keys = {
   CLAUDE_CODE_SESSION_ID: 'parent-claude',
@@ -1087,6 +1087,79 @@ test('Open ODD Flow panel settles after three status reads despite overlapping e
     assert.equal(reads, 3)
   } finally {
     await fixture.worker.deactivate()
+  }
+})
+
+test('posts one state per throttle window to a loaded panel and stops at deactivation', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let rows = [agent('codex')]
+  const fixture = await controlsFixture(() => rows)
+  const { worker } = fixture
+  async function burst() {
+    for (let index = 0; index < 20; index++) await worker.emit('agent.status.changed', agentEvent)
+    await fixture.tick()
+  }
+  try {
+    await burst()
+    assert.deepEqual(worker.posts, [], 'no panel has loaded')
+    await worker.request('state')
+    await burst()
+    assert.equal(worker.posts.length, 1)
+    rows = [agent('codex'), agent('antigravity')]
+    await burst()
+    assert.equal(worker.posts.length, 1, 'a post inside the window waits')
+    t.mock.timers.tick(250)
+    assert.equal(worker.posts.length, 2)
+    assert.deepEqual(worker.posts[1], { event: 'state', payload: await worker.request('state') })
+    t.mock.timers.tick(250)
+    assert.equal(worker.posts.length, 2)
+    await burst()
+    assert.equal(worker.posts.length, 3)
+    await burst()
+    await worker.deactivate()
+    t.mock.timers.tick(250)
+    assert.equal(worker.posts.length, 3)
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('posts a fresh state after a mutation overtakes an event refresh', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let mode = 'organic'
+  let hold = false
+  let started!: () => void
+  let release!: () => void
+  const startedShow = new Promise<void>((resolve) => { started = resolve })
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  const fixture = await controlsFixture(() => [agent('codex')], {
+    run: async (argv) => {
+      if (argv[2] === 'list') return { stdout: JSON.stringify(list), stderr: '' }
+      if (argv[2] === 'session-mode') { mode = argv[3]; return { stdout: '', stderr: '' } }
+      const stdout = JSON.stringify({ ...show, mode })
+      if (hold) {
+        hold = false
+        started()
+        await gate
+      }
+      return { stdout, stderr: '' }
+    }
+  })
+  const { worker } = fixture
+  try {
+    await worker.request('state')
+    hold = true
+    await worker.emit('agent.status.changed', agentEvent)
+    await startedShow
+    await worker.request('sessionMode', { agent: 'codex', sessionId: 'codex', mode: 'full-delegation' })
+    release()
+    await fixture.tick()
+    t.mock.timers.tick(250)
+    const last = worker.posts.at(-1)?.payload as State | undefined
+    assert.equal((last?.agents[0].odd as { mode?: string } | undefined)?.mode, 'full-delegation')
+  } finally {
+    release()
+    await worker.deactivate()
   }
 })
 

@@ -279,8 +279,10 @@ Each coordinator's dashboard starts with **Needs you** when the session is
 blocked or an active worker is waiting, blocked, has a pending question, or
 has escalated. An idle or turn-finished session instead shows **waiting for you** on its session
 card. The card also shows the effective profile, role routing, and mode, with
-their sources. It refreshes on agent status and workspace changes. Use
-**Refresh** to re-read values on demand.
+their sources. The panel reads this state when it loads. On agent status
+and workspace changes, the plugin worker refreshes it and sends the panel at
+most one update every 250 ms. Use **Refresh** to re-read values on demand.
+If Orca rate limits a refresh, the panel keeps showing the last state.
 
 **Feature tasks** shows progress for the feature document owned by the
 session (whose tasks most recently cite it), or an unowned document on the

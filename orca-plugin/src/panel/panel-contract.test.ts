@@ -105,11 +105,15 @@ function base(): State {
 function host(h: Record<string, (i: unknown) => unknown>) {
   const calls: [string, unknown][] = []
   const subs = new Map<string, Set<(p: unknown) => unknown>>()
+  const posted = new Map<string, Set<(s: State) => void>>()
   const fh: FrameHost = {
     on: ((e: string, fn: (p: unknown) => unknown) => { const s = subs.get(e) ?? new Set(); s.add(fn); subs.set(e, s); return { dispose: () => s.delete(fn) } }) as FrameHost['on'],
-    plugin: { request: (async (n: string, i?: unknown) => { calls.push([n, i]); return h[n](i) }) as FrameHost['plugin']['request'] } as FrameHost['plugin']
+    plugin: {
+      request: (async (n: string, i?: unknown) => { calls.push([n, i]); return h[n](i) }) as FrameHost['plugin']['request'],
+      on: ((e: string, fn: (s: State) => void) => { const s = posted.get(e) ?? new Set(); s.add(fn); posted.set(e, s); return { dispose: () => s.delete(fn) } }) as FrameHost['plugin']['on']
+    }
   }
-  return { fh, calls, subs, emit: async (e: string, p: unknown) => { for (const f of subs.get(e) ?? []) await f(p) } }
+  return { fh, calls, subs, posted, emit: async (e: string, p: unknown) => { for (const f of subs.get(e) ?? []) await f(p) } }
 }
 const tgt = (ds: Record<string, string>, extra: Record<string, unknown> = {}) => ({ ...extra, closest: (sel: string) => sel.startsWith('[data-action') ? { dataset: ds, ...extra } : null })
 
@@ -159,13 +163,12 @@ test('contract: host events and theme', async () => {
   await p.settled()
   const n = () => h.calls.filter(([x]) => x === 'state').length
   assert.equal(n(), 1)
-  await h.emit('agent.status.changed', {}); await p.settled(); assert.equal(n(), 2)
-  await h.emit('workspace.changed', {}); await p.settled(); assert.equal(n(), 3)
   const w = root.writes
-  await h.emit('theme', { colorScheme: 'light' }); assert.equal(n(), 3); assert.ok(root.writes > w, 'theme redraws')
-  assert.deepEqual([...h.subs.keys()].sort(), ['agent.status.changed', 'theme', 'workspace.changed'])
+  await h.emit('theme', { colorScheme: 'light' }); assert.equal(n(), 1); assert.ok(root.writes > w, 'theme redraws')
+  assert.deepEqual([...h.subs.keys()], ['theme'])
+  assert.deepEqual([...h.posted.keys()], ['state'])
   p.dispose()
-  assert.equal([...h.subs.values()].reduce((a, s) => a + s.size, 0), 0)
+  assert.equal([...h.subs.values(), ...h.posted.values()].reduce((a, s) => a + s.size, 0), 0)
   assert.equal(root.ls.get('click')?.length ?? 0, 0)
 })
 
