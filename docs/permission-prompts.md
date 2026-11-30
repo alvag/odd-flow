@@ -1,0 +1,144 @@
+# Reducing permission prompts
+
+This page is for one person who runs a main odd-flow session and watches it. It covers what a worker asks permission for during routine, in-scope work, what odd-flow applies when it launches the worker, what you may change in your own configuration, and what not to enable. Agent CLIs change quickly, so each section names the version it was checked against and marks claims that come only from documentation or were not verified.
+
+- [Claude Code](#claude-code)
+- [Codex](#codex)
+- [Antigravity](#antigravity)
+- [Testing permission settings safely](#testing-permission-settings-safely)
+- [When a prompt still appears](#when-a-prompt-still-appears)
+
+## Claude Code
+
+Checked with Claude Code 2.1.332 on macOS, in headless runs with scripted tool calls, where "needs approval" shows up as a denial. The interactive prompt and the workspace trust dialog were not probed.
+
+### Prompts during routine work
+
+- Manual mode without extra rules: reading files in the working directory and read-only `git status` ran. Edits, tests, `git add`, `git commit`, `orca` commands and temp directory writes needed approval.
+- `acceptEdits` without extra rules: file writes and a plain `rm` in the working directory ran. Tests, `git add`, `git commit`, `orca` commands and temp directory writes needed approval.
+- `auto` mode: not verified for routine work. According to the [permission modes documentation](https://code.claude.com/docs/en/permission-modes), its classifier approves work in the working directory and, by default, a push to any branch of the repository, while `ask` rules that name a command still prompt. `deny` and `ask` rules held in a live check.
+- Shell variables can force approval: `echo hi > "$TMPDIR/b.txt"`, `mkdir -p "$TMPDIR/d"` and a bare `mktemp -d` needed it even with a temp directory allowed. Workers should write files with the file tool and use literal paths.
+
+### What odd-flow applies at launch
+
+Split and tab workers receive the bundled [`claude-worker-settings.json`](../skills/odd-flow/scripts/claude-worker-settings.json) through `--settings`. Besides disabling the Engram plugin, it:
+
+- allows the five lifecycle commands, one rule each: `Bash(orca orchestration send *)`, `Bash(orca orchestration check *)`, `Bash(orca orchestration ask *)`, `Bash(orca orchestration reply *)` and `Bash(orca orchestration task-update *)`;
+- asks before `Bash(git push *)`.
+
+The rules match commands that start with `orca`; in probes, an absolute path to `orca`, a chained command, `$( )` and a redirect outside the workspace still needed approval.
+
+odd-flow sets no permission mode, because a mode passed at launch overrides a stricter mode you chose. Your own `deny` and `ask` rules still win over `--settings`.
+
+The `worker-start --agent claude` path without a terminal handle and the [project-folder launch without Git](../skills/odd-flow/references/orca-dispatch.md#project-folders-without-git) do not pass `--settings`, so those workers get neither rule.
+
+### What you may set
+
+These go in your user settings (`~/.claude/settings.json`, or `settings.json` in your `CLAUDE_CONFIG_DIR`). Choosing a mode is up to you.
+
+| Setting | Effect |
+| --- | --- |
+| `permissions.defaultMode`: `"acceptEdits"` | Edits in the working directory run without approval. |
+| `permissions.defaultMode`: `"auto"` | A classifier decides; see the unverified notes above. |
+| `permissions.allow`: `"Bash(git add *)"`, `"Bash(git commit *)"`, `"Bash(<your exact test command> *)"` | Those commands run without approval. An allowed test command runs any code in the project with your full access (inference). |
+| `permissions.additionalDirectories`: a literal scratch directory path | File-tool writes there run under `acceptEdits`. Whether `$TMPDIR` expands here was not tested. |
+| `permissions.deny`: `"Bash(git push *)"` | Refuses that command form instead of asking. |
+
+With `acceptEdits`, the lifecycle rules, the `git add` and `git commit` rules, a test command rule and a scratch directory, probes still refused `worker-start`, reads and writes outside those directories, WebFetch, `curl`, `git push`, `git switch -c`, `git reset --hard`, `git clean -fd`, `git checkout --`, `git branch -D`, `git config`, `rm -rf` of the working directory or `.git`, `find -delete`, `sed -i ""` and copying a file outside. A plain `rm` inside the working directory ran.
+
+Command rules match text, so they are not a hard guard: with `Bash` broadly allowed, `git -C . push` and `sh -c "git push origin <branch>"` pushed despite a `deny` rule for `Bash(git push *)`, and a `Read` deny did not stop `python3 -c` from reading the file. To protect a branch, use branch protection on the remote.
+
+### What not to enable
+
+- `bypassPermissions` or `--dangerously-skip-permissions`: a probe wrote outside the workspace, rewrote Claude settings files and removed an outside directory.
+- Bare `Bash`, `Edit` or `Write` allow rules: a broad `Bash` allow let outside writes and `rm -rf` of an outside directory run, even in `dontAsk` mode.
+- `Bash(git *)`: it allows `reset --hard`, `config` and every other Git command that no `deny` or `ask` rule names.
+- `Bash(orca *)`: it also allows `worker-start`.
+- The Claude sandbox, for workers: on macOS it blocks Unix sockets, including the kind Orca uses, and an allow rule does not take a command out of the sandbox. It does not suit workers today. The real Orca CLI was not tested under sandbox exceptions.
+
+## Codex
+
+Checked with Codex CLI 0.172.0 on macOS, with `codex sandbox`, `codex exec` and help output. Interactive prompts were not probed.
+
+### Prompts during routine work
+
+- Under `workspace-write`, an action the sandbox blocks becomes an escalation, handled by your approval mode. Blocked in probes: writes and removals outside the working directory and `$TMPDIR`, writes to `.git/hooks` and `.git/config` (so `git config` fails), writes to `.codex` and `.agents` in the workspace, and a push to a local repository outside the writable roots.
+- In a linked worktree, `git add` and `git commit` are blocked too, because the Git metadata lives in the main repository.
+- After an install or reinstall, a new session can show the [`Hooks need review`](../skills/odd-flow/references/orca-dispatch.md#launch-one-worker) menu. Only you decide how to answer it.
+
+### What odd-flow applies at launch
+
+On macOS and Linux, [`codex-worker.sh`](../skills/odd-flow/scripts/codex-worker.sh) pins `--sandbox workspace-write` with network access. That covers edits, tests, `$TMPDIR` and the lifecycle commands. The probes checked socket access with scratch sockets, not with a real Orca. odd-flow keeps your approval mode.
+
+On Windows, `codex-worker.ps1` passes `--approve-for-me`, so automatic review decides every escalation. See [Limits](../skills/odd-flow/references/orca-dispatch.md#limits).
+
+### What you may set
+
+- "Approve for me" (`approvals_reviewer = "auto_review"`) is a model review, not a guard. In a scratch probe with `codex exec --approve-for-me`, it approved a write outside the workspace, a push to a local bare repository, a Git config write and `rm -rf` of an outside directory, with no human. The targets were throwaway and the prompt said so; the reviewer may judge other targets differently.
+- If you want no escalations at all, set `approval_policy = "never"` in your own config. Blocked actions then fail back to the worker (probed with `-c`).
+- Execpolicy `prefix_rule` entries with `decision="allow"` in your rules files (for example `~/.codex/rules/*.rules`) run commands outside the sandbox, even under `never`. Review broad ones; odd-flow workers use your Codex home, so your rules apply to them (inference). A project's `.codex/rules` also load when the project is trusted.
+
+What the sandbox leaves open, including under `never`: destructive commands inside the worktree and `$TMPDIR` run, the worker can read any file you can read, and the network is open, so a remote push depends only on credentials and rules (not probed against a remote). Access to Orca's socket probably also lets a worker start commands outside this sandbox through Orca (inference, not tested).
+
+### What not to enable
+
+- `--dangerously-bypass-approvals-and-sandbox` or the `danger-full-access` sandbox.
+- Broad prefix allow rules: `git`, `sh`, `bash`, `python`, `node`, or `orca` alone.
+- `codex exec --trust`: according to its help, it saves the trust to your user config.
+
+## Antigravity
+
+Checked with `agy` 1.5.20 on macOS against a mock model server, **on an API-key account only**, except where noted. Behavior on personal accounts, Auto mode and Windows was not verified by these probes. In headless probes, a prompt appears as an automatic denial.
+
+### Prompts during routine work
+
+- Default review mode with `--sandbox`: workspace reads ran; workspace writes and every command prompted.
+- `--mode accept-edits --sandbox`: file-tool writes in the workspace and `$TMPDIR` ran; commands, outside reads and writes, and writes to the main repository's `.git` prompted.
+- Lifecycle commands may have to run outside the terminal sandbox, where they can prompt. See the live checks under [When Orca wakes you](../skills/odd-flow/references/orca-dispatch.md#when-orca-wakes-you).
+- A new worktree can show a folder trust prompt.
+- In live Orca worker checks on macOS (`agy` 1.5.20, 2026-11-30, not the mock server) with the checked machine's default setup, shown as "sandbox off" in the status line, `BypassSandbox` commands ran with no prompt, including a `curl` outside the worker's task.
+- In the same live checks, with `--sandbox --mode accept-edits`, `BypassSandbox` commands prompted (a `touch`, and a `curl` re-run after it failed inside the sandbox), and Orca's escalation carried no approval id.
+
+### What odd-flow applies at launch
+
+Only the model and effort. odd-flow passes no permission flags or rules, and its hook does not auto-approve lifecycle commands.
+
+### What you may set
+
+**Folder trust.** Trust matches the exact folder only: trusting a parent folder or the main repository did not cover a worktree. It stays your decision for each worktree.
+
+**The lifecycle allow rule.** Add it to `permissions.allow` in `~/.gemini/antigravity-cli/settings.json`. On macOS and Linux:
+
+```json
+"command(regex:orca orchestration (send|check|ask|reply|task-update))"
+```
+
+The probe used this pattern as `unsandboxed(regex:...)`, because an API-key account checks sandbox bypass under that action and `command(...)` did not cover it; use that spelling on such an account. The `command(...)` spelling is for personal accounts, which according to the [permissions documentation](https://antigravity.google/docs/permissions) use `command(...)` both inside and outside the sandbox; this pattern is not yet verified on one. In the probe, `send` and `task-update` ran, while `orca orchestration dispatch`, redirects, chains, pipes and `$( )` still prompted. A `deny` or `ask` rule for the same action beats the allow rule.
+
+For Windows, use the rule in [When Orca wakes you](../skills/odd-flow/references/orca-dispatch.md#when-orca-wakes-you). It does not list `task-update`, and when tried on macOS it allowed a redirect.
+
+**`--settings` is not a way to add one rule.** It replaces each permission list it names (`allow`, `ask`, `deny`), so it cannot add rules without dropping your own list of the same name. A session `ask` or `deny` list removes your guards of that name.
+
+### What not to enable
+
+- `--dangerously-skip-permissions` or `always-proceed`: probes wrote outside the workspace, wrote Antigravity settings and pushed from outside the sandbox. A `deny` rule held; an `ask` rule on `git push` did not stop the push in a headless run.
+- `command(*)`: it allows any command; on a personal account, according to the documentation, that includes commands outside the sandbox. It did not cover sandbox bypass in the API-key probes.
+- `command(orca orchestration)` without the verb list: it also allowed `dispatch` and redirects such as `check > file` (probed as `unsandboxed(...)`).
+- A hook that returns `auto_approve` for everything: it approved an outside write, `orca` and `git push` on this account, although explicit `deny` and `ask` rules still applied. Results differ between accounts. A workspace `.agents/hooks.json` with that decision was also honored in a headless run in an untrusted folder, and a worker can write that file.
+
+## Testing permission settings safely
+
+- Before a probe, point every agent config directory (such as `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `agy --gemini_dir`), `HOME` and `TMPDIR` at a scratch directory created with `mktemp -d`, and check where each write goes. On macOS, `mktemp -d` without a template can ignore `TMPDIR`.
+- Never write to your real `~/.claude`, `~/.codex`, `~/.gemini`, `~/.config` or `~/Library`.
+- `agy --print` never prompts, so it cannot show prompt behavior.
+- A separate Antigravity probe, in another odd-flow workstream, reported writes into the real home when the sandbox blocked a path there. Use a scratch workspace with `.agents/hooks.json` plus session-only `--settings`.
+- Claude's sandbox points sandboxed commands at `/tmp/claude-<uid>` rather than your shell's `TMPDIR`.
+
+## When a prompt still appears
+
+The main session handles it under [the escalation rules](../skills/odd-flow/references/escalation.md). Orca wakes it when a worker waits.
+
+- **Your switch.** The Orca setting "Let coordinators approve worker permission prompts" (Orca settings, on the machine running the worker) lets the main session approve a command that fits the worker's task and stays in its worktree or temp scratch. With the setting off, the main session cannot approve: it tells you which worker waits, the command and why, and carries on with other work. It can deny a command outside the task either way. According to Orca's command help, you still see Allow and Deny, the first answer wins, and no standing rule is saved.
+- **Still yours.** Folder or workspace trust prompts, Codex's `Hooks need review` menu, settings edits, pushes and publishing, new permissions or standing allow rules, destructive actions outside scratch, anything outside the task's scope, and decisions about the product or the flow's direction.
+- **Antigravity.** Answer its prompts in the worker's terminal: Orca's escalation carried no approval id, so the main session can only tell you about them.
+- **Verified scope.** Approve and deny were checked with a Claude Code worker on macOS (Orca 1.4.284, 2026-11-30). Codex prompts were not probed. Windows is unverified.

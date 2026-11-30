@@ -11,6 +11,10 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Added
 
+- `skills/odd-flow/references/escalation.md` sets what the main session settles itself and what goes to the person. The main session answers worker permission prompts with Orca's `orchestration approve` and `deny`, never with pane keystrokes; approval needs the Orca setting "Let coordinators approve worker permission prompts". Verified with a Claude Code worker on macOS only.
+
+- `docs/permission-prompts.md` explains, for Claude Code, Codex and Antigravity, which permission prompts a worker hits, what odd-flow applies at launch, what you may set in your own configuration and what not to enable.
+
 - The ODD Flow Orca plugin uses `notifications:show` to alert you when an active worker of a coordinator in the focused workspace enters `waiting` or `blocked`, or needs `input` or `escalation` attention. It suppresses startup alerts and notifies once per wait. The status bar and panel callout both show `waiting` workers, even if desktop notifications are unavailable or denied. (#18)
 
 - Bump the ODD Flow Orca plugin to 0.2.2. `tests/version-check.sh` requires a version bump when shipped files change, and `tests/orca-plugin-docs-check.sh` checks the catalog install link and rejects obsolete verification markers (#7, #56).
@@ -19,10 +23,13 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Changed
 
+- The bundled Claude worker settings allow the Orca lifecycle commands `orca orchestration send`, `check`, `ask`, `reply` and `task-update`, ask before `git push`, and set no permission mode.
+
 - The Antigravity docs now record that a hook `auto_approve` or `permissionOverrides` does not reliably skip Auto mode's prompt for `orca orchestration` commands re-run outside the macOS sandbox, so the user allow rule remains the fix (#85).
 
 ### Fixed
 
+- The Orca dispatch guide's macOS/Linux Antigravity allow rule is now limited to the five lifecycle commands, because the bare `orca orchestration` rule also allowed `dispatch` and redirects. The guide also corrects that `agy --settings` replaces each permission list it names, not the whole `permissions` object.
 - `tests/run.sh` reports suites that exit 77 as skipped and counts them in the summary; `tests/version-check.sh` and `tests/orca-catalog-paths-check.sh` exit 77 when git history is missing (#129). `profile.py` adds a terminal sandbox hint when reading `profiles.json` fails with `EPERM` (#114). The write and verify role texts give mutation evidence to the verify role (#128).
 - The Antigravity reinstall hint now includes the checkout path and appears for unreadable installs. The Windows pane docs cover nested Bash launches and the best-effort settle deadline, and the unreadable parent test label is fixed. Wider timing windows keep the Windows pane checks reliable under load. Explore workers report process spawn failures with sandbox EPERM as blocked and include the error instead of returning no output (#122, #124, #130).
 

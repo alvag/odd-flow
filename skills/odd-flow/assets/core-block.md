@@ -7,6 +7,7 @@ Organic Driven Development (ODD) is the default workflow for every request. Load
 - The parent writes a file outside the workspace only after the user names it and confirms the exact diff (see `delegation.md`, Files outside the workspace).
 - Outside an Orca terminal, delegated work runs as a subagent or inline; missing Orca never stops the work.
 - Small tasks stay inline with no tracking files. Large tasks get a feature document in `odd/tasks/<feature>.md` before the first write.
+- Operational matters such as in-scope worker prompts, tooling hiccups, retries and which checks run are settled under `references/escalation.md`; only what it lists goes to the person.
 - Close every request with the verified outcome, every failed, skipped or pending check, residual risks workers reported, and the next step. Never report a check as passed without observed output.
 
 ### Authorized work continuity
