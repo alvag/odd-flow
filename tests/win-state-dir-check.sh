@@ -16,6 +16,7 @@ if os.name != "nt":
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import ctypes
 from ctypes import wintypes
+import errno
 import hashlib
 import importlib.util
 import io
@@ -136,6 +137,12 @@ class WinStateDirCheck(unittest.TestCase):
     def cleanup(self, data):
         with patch.dict(os.environ, self.env, clear=True):
             runpy.run_path(str(hook_script))["cleanup_session_state"](str(data))
+
+    def load_unhurried_cleanup(self):
+        """Load the hook cleanup with a budget that a slow runner cannot exhaust."""
+        cleanup = runpy.run_path(str(hook_script))["cleanup_session_state"]
+        cleanup.__globals__["CLEANUP_BUDGET_SECONDS"] = 3600
+        return cleanup
 
     def module(self):
         spec = importlib.util.spec_from_file_location("odd_profile", profile_script)
@@ -271,6 +278,32 @@ class WinStateDirCheck(unittest.TestCase):
         self.assert_present([expired])
         self.assertEqual(target.stat().st_mtime_ns, before)
 
+    def test_directory_stamp_stops_cleanup(self):
+        stamp = self.data / stamp_name
+        expired = [record(folder / bucket / key("old"))
+                   for folder in (self.data, stamp) for bucket in buckets]
+        before = stamp.stat().st_mtime_ns
+        cleanup = self.load_unhurried_cleanup()
+        with patch.dict(os.environ, self.env, clear=True):
+            cleanup(str(self.data))
+        self.assert_present(expired)
+        self.assertEqual((stamp.is_dir(), stamp.stat().st_mtime_ns), (True, before))
+
+    def test_junction_stamp_stops_cleanup(self):
+        target = self.outside / "stamp-target"
+        expired = [record(folder / bucket / key("old"))
+                   for folder in (self.data, target) for bucket in buckets]
+        stamp = self.data / stamp_name
+        junction(stamp, target)
+        before = stamp.lstat().st_mtime_ns, target.stat().st_mtime_ns
+        cleanup = self.load_unhurried_cleanup()
+        with patch.dict(os.environ, self.env, clear=True):
+            cleanup(str(self.data))
+        self.assert_present(expired)
+        self.assertEqual((stamp.lstat().st_mtime_ns, target.stat().st_mtime_ns), before)
+        self.assertTrue(stamp.lstat().st_file_attributes & 0x0400)  # FILE_ATTRIBUTE_REPARSE_POINT
+        self.assertEqual(os.path.realpath(stamp), os.path.realpath(target))
+
     def test_junction_state_directories_are_not_followed(self):
         outside = [record(self.outside / "bindings" / "old.json")]
         outside += [record(self.outside / name / bucket / key("old"))
@@ -305,7 +338,7 @@ class WinStateDirCheck(unittest.TestCase):
             folder.mkdir(parents=True)
         alias = self.state / "j"
         junction(alias, self.state / "a")
-        cleanup = runpy.run_path(str(hook_script))["cleanup_session_state"]
+        cleanup = self.load_unhurried_cleanup()
         load = runpy.run_path
 
         def retarget_after_pin(path, *args, **kwargs):
@@ -329,6 +362,33 @@ class WinStateDirCheck(unittest.TestCase):
         self.assertEqual(((pinned_data / stamp_name).exists(), (other_data / stamp_name).exists()),
                          (True, False))
         self.assertEqual((pinned_data / stamp_name).read_bytes(), b"\n")
+
+    def test_prune_stays_on_the_pinned_data_directory_after_an_ancestor_junction_is_retargeted(self):
+        pinned, other = ([record(self.state / side / "d" / bucket / key("old")) for bucket in buckets]
+                         for side in "ab")
+        alias = self.state / "j"
+        junction(alias, self.state / "a")
+        cleanup = self.load_unhurried_cleanup()
+        load = runpy.run_path
+
+        def retarget_before_prune(path, *args, **kwargs):
+            helpers = load(path, *args, **kwargs)
+            prune = helpers["prune_session_state"]
+
+            def retarget_then_prune(*prune_args, **prune_kwargs):
+                alias.rmdir()
+                junction(alias, self.state / "b")
+                return prune(*prune_args, **prune_kwargs)
+
+            helpers["prune_session_state"] = retarget_then_prune
+            return helpers
+
+        with patch.dict(os.environ, self.env, clear=True), \
+                patch.object(runpy, "run_path", retarget_before_prune):
+            cleanup(str(alias / "d"))
+        self.assertEqual(os.path.realpath(alias), os.path.realpath(self.state / "b"))
+        self.assert_present(other)
+        self.assert_gone(pinned)
 
     def test_symlinks_are_neither_scanned_nor_removed(self):
         target = record(self.outside / "old.json")
@@ -522,15 +582,14 @@ class WinStateDirCheck(unittest.TestCase):
         self.assertTrue(all(error.endswith("cannot discover plugin data: no file ID") for error in errors), errors)
         self.assert_present(old[1:] + new)
 
-    def test_unmapped_ntstatus_keeps_the_file(self):
-        target = record(self.bindings / "old.json")
-        module = self.module()
+    def delete_pending(self, module, matches):
+        """Fail the relative opens whose access matches with an unmapped NTSTATUS."""
         relative = module._windows_relative_handle
 
         @contextmanager
-        def delete_pending(kernel32, parent, name, access, share):
+        def pending(kernel32, parent, name, access, share):
             real = kernel32._nt_create_file
-            if access & DELETE:
+            if matches(access):
                 kernel32._nt_create_file = lambda *args: 0xC0000056  # STATUS_DELETE_PENDING
             try:
                 with relative(kernel32, parent, name, access, share) as handle:
@@ -538,13 +597,56 @@ class WinStateDirCheck(unittest.TestCase):
             finally:
                 kernel32._nt_create_file = real
 
-        with patch.object(module, "_windows_relative_handle", delete_pending):
+        return patch.object(module, "_windows_relative_handle", pending)
+
+    def test_unmapped_ntstatus_keeps_the_file(self):
+        target = record(self.bindings / "old.json")
+        module = self.module()
+        with self.delete_pending(module, lambda access: access & DELETE):
             code, lines, errors = self.prune_in_process(module)
         self.assertEqual((code, lines, errors), (2, nothing_removed, [
             f"odd-flow: {target}: cannot remove session binding: "
             "[Errno 5] cannot open relative state entry (NTSTATUS 0xC0000056)",
         ]))
         self.assert_present([target])
+
+    def test_unmapped_ntstatus_on_inspect_names_the_path_once(self):
+        target = record(self.bindings / "old.json")
+        module = self.module()
+        with patch.dict(os.environ, self.env, clear=True), \
+                self.delete_pending(module, lambda access: access == 0x80), \
+                self.assertRaises(module.ProfileError) as raised:
+            module.list_session_state([])
+        self.assertEqual(
+            str(raised.exception),
+            f"{target}: cannot inspect session binding: "
+            "[Errno 5] cannot open relative state entry (NTSTATUS 0xC0000056)",
+        )
+        self.assert_present([target])
+
+    def test_ordinary_eio_during_pinned_remove_keeps_the_path(self):
+        target = record(self.bindings / "old.json")
+        module = self.module()
+        error = OSError(errno.EIO, "read failed")
+        with patch.object(module, "_windows_state_file_matches", side_effect=error):
+            code, lines, errors = self.prune_in_process(module)
+        self.assertEqual((code, lines, errors), (2, nothing_removed, [
+            f"odd-flow: {target}: cannot remove session binding: [Errno 5] read failed: {str(target)!r}",
+        ]))
+        self.assert_present([target])
+
+    def test_ordinary_eio_during_inspect_keeps_the_path(self):
+        target = record(self.bindings / "old.json")
+        module = self.module()
+        error = OSError(errno.EIO, "read failed")
+        with patch.dict(os.environ, self.env, clear=True), \
+                patch.object(module, "_windows_state_file_matches", side_effect=error), \
+                self.assertRaises(module.ProfileError) as raised:
+            module.list_session_state([])
+        self.assertEqual(
+            str(raised.exception),
+            f"{target}: cannot inspect session binding: [Errno 5] read failed: {str(target)!r}",
+        )
 
     def test_file_id_info_unsupported_fails_closed(self):
         self.assert_file_id_info_fails_closed("unsupported")

@@ -57,6 +57,11 @@ class ProfileError(Exception):
     pass
 
 
+# Marks an unmapped NTSTATUS from a relative open, so per-file errors name the path only once.
+class _UnmappedNtStatusError(OSError):
+    pass
+
+
 def home_dir():
     return os.environ.get("ODD_FLOW_HOME") or os.path.join(
         os.path.expanduser("~"), ".config", "odd-flow"
@@ -941,7 +946,7 @@ def _windows_relative_handle(kernel32, parent, name, access, share, disposition=
     if status == 0xC0000043:  # SHARING_VIOLATION
         raise ctypes.WinError(32)
     if status != 0:
-        raise OSError(errno.EIO, f"cannot open relative state entry (NTSTATUS 0x{status:08X})")
+        raise _UnmappedNtStatusError(errno.EIO, f"cannot open relative state entry (NTSTATUS 0x{status:08X})")
     try:
         yield handle
     finally:
@@ -1058,10 +1063,7 @@ def _remove_pinned_windows_file(kernel32, parent, path, scanned_id, cutoff, labe
     except FileNotFoundError:
         return False
     except OSError as exc:
-        detail = exc
-        # EIO without a Win32 code is the unmapped NTSTATUS from the relative open.
-        if exc.errno != errno.EIO or getattr(exc, "winerror", None) is not None:
-            detail = _state_path_error(exc, path)
+        detail = exc if isinstance(exc, _UnmappedNtStatusError) else _state_path_error(exc, path)
         raise ProfileError(f"{path}: cannot remove {label}: {detail}") from exc
     return True
 
@@ -1252,7 +1254,7 @@ def _list_state_files(fd, folder, label, cutoff, errors, deadline, *, remove=Fal
             except FileNotFoundError:
                 continue
             except OSError as exc:
-                detail = _state_path_error(exc, path)
+                detail = exc if isinstance(exc, _UnmappedNtStatusError) else _state_path_error(exc, path)
                 _record_state_error(errors, f"{path}: cannot inspect {label}: {detail}", exc)
                 continue
             if stat.S_ISREG(info.st_mode) and (cutoff is None or info.st_mtime < cutoff):
