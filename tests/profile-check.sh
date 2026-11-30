@@ -478,6 +478,7 @@ import errno
 import hashlib
 import os
 import runpy
+import secrets
 import shutil
 import subprocess
 import sys
@@ -490,8 +491,9 @@ root = Path(scratch) / "session-state"
 if sys.platform == "win32":
     temp = Path(os.environ["TEMP"])
     try:
-        root = Path(tempfile.mkdtemp(prefix="odd-", dir=temp.anchor))
-    except PermissionError:
+        root = Path(temp.anchor) / f"odd-{secrets.token_hex(4)}"
+        root.mkdir()
+    except OSError:
         root = Path(tempfile.mkdtemp(prefix="odd-", dir=temp))
     atexit.register(shutil.rmtree, root)
 home, claude, codex, state = (root / name for name in ("h", "c", "x", "s"))
