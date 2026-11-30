@@ -1118,7 +1118,7 @@ def denial_reason(payload, *, read_launches=bash_launches):
         orchestration_count = command_text.count("orchestration")
         mentions_orca_batch = (tool == "Bash" and sys.platform == "win32" and not (CODEX or ANTIGRAVITY)
                                and any(name in command.casefold() for name in ORCA_BATCH_PROGRAMS))
-        if not (orchestration_count or mentions_orca_batch) or names_only_decoys(command):
+        if not mentions_orca_batch and (not orchestration_count or names_only_decoys(command)):
             return None
         surface = None
         launches = []

@@ -1264,6 +1264,16 @@ class LaunchGuardCheck(unittest.TestCase):
                 with self.subTest(command=command, runtime=options["runtime"]):
                     self.deny("win32", command, hint, **options)
 
+    def test_batch_mentions_skip_decoy_allowance_137(self):
+        for command in (
+            "p=/c/tools/orca.cmd/; ${p%/} %v%",
+            "$(dirname /c/tools/orca.cmd/x) %v%",
+            "p=/c/tools/orca.bat/; ${p%/} %v%",
+        ):
+            with self.subTest(command=command):
+                output = self.decision("win32", command, runtime="claude")
+                self.assertEqual(output["decision"], "deny", output)
+
     def test_file_writing_lines_name_the_file_tool_137(self):
         send = ('orca orchestration send --to bot:x --type status --subject "ws: done" '
                 "--body-file C:/t/body.md --json")
