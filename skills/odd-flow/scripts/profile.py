@@ -123,7 +123,9 @@ def write_json_atomic(path, data):
         raise
 
 
-def _state_path_error(exc, path):
+def _state_path_error(exc, path, *, winerror=None):
+    if winerror is not None:
+        return OSError(exc.errno, exc.strerror, str(path), winerror)
     return OSError(exc.errno, exc.strerror, str(path))
 
 
@@ -898,7 +900,7 @@ def _windows_file_info(kernel32, handle):
 
 
 @contextmanager
-def _windows_relative_handle(kernel32, parent, name, access, share):
+def _windows_relative_handle(kernel32, parent, name, access, share, disposition=1):  # 1: FILE_OPEN
     import ctypes
     from ctypes import wintypes
 
@@ -923,10 +925,10 @@ def _windows_relative_handle(kernel32, parent, name, access, share):
     relative = UnicodeString(len(encoded), len(encoded), ctypes.addressof(name_buffer))
     attributes = ObjectAttributes(ctypes.sizeof(ObjectAttributes), parent, ctypes.pointer(relative), 0x40)
     handle = wintypes.HANDLE()
-    # FILE_OPEN, FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT.
+    # FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT.
     status = kernel32._nt_create_file(
         ctypes.byref(handle), access | 0x00100000, ctypes.byref(attributes),
-        ctypes.byref(IoStatusBlock()), None, 0, share, 1, 0x00200020, None, 0,
+        ctypes.byref(IoStatusBlock()), None, 0, share, disposition, 0x00200020, None, 0,
     ) & 0xFFFFFFFF
     if status in (0xC0000034, 0xC000003A):  # OBJECT_NAME_NOT_FOUND, OBJECT_PATH_NOT_FOUND
         raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT))
@@ -1052,7 +1054,10 @@ def _remove_pinned_windows_file(kernel32, parent, path, scanned_id, cutoff, labe
     except FileNotFoundError:
         return False
     except OSError as exc:
-        detail = _state_path_error(exc, path)
+        detail = exc
+        # EIO without a Win32 code is the unmapped NTSTATUS from the relative open.
+        if exc.errno != errno.EIO or getattr(exc, "winerror", None) is not None:
+            detail = _state_path_error(exc, path)
         raise ProfileError(f"{path}: cannot remove {label}: {detail}") from exc
     return True
 
@@ -1203,7 +1208,16 @@ def _list_state_files(fd, folder, label, cutoff, errors, deadline, *, remove=Fal
         detail = _state_path_error(exc, folder)
         raise ProfileError(f"{folder}: cannot read {label}s: {detail}") from exc
     with listing as entries:
-        for item in entries:
+        entries = iter(entries)
+        while True:
+            try:
+                item = next(entries, None)
+            except OSError as exc:
+                if not windows:
+                    raise
+                raise _state_path_error(exc, folder, winerror=getattr(exc, "winerror", None)) from exc
+            if item is None:
+                return
             if deadline is not None and time.monotonic() >= deadline:
                 return
             if windows:

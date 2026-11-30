@@ -472,12 +472,13 @@ sessions_path=$(native_path "$SF/sessions")
 sessions_errno=$(python3 -I -c 'import errno, sys; print(OSError(errno.ENOTDIR, "Not a directory", sys.argv[1]), end="")' "$sessions_path")
 expect "sessions as file: prune keeps full path in errno" "$prune_zero"$'\n'"odd-flow: $sessions_path: cannot read session bindings: $sessions_errno" "$out" 2 $ec exact
 
-if python3 -I - "$P" "$T" "$read_restricted" "$write_restricted" <<'PY'
+python3 -I - "$P" "$T" "$read_restricted" "$write_restricted" <<'PY'
 import atexit
 import errno
 import hashlib
 import os
 import runpy
+import secrets
 import shutil
 import subprocess
 import sys
@@ -488,8 +489,12 @@ from pathlib import Path
 script, scratch, read_restricted, write_restricted = sys.argv[1:]
 root = Path(scratch) / "session-state"
 if sys.platform == "win32":
-    # Two 64-character record names on the same path leave little room for TMPDIR.
-    root = Path(tempfile.mkdtemp(prefix="odd-", dir=os.environ["TEMP"]))
+    temp = Path(os.environ["TEMP"])
+    try:
+        root = Path(temp.anchor) / f"odd-{secrets.token_hex(4)}"
+        root.mkdir()
+    except OSError:
+        root = Path(tempfile.mkdtemp(prefix="odd-", dir=temp))
     atexit.register(shutil.rmtree, root)
 home, claude, codex, state = (root / name for name in ("h", "c", "x", "s"))
 outside = root / "other-plugin"
@@ -539,22 +544,27 @@ data_dirs = (
     codex / "plugins/data/odd-flow-two",
     home / ".gemini/antigravity-cli/plugin_data/odd-flow",
 )
+bucket = data_dirs[0] / "prompt-sessions"
+nested_record = bucket / ("2" * 64) / old_key
+if sys.platform == "win32" and len(str(nested_record).encode("utf-16-le")) // 2 >= 260:
+    print("SKIP prune session state: cannot use a short fixture root and TEMP would exceed Windows MAX_PATH")
+    sys.exit(77)
+
 for data_dir in data_dirs:
-    for bucket in ("prompt-sessions", "session-modes"):
-        file(data_dir / bucket / old_key, recent_by_default, removed)
-        file(data_dir / bucket / new_key, now, kept)
+    for record_bucket in ("prompt-sessions", "session-modes"):
+        file(data_dir / record_bucket / old_key, recent_by_default, removed)
+        file(data_dir / record_bucket / new_key, now, kept)
 
 target = file(outside / "prompt-sessions" / old_key, expired_by_default, kept)
 symlink("prune ignores a symlinked plugin data directory", claude_data / "odd-flow-symlink", outside, directory=True)
 file(claude_data / "unrelated/prompt-sessions" / old_key, expired_by_default, kept)
 file(data_dirs[0] / "worker-tokens" / old_key, expired_by_default, kept)
-bucket = data_dirs[0] / "prompt-sessions"
 for name in ("A" * 64, old_key[:-1], old_key + ".json"):
     file(bucket / name, expired_by_default, kept)
 link = bucket / ("1" * 64)
 if symlink("prune preserves a symlinked prompt-hook record", link, target):
     kept.append(link)
-file(bucket / ("2" * 64) / old_key, expired_by_default, kept)
+file(nested_record, expired_by_default, kept)
 linked_bucket = claude_data / "odd-flow-linked-bucket"
 linked_bucket.mkdir()
 symlink("prune ignores a symlinked record bucket", linked_bucket / "prompt-sessions", target.parent, directory=True)
@@ -673,8 +683,11 @@ assert sorted(result.stderr.splitlines()) == sorted(errors), result
 assert not [path for path in expired if path.exists()]
 assert broken.is_file() and (write_restricted != "1" or stuck.is_file())
 PY
-then pass=$((pass+1)); echo "PASS prune session state discovery, eligibility and removal"
-else fail=$((fail+1)); echo "FAIL prune session state discovery, eligibility or removal"
+fixture_status=$?
+if [[ "$fixture_status" == 0 ]]; then
+  pass=$((pass+1)); echo "PASS prune session state discovery, eligibility and removal"
+elif [[ "$fixture_status" != 77 ]]; then
+  fail=$((fail+1)); echo "FAIL prune session state discovery, eligibility or removal"
 fi
 
 PD="$T/profdir"; mkdir -p "$PD/profiles.json"
