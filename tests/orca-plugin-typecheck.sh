@@ -16,7 +16,10 @@ orca plugin types orca-plugin
 prefix=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'rm -rf -- "$prefix"' EXIT
 cp tests/orca-plugin-typecheck/package.json tests/orca-plugin-typecheck/package-lock.json "$prefix/"
-(cd -P -- "$prefix" && npm ci --ignore-scripts)
+if ! (cd -P -- "$prefix" && { npm ci --ignore-scripts --offline || npm ci --ignore-scripts; }); then
+    printf 'FAIL Orca plugin typecheck: npm ci needs network access or a warm npm cache\n' >&2
+    exit 1
+fi
 
 node - "$root/orca-plugin" "$prefix" <<'NODE'
 const { readFileSync, writeFileSync } = require('node:fs')
