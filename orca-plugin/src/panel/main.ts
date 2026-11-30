@@ -28,7 +28,6 @@ export function mountPanel(
 
   let activeRequest: AbortController | undefined
   let activeMutation: AbortController | undefined
-  let refreshQueued = false
   let drawDeferred = false
   let selectOpen = false
   let disposed = false
@@ -112,12 +111,19 @@ export function mountPanel(
     currentState = answer.error ? null : answer
     requestError = answer.error ?? null
     if (!currentState) return
-    const keys = new Set(getSessions(currentState).map(({ key }) => key))
+    const sessions = getSessions(currentState)
+    const keys = new Set(sessions.map(({ key }) => key))
     if (pinnedSession !== null && !keys.has(pinnedSession)) {
       pinnedSession = null
     }
     for (const key of lastWorkingAt.keys()) {
       if (!keys.has(key)) lastWorkingAt.delete(key)
+    }
+    for (const { row, key } of sessions) {
+      const at = row.stateStartedAt
+      if (row.state === 'working' && at !== undefined && lastWorkingAt.get(key)?.at !== at) {
+        lastWorkingAt.set(key, { at, seq: ++workingSeq })
+      }
     }
   }
 
@@ -136,11 +142,7 @@ export function mountPanel(
   }
 
   function refresh(forceDraw = false): Promise<void> {
-    if (disposed) return Promise.resolve()
-    if (activeMutation) {
-      refreshQueued = true
-      return inFlight
-    }
+    if (disposed || activeMutation) return inFlight
     activeRequest?.abort()
     const controller = new AbortController()
     activeRequest = controller
@@ -153,7 +155,9 @@ export function mountPanel(
         const answer = await host.plugin.request('state', undefined, { signal: controller.signal })
         if (!controller.signal.aborted && !disposed) showState(answer)
       } catch (error) {
-        if (!controller.signal.aborted && !disposed) {
+        const keepState =
+          currentState !== null && (error as { code?: unknown } | null)?.code === 'rate_limited'
+        if (!controller.signal.aborted && !disposed && !keepState) {
           currentState = null
           requestError = error instanceof Error ? error.message : String(error)
         }
@@ -200,13 +204,8 @@ export function mountPanel(
       } finally {
         if (activeMutation === controller) {
           activeMutation = undefined
-          if (refreshQueued) {
-            refreshQueued = false
-            await refresh()
-          } else {
-            pending = false
-            draw(true)
-          }
+          pending = false
+          draw(true)
         }
       }
     })()
@@ -347,15 +346,10 @@ export function mountPanel(
   }
 
   const subs = [
-    host.on('agent.status.changed', (payload) => {
-      const ev = payload as { terminalId?: unknown; state?: unknown; receivedAt?: unknown } | undefined
-      if (ev && ev.state === 'working' && typeof ev.terminalId === 'string' && ev.terminalId) {
-        const at = typeof ev.receivedAt === 'number' && Number.isFinite(ev.receivedAt) ? ev.receivedAt : Date.now()
-        lastWorkingAt.set(ev.terminalId, { at, seq: ++workingSeq })
-      }
-      return refresh()
+    host.plugin.on('state', (answer) => {
+      showState(answer)
+      draw()
     }),
-    host.on('workspace.changed', () => refresh()),
     host.on('theme', () => draw())
   ]
 

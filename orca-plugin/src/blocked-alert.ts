@@ -35,8 +35,8 @@ export function formatBlockedAlert(worker: BlockedAlertCandidate, now = Date.now
   if (isNeedsHumanState(state)) {
     const duration = formatWaitDuration(stateStartedAt, now)
     body += `, ${state}${duration ? ` ${duration}` : ''}`
-  } else if (hasWorkerAttention(attention)) {
-    body += attention?.includes('escalation') ? ', escalated' : ', needs input'
+  } else if (attention?.includes('escalation')) {
+    body += ', escalated'
   }
   return { title: 'Worker needs you', body }
 }
@@ -51,7 +51,7 @@ export function createBlockedAlertTracker() {
       const notifications: Notification[] = []
       for (const worker of workers) {
         const waiting = isNeedsHumanState(worker.state)
-        if ((!waiting && !hasWorkerAttention(worker.attention)) || current.has(worker.dispatchId)) continue
+        if ((!waiting && !worker.attention?.includes('escalation')) || current.has(worker.dispatchId)) continue
         const { stateStartedAt } = worker
         const since = waiting && stateStartedAt !== undefined && Number.isFinite(stateStartedAt) ? stateStartedAt : null
         const prevSince = previous?.get(worker.dispatchId)
@@ -97,6 +97,8 @@ export async function deliverBlockedAlerts(
       await host.call('notifications.show', { title, body }, { signal })
     } catch (error) {
       reportError(error)
+      // A denied capability refuses every remaining notification too.
+      if ((error as { code?: unknown } | null)?.code === 'capability_denied') return
     }
   }
 }

@@ -1,4 +1,4 @@
-import { assert, test } from 'orca/testing'
+import { assert, hostError, test } from 'orca/testing'
 import type { MutationResult, State } from '../protocol'
 import { mountPanel, type FrameHost } from './main'
 
@@ -128,6 +128,7 @@ function makeHost(handlers: {
   clear?: (input: unknown) => MutationResult | Promise<MutationResult>
 }) {
   const listeners = new Map<string, Set<(payload: unknown) => unknown>>()
+  const posted = new Set<(state: State) => void>()
   const host: FrameHost = {
     on: ((event: string, handler: (payload: unknown) => unknown) => {
       const set = listeners.get(event) ?? new Set()
@@ -142,11 +143,18 @@ function makeHost(handlers: {
         if (name === 'sessionMode') return handlers.sessionMode!(input)
         if (name === 'clear') return handlers.clear!(input)
         throw new Error(`Unexpected request: ${name}`)
-      }) as FrameHost['plugin']['request']
-    } as FrameHost['plugin']
+      }) as FrameHost['plugin']['request'],
+      on: ((event: string, handler: (state: State) => void) => {
+        if (event === 'state') posted.add(handler)
+        return { dispose: () => posted.delete(handler) }
+      }) as FrameHost['plugin']['on']
+    }
   }
   return {
     host,
+    push(state: State) {
+      for (const handler of posted) handler(state)
+    },
     async emit(event: string, payload: unknown) {
       for (const handler of listeners.get(event) ?? []) {
         await handler(payload)
@@ -166,10 +174,10 @@ function fakeTarget(dataset: Record<string, string>, extra: Record<string, unkno
   }
 }
 
-test('loads state on mount, refreshes on host events and button click, and cleans up on dispose', async () => {
+test('loads state on mount, draws pushed states, refreshes on button click, and cleans up on dispose', async () => {
   let states = 0
   const root = new FakeElement()
-  const { host, emit } = makeHost({
+  const { host, push } = makeHost({
     state: () => {
       states++
       return baseState()
@@ -180,21 +188,64 @@ test('loads state on mount, refreshes on host events and button click, and clean
   assert.equal(states, 1)
   assert.match(root.innerHTML, /Runner/)
 
-  await emit('agent.status.changed', { terminalId: 'one', state: 'waiting' })
-  await handle.settled()
-  assert.equal(states, 2)
-
-  await emit('workspace.changed', { context: null })
-  await handle.settled()
-  assert.equal(states, 3)
+  const pushed = baseState()
+  pushed.agents[0].title = 'Pushed'
+  push(pushed)
+  assert.match(root.innerHTML, /Pushed/)
+  assert.equal(states, 1)
 
   root.dispatch('click', fakeTarget({ action: 'refresh' }))
   await handle.settled()
-  assert.equal(states, 4)
+  assert.equal(states, 2)
+  assert.match(root.innerHTML, /Runner/)
 
   handle.dispose()
-  await emit('workspace.changed', { context: null })
-  assert.equal(states, 4)
+  const writes = root.writes
+  push(pushed)
+  assert.equal(root.writes, writes)
+})
+
+test('sends no message for a burst of status and workspace events', async () => {
+  let states = 0
+  const root = new FakeElement()
+  const { host, emit } = makeHost({
+    state: () => {
+      states++
+      return baseState()
+    }
+  })
+  const handle = mountPanel(root as unknown as HTMLElement, host, { intervalMs: 0 })
+  await handle.settled()
+
+  for (let index = 0; index < 100; index++) {
+    await emit('agent.status.changed', { terminalId: 'one', state: 'working', receivedAt: index })
+    await emit('workspace.changed', { context: null })
+  }
+  await handle.settled()
+
+  assert.equal(states, 1)
+  handle.dispose()
+})
+
+test('keeps the last state on screen when a request is rate limited', async () => {
+  let states = 0
+  const root = new FakeElement()
+  const { host } = makeHost({
+    state: () => {
+      if (++states > 1) throw hostError('rate_limited', 'Too many requests.', 1_000)
+      return baseState()
+    }
+  })
+  const handle = mountPanel(root as unknown as HTMLElement, host, { intervalMs: 0 })
+  await handle.settled()
+
+  root.dispatch('click', fakeTarget({ action: 'refresh' }))
+  await handle.settled()
+
+  assert.equal(states, 2)
+  assert.match(root.innerHTML, /Runner/)
+  assert.ok(!/Too many requests/.test(root.innerHTML))
+  handle.dispose()
 })
 
 test('sends use, sessionMode, and clear requests, disables controls while saving, and shows feedback', async () => {
@@ -216,7 +267,7 @@ test('sends use, sessionMode, and clear requests, disables controls while saving
     finish = resolve
   })
   const root = new FakeElement()
-  const { host } = makeHost({
+  const { host, push } = makeHost({
     state: () => base,
     use: async (input) => {
       calls.push(input)
@@ -238,9 +289,12 @@ test('sends use, sessionMode, and clear requests, disables controls while saving
 
   root.dispatch('change', fakeTarget({ action: 'use', row: 'one:codex:sid' }, { value: 'solo' }))
   assert.match(root.innerHTML, /<select[^>]*disabled/)
+  push(base)
+  assert.match(root.innerHTML, /<select[^>]*disabled/)
   finish()
   await handle.settled()
   assert.match(root.innerHTML, /Profile switched\./)
+  assert.ok(!/<select[^>]*disabled/.test(root.innerHTML))
 
   root.dispatch('click', fakeTarget({ action: 'sessionMode', row: 'one:codex:sid', mode: 'organic' }))
   await handle.settled()
@@ -322,7 +376,7 @@ test('A1: defers full redraw while a panel control has focus and applies on blur
   g.document = fakeDoc
 
   try {
-    const { host, emit } = makeHost({ state })
+    const { host, push } = makeHost({ state })
     const handle = mountPanel(root as unknown as HTMLElement, host, { intervalMs: 0 })
     await handle.settled()
     assert.match(root.innerHTML, /Initial/)
@@ -334,8 +388,7 @@ test('A1: defers full redraw while a panel control has focus and applies on blur
 
     title = 'Updated'
     const writesBeforeRefresh = root.writes
-    await emit('agent.status.changed', {})
-    await handle.settled()
+    push(state())
 
     assert.equal(root.writes, writesBeforeRefresh, 'redraw must be deferred while control has focus')
     assert.ok(!/Updated/.test(root.innerHTML))
@@ -471,10 +524,9 @@ function twoSessionState(overrides: {
   }
 }
 
-test('S15: follows agent.status.changed working events, supports pin/unpin, and falls back when shown session disappears', async () => {
-  let state = twoSessionState()
+test('S15: follows the session that most recently became working, supports pin/unpin, and falls back when shown session disappears', async () => {
   const root = new FakeElement()
-  const { host, emit } = makeHost({ state: () => state })
+  const { host, push } = makeHost({ state: () => twoSessionState() })
   const handle = mountPanel(root as unknown as HTMLElement, host, { intervalMs: 0 })
   await handle.settled()
 
@@ -482,15 +534,11 @@ test('S15: follows agent.status.changed working events, supports pin/unpin, and 
   assert.ok(!/class="session-title">Session Two<\/strong>/.test(root.innerHTML))
 
   // Switching another session to working follows it
-  state = twoSessionState({ oneState: 'waiting', twoState: 'working', twoAt: 3_000 })
-  await emit('agent.status.changed', { terminalId: 'two', state: 'working', receivedAt: 3_000 })
-  await handle.settled()
+  push(twoSessionState({ oneState: 'waiting', twoState: 'working', twoAt: 3_000 }))
   assert.match(root.innerHTML, /class="session-title">Session Two<\/strong>/)
 
   // Non-working status change on another session does not steal follow
-  state = twoSessionState({ oneState: 'waiting', twoState: 'waiting', twoAt: 3_000 })
-  await emit('agent.status.changed', { terminalId: 'one', state: 'waiting', receivedAt: 4_000 })
-  await handle.settled()
+  push(twoSessionState({ oneState: 'waiting', oneAt: 4_000, twoState: 'waiting', twoAt: 3_000 }))
   assert.match(root.innerHTML, /class="session-title">Session Two<\/strong>/)
 
   // Pin Session One
@@ -502,10 +550,8 @@ test('S15: follows agent.status.changed working events, supports pin/unpin, and 
   assert.match(root.innerHTML, /class="session-title">Session One<\/strong>/)
   assert.match(root.innerHTML, /<option value="one" selected>/)
 
-  // Working event on Session Two does not override a pin
-  state = twoSessionState({ oneState: 'waiting', twoState: 'working', twoAt: 5_000 })
-  await emit('agent.status.changed', { terminalId: 'two', state: 'working', receivedAt: 5_000 })
-  await handle.settled()
+  // Session Two starting to work does not override a pin
+  push(twoSessionState({ oneState: 'waiting', twoState: 'working', twoAt: 5_000 }))
   assert.match(root.innerHTML, /class="session-title">Session One<\/strong>/)
 
   // Unpin back to Follow active session
@@ -523,9 +569,7 @@ test('S15: follows agent.status.changed working events, supports pin/unpin, and 
     dataset: { action: 'selectSession' },
     closest: (sel: string) => (sel === '[data-action="selectSession"]' ? { value: 'two', dataset: { action: 'selectSession' } } : null)
   })
-  state = twoSessionState({ dropTwo: true })
-  await emit('workspace.changed', { context: null })
-  await handle.settled()
+  push(twoSessionState({ dropTwo: true }))
   assert.match(root.innerHTML, /class="session-title">Session One<\/strong>/)
   assert.ok(!/data-action="selectSession"/.test(root.innerHTML))
 
@@ -536,7 +580,7 @@ test('does not disable session controls during a background refresh when no muta
   let releaseRefresh!: (s: State) => void
   let initial = true
   const root = new FakeElement()
-  const { host, emit } = makeHost({
+  const { host } = makeHost({
     state: () => {
       if (initial) {
         initial = false
@@ -550,13 +594,12 @@ test('does not disable session controls during a background refresh when no muta
   const handle = mountPanel(root as unknown as HTMLElement, host, { intervalMs: 0 })
   await handle.settled()
 
-  const refreshPromise = emit('agent.status.changed', { terminalId: 'one', state: 'working', receivedAt: 5_000 })
+  root.dispatch('click', fakeTarget({ action: 'refresh' }))
   assert.ok(!/<select[^>]*data-action="use"[^>]*disabled/.test(root.innerHTML), 'profile select must not be disabled during background refresh')
   assert.ok(!/data-action="sessionMode"[^>]*disabled/.test(root.innerHTML), 'mode buttons must not be disabled during background refresh')
   assert.ok(!/data-action="clear"[^>]*disabled/.test(root.innerHTML), 'reset button must not be disabled during background refresh')
 
   releaseRefresh(twoSessionState())
-  await refreshPromise
   await handle.settled()
   handle.dispose()
 })
