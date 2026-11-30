@@ -61,7 +61,7 @@ codex_path=$(CDPATH= cd -- "$codex_install" && pwd -P)
 shown_claude=$(native "$claude")
 shown_codex_path=$(native "$codex_path")
 shown_agy=$(native "$agy")
-shown_checkout=$(native "$root")
+shown_checkout=$(native "$(CDPATH= cd -- "$root" && pwd -P)")
 mkdir -p "$codex_install/.git" "$codex_install/skills/odd-flow/scripts/__pycache__" "$HOME/.odd-flow/worker-tokens"
 printf 'ignored\n' > "$codex_install/.git/config"
 printf 'ignored\n' > "$codex_install/untracked"
