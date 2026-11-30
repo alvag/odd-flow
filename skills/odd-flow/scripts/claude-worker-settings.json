@@ -1,5 +1,17 @@
 {
   "enabledPlugins": {
     "engram@engram": false
+  },
+  "permissions": {
+    "allow": [
+      "Bash(orca orchestration send *)",
+      "Bash(orca orchestration check *)",
+      "Bash(orca orchestration ask *)",
+      "Bash(orca orchestration reply *)",
+      "Bash(orca orchestration task-update *)"
+    ],
+    "ask": [
+      "Bash(git push *)"
+    ]
   }
 }
