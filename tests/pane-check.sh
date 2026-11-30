@@ -849,9 +849,9 @@ if [[ -n "$windows" ]]; then
     '"cols": null, "min_cols": 160, "reason": "parent terminal width is unknown"' \
     "$list_call$baseline_call$tab_call"$'\n\nend argv\nsamples:\nwalk\n[201, 202, 203] 0 2000 0\n[202] 100 100 100'
 
-  for parent_time in newer unreadable; do
-    out=$(win_consoles="$parent_time" settle_ms=0 open_pane --role verify); ec=$?
-    expect "Windows: a parent with a $parent_time creation time stops the ancestor walk" 0 "$ec" \
+  for parent_time in "a newer" "an unreadable"; do
+    out=$(win_consoles="${parent_time#* }" settle_ms=0 open_pane --role verify); ec=$?
+    expect "Windows: a parent with $parent_time creation time stops the ancestor walk" 0 "$ec" \
       '"cols": null, "min_cols": 160, "reason": "parent terminal width is unknown"' \
       "$list_call$baseline_call$tab_call"$'\n\nend argv\nsamples:\nwalk\n[201] 0 2000 0'
   done

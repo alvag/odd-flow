@@ -405,6 +405,7 @@ def open_pane(args):
             cols = parent_cols() if console_pids is None else parent_cols(console_pids)
         if command is not None and target is None and args.cols is None and settle_ms:
             # The layout can lose its right column before the TTY grows.
+            # The deadline is best effort: it bounds the Windows probe wait, not Popen creation or kill/reap.
             deadline = time.monotonic_ns() + settle_ms * 1_000_000
             while cols is not None and cols < min_cols:
                 remaining = deadline - time.monotonic_ns()
