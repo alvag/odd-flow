@@ -48,6 +48,9 @@ odd-flow for Claude Code, Codex, and Antigravity is versioned separately from
 the ODD Flow Orca plugin. See the [compatibility table](docs/compatibility.md)
 for tested combinations and how to run without optional components.
 
+For the permission prompts each agent's workers hit and what you may configure,
+see [Reducing permission prompts](docs/permission-prompts.md).
+
 ## Install (Claude Code)
 
 ```sh

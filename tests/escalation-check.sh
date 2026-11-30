@@ -24,7 +24,11 @@ fi
 person=$(awk '/^## / { listed = ($0 == "## Goes to the person") } listed' <<<"$docs")
 for item in '- Folder or workspace trust prompts' '- Settings edits' \
     '- Pushes and publishing' '- New permissions' \
-    '- Destructive actions outside scratch' "- Anything outside the brief's scope"; do
+    '- Destructive actions outside scratch' "- Anything outside the brief's scope" \
+    '- Remote execution, file transfer and reusing credentials or authenticated sessions' \
+    '- Any write to a file outside the workspace' \
+    '- Commits and amends that [commit.md](commit.md) says to confirm' \
+    'Rules in other references that send a matter to the person still apply.'; do
     need "${policy##*/} Goes to the person" "$person" "$item"
 done
 

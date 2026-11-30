@@ -1,6 +1,6 @@
 # Reducing permission prompts
 
-This page is for one person who runs a main odd-flow session and watches it. It covers what a worker asks permission for during routine, in-scope work, what odd-flow applies when it launches the worker, what you may change in your own configuration, and what not to enable. Agent CLIs change quickly, so each section names the version it was checked against and marks claims that come only from documentation or were not verified.
+This page is for one person who runs a main odd-flow session and watches it. It covers what a worker asks permission for during routine, in-scope work, what odd-flow applies when it launches the worker, what you may change in your own configuration, and what not to enable. Agent CLIs change quickly, so each section names the version it was checked against and marks claims that come only from documentation or were not verified. Workers never stage or commit ([hard rule 6](../skills/odd-flow/SKILL.md#hard-rules)), so this page suggests no rule for either.
 
 - [Claude Code](#claude-code)
 - [Codex](#codex)
@@ -14,8 +14,8 @@ Checked with Claude Code 2.1.332 on macOS, in headless runs with scripted tool c
 
 ### Prompts during routine work
 
-- Manual mode without extra rules: reading files in the working directory and read-only `git status` ran. Edits, tests, `git add`, `git commit`, `orca` commands and temp directory writes needed approval.
-- `acceptEdits` without extra rules: file writes and a plain `rm` in the working directory ran. Tests, `git add`, `git commit`, `orca` commands and temp directory writes needed approval.
+- Manual mode without extra rules: reading files in the working directory and read-only `git status` ran. Edits, tests, `orca` commands and temp directory writes needed approval.
+- `acceptEdits` without extra rules: file writes and a plain `rm` in the working directory ran. Tests, `orca` commands and temp directory writes needed approval.
 - `auto` mode: not verified for routine work. According to the [permission modes documentation](https://code.claude.com/docs/en/permission-modes), its classifier approves work in the working directory and, by default, a push to any branch of the repository, while `ask` rules that name a command still prompt. `deny` and `ask` rules held in a live check.
 - Shell variables can force approval: `echo hi > "$TMPDIR/b.txt"`, `mkdir -p "$TMPDIR/d"` and a bare `mktemp -d` needed it even with a temp directory allowed. Workers should write files with the file tool and use literal paths.
 
@@ -40,11 +40,11 @@ These go in your user settings (`~/.claude/settings.json`, or `settings.json` in
 | --- | --- |
 | `permissions.defaultMode`: `"acceptEdits"` | Edits in the working directory run without approval. |
 | `permissions.defaultMode`: `"auto"` | A classifier decides; see the unverified notes above. |
-| `permissions.allow`: `"Bash(git add *)"`, `"Bash(git commit *)"`, `"Bash(<your exact test command> *)"` | Those commands run without approval. An allowed test command runs any code in the project with your full access (inference). |
+| `permissions.allow`: `"Bash(<your exact test command> *)"` | That command runs without approval. An allowed test command runs any code in the project with your full access (inference). |
 | `permissions.additionalDirectories`: a literal scratch directory path | File-tool writes there run under `acceptEdits`. Whether `$TMPDIR` expands here was not tested. |
 | `permissions.deny`: `"Bash(git push *)"` | Refuses that command form instead of asking. |
 
-With `acceptEdits`, the lifecycle rules, the `git add` and `git commit` rules, a test command rule and a scratch directory, probes still refused `worker-start`, reads and writes outside those directories, WebFetch, `curl`, `git push`, `git switch -c`, `git reset --hard`, `git clean -fd`, `git checkout --`, `git branch -D`, `git config`, `rm -rf` of the working directory or `.git`, `find -delete`, `sed -i ""` and copying a file outside. A plain `rm` inside the working directory ran.
+In probes with `acceptEdits`, the lifecycle rules, a test command rule, a scratch directory and further allow rules this page does not suggest, these were still refused: `worker-start`, reads and writes outside those directories, WebFetch, `curl`, `git push`, `git switch -c`, `git reset --hard`, `git clean -fd`, `git checkout --`, `git branch -D`, `git config`, `rm -rf` of the working directory or `.git`, `find -delete`, `sed -i ""` and copying a file outside. A plain `rm` inside the working directory ran.
 
 Command rules match text, so they are not a hard guard: with `Bash` broadly allowed, `git -C . push` and `sh -c "git push origin <branch>"` pushed despite a `deny` rule for `Bash(git push *)`, and a `Read` deny did not stop `python3 -c` from reading the file. To protect a branch, use branch protection on the remote.
 
@@ -63,7 +63,6 @@ Checked with Codex CLI 0.172.0 on macOS, with `codex sandbox`, `codex exec` and 
 ### Prompts during routine work
 
 - Under `workspace-write`, an action the sandbox blocks becomes an escalation, handled by your approval mode. Blocked in probes: writes and removals outside the working directory and `$TMPDIR`, writes to `.git/hooks` and `.git/config` (so `git config` fails), writes to `.codex` and `.agents` in the workspace, and a push to a local repository outside the writable roots.
-- In a linked worktree, `git add` and `git commit` are blocked too, because the Git metadata lives in the main repository.
 - After an install or reinstall, a new session can show the [`Hooks need review`](../skills/odd-flow/references/orca-dispatch.md#launch-one-worker) menu. Only you decide how to answer it.
 
 ### What odd-flow applies at launch
@@ -131,7 +130,7 @@ For Windows, use the rule in [When Orca wakes you](../skills/odd-flow/references
 - Before a probe, point every agent config directory (such as `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `agy --gemini_dir`), `HOME` and `TMPDIR` at a scratch directory created with `mktemp -d`, and check where each write goes. On macOS, `mktemp -d` without a template can ignore `TMPDIR`.
 - Never write to your real `~/.claude`, `~/.codex`, `~/.gemini`, `~/.config` or `~/Library`.
 - In `--print` (`-p`) mode, a would-be prompt becomes an automatic denial, so such a run shows that a prompt would occur, but not the interactive prompt, its options or trust dialogs.
-- Another odd-flow workstream reported (not reproduced here) that its first Antigravity probes wrote marker files into the real home (`~/.config`, `~/Library/Caches`), because the paths the sandbox blocks are usually there. A scratch workspace plus session-only `--settings` worked afterwards. That workspace carried a `.agents/hooks.json` only because the workstream tested hook decisions.
+- Antigravity probes have written files into the real home when the sandbox blocked a path there, so every probe must point `HOME` and config directories at scratch.
 - Claude's sandbox points sandboxed commands at `/tmp/claude-<uid>` rather than your shell's `TMPDIR`.
 
 ## When a prompt still appears

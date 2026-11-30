@@ -12,11 +12,14 @@ The main session settles operational matters itself, under this policy. The pers
 
 ## Goes to the person
 
-The main session never approves, does or decides these without the person. This list wins over the one above.
+The main session never approves, does or decides these without the person. This list wins over the one above. Rules in other references that send a matter to the person still apply.
 
 - Folder or workspace trust prompts and Codex's `Hooks need review` menu ([Launch one worker](orca-dispatch.md#launch-one-worker)).
-- Settings edits (for a file outside the workspace, [Files outside the workspace](delegation.md#files-outside-the-workspace)).
+- Settings edits.
+- Any write to a file outside the workspace, other than temp scratch ([Files outside the workspace](delegation.md#files-outside-the-workspace)).
 - Pushes and publishing ([commit.md](commit.md#scope-of-this-file)).
+- Commits and amends that [commit.md](commit.md) says to confirm.
+- Remote execution, file transfer and reusing credentials or authenticated sessions (the core block's “Remote operations” rule).
 - New permissions or standing allow rules, including any "always allow" or other persist option.
 - Destructive actions outside scratch.
 - Anything outside the brief's scope.
@@ -33,7 +36,7 @@ Answer a permission prompt only with Orca's `approve` or `deny`; never send keys
 3. **Decide** by the two lists above:
    - A command the main session settles: approve it.
    - A command outside the worker's spec or the brief's scope: deny it and say what to do instead. If the work cannot finish without it, ask the person.
-   - A command the brief calls for that is still on the person's list: leave the prompt unanswered and tell the person which worker waits, the command and why.
+   - A command the brief calls for that is still on the person's list, or that reaches outside the worker's worktree and its own temp scratch: leave the prompt unanswered and tell the person which worker waits, the command and why.
 4. **Answer**, keeping the reason within the inline-argument rule in [When Orca wakes you](orca-dispatch.md#when-orca-wakes-you):
 
    `ORCA orchestration approve --environment local --dispatch <dispatch_id> --prompt <approvalId> --reason "<why it is in scope>"`
