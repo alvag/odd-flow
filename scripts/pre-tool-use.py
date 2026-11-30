@@ -45,6 +45,27 @@ WRAPPER_VALUE_OPTIONS = {
 }
 RAW_LAUNCH = re.compile(r"(?<![\w-])orchestration(?:\s|\\\n)+(?:task-create|worker-start)(?![\w-])")
 ORCHESTRATION_ARG = re.compile(r"(?<![\w-])orchestration(?![\w-])", re.IGNORECASE)
+# Spellings of the launch words that start no launch: a directory segment that starts with them, or
+# the whole statement that prints the skill. A segment holds only the listed ASCII characters, so no
+# expansion, escape or shell delimiter (cmd.exe also splits words on , and =) is masked. Nothing may
+# precede the word, because an escape such as \n or \040 would pass as a segment prefix. Only / bounds
+# a segment: shells drop or expand a backslash, as in \orca or \orchestration\040, and a segment
+# without a closing / can name the program.
+PATH_SEGMENT_CHAR = r"[A-Za-z0-9._-]"
+# The skill statement may carry redirections but must not feed another command. Their targets are
+# limited so that no quote, escape or expansion can hide a pipe behind a false statement end.
+# PowerShell continues a pipeline when a later line starts with |, even after comment lines.
+REDIRECT_CHAR = r"(?:[A-Za-z0-9._/:~$-]|\\(?=[A-Za-z0-9._$-]))"
+REDIRECT_TARGET = rf"""(?:{REDIRECT_CHAR}+|"(?:{REDIRECT_CHAR}| )+"|'(?:{REDIRECT_CHAR}| )+')"""
+REDIRECTION = rf"(?:(?:[ \t]+[0-9*](?=>))?[ \t]*(?:>&[0-9]|(?:>>?|<)[ \t]*{REDIRECT_TARGET}))"
+LEADING_PIPE = r"(?:\s|#[^\r\n]*(?![^\r\n])|<#(?:[^#]|#(?!>))*#>)*\|(?!\|)"
+ORCHESTRATION_DECOY = re.compile(
+    # The a flag keeps case folding from matching non-ASCII lookalikes such as the long s.
+    rf"(?<=/)(?ai:orca|orchestration){PATH_SEGMENT_CHAR}*(?=/)|"
+    r"(?:\A|(?<=[;\n])|(?<=&&)|(?<=\|\|))[ \t]*orca skills get orchestration"
+    rf"(?={REDIRECTION}*[ \t]*(?:\Z|;|&&|\|\||\r?\n(?!{LEADING_PIPE})))"
+)
+SHELL_QUOTING = str.maketrans("", "", "'\"`\\^$")
 NESTED_LAUNCH_ARG = re.compile(r"(?<![\w-])(?:orca|task-create|worker-start|--spec(?:-file)?)(?![\w-])",
                                re.IGNORECASE)
 SPEC_FLAGS = {"--spec", "--spec-file", "--task"}
@@ -77,8 +98,10 @@ POWERSHELL_TOKEN = re.compile(
 POWERSHELL_UNSUPPORTED = re.compile(r"[%^!\x00\u2018-\u201e]|[^\S \t\r\n]|\r(?!\n)")
 LAUNCH_ARGUMENTS_ERROR = "cannot parse the orchestration launch arguments"
 PARSE_HINT = 'Write the launch as a plain command or in an unquoted $() substitution.'
+FILE_TOOL_HINT = ("write files with the file tool instead of a heredoc or Set-Content, "
+                  "and run the orca command on its own")
 NESTED_SHELL_ERROR = ("cannot parse the orchestration launch inside a nested shell; "
-                      "run orca orchestration directly without a nested shell")
+                      f"run orca orchestration directly without a nested shell; {FILE_TOOL_HINT}")
 DYNAMIC_VERB_HINT = "write the literal orchestration verb instead of an expansion or substitution"
 PATCH_HEADER = re.compile(r"\*\*\* (Add|Delete|Update) File: (.+)", re.DOTALL)
 # Match Rust str::trim, not Python's extra ASCII record separators.
@@ -614,7 +637,8 @@ def powershell_parse_denial(command):
                 "without a nested shell, alias, script block or Invoke-Expression")
     if any(verb in command.casefold() for verb in LAUNCHES):
         return "keep launch verbs out of the line, or run the launch as its own plain command with the spec path inline"
-    plain = "put the orca orchestration command on its own line with literal arguments and the spec path inline"
+    plain = ("put the orca orchestration command on its own line with literal arguments and the spec path inline; "
+             f"{FILE_TOOL_HINT}")
 
     # Accept only whole literal tokens, so PowerShell cannot build a command name or verb
     # from escapes, glued quotes, operators or expressions that the checks below cannot see.
@@ -1051,6 +1075,21 @@ def codex_spawn_prompt(tool_input):
     return None
 
 
+def names_only_decoys(command):
+    """Whether the line shows no launch verb, and no scope word or evaluator outside the decoys."""
+    unmasked = command.casefold()
+    masked = ORCHESTRATION_DECOY.sub("", command).casefold()
+    # Quotes, escapes and line continuations can split a word that the shell still joins, as in or\ca.
+    unmasked_joined, masked_joined = (text.replace("\\\n", "").translate(SHELL_QUOTING)
+                                      for text in (unmasked, masked))
+    # A launch verb counts even inside a masked segment.
+    return not any(verb in text for text in (unmasked, unmasked_joined) for verb in LAUNCHES) and not any(
+        any(word in text for word in ("orchestration", "orca", *LAUNCHES))
+        or EVAL_COMMANDS.intersection(re.findall(r"[\w-]+", text))
+        for text in (masked, masked_joined)
+    )
+
+
 def denial_reason(payload, *, read_launches=bash_launches):
     tool = payload.get("tool_name")
     tool_input = payload.get("tool_input") or {}
@@ -1079,7 +1118,7 @@ def denial_reason(payload, *, read_launches=bash_launches):
         orchestration_count = command_text.count("orchestration")
         mentions_orca_batch = (tool == "Bash" and sys.platform == "win32" and not (CODEX or ANTIGRAVITY)
                                and any(name in command.casefold() for name in ORCA_BATCH_PROGRAMS))
-        if not (orchestration_count or mentions_orca_batch):
+        if not mentions_orca_batch and (not orchestration_count or names_only_decoys(command)):
             return None
         surface = None
         launches = []
