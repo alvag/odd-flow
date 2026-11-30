@@ -19,6 +19,8 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Fixed
 
+- The launch guard allows lines that name `orchestration` only as a path segment between `/` or `\`, or in the exact statement `orca skills get orchestration` bounded by `;`, a newline, `&&`, `||` or a redirection, so skill reads no longer fail on loops, parentheses or a nested shell. The rest of the line must not contain `orchestration`, `orca`, a launch verb, or an `eval`, `iex` or `Invoke-Expression` word, even after removing line continuations, quotes, backslashes, backticks, carets and `$`. Nested-shell and PowerShell parse denials now suggest writing files with the file tool and running the `orca` command on its own (#137).
+
 - The Antigravity reinstall hint now includes the checkout path and appears for unreadable installs. The Windows pane docs cover nested Bash launches and the best-effort settle deadline, and the unreadable parent test label is fixed. Wider timing windows keep the Windows pane checks reliable under load. Explore workers report process spawn failures with sandbox EPERM as blocked and include the error instead of returning no output (#122, #124, #130).
 
 - On Windows, SessionStart opens its cleanup stamp in the pinned state directory. Prune errors include the directory path when listing fails and show the file path only once for unmapped NTSTATUS errors. Windows profile tests use a short fixture path when possible, and the verifier guide explains how to run WSL checks from Git Bash (#126, #131, #132).

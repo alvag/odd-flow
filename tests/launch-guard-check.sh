@@ -46,6 +46,9 @@ verb_hint = "write the literal orchestration verb"
 plain_hint = "on its own line with literal arguments"
 launch_text_hint = "keep launch verbs out of the line"
 carrier_hint = "without a nested shell, alias, script block or Invoke-Expression"
+file_tool_hint = ("write files with the file tool instead of a heredoc or Set-Content, "
+                  "and run the orca command on its own")
+powershell_runtimes = ({"runtime": "claude", "tool": "PowerShell"}, {"runtime": "codex"}, {"runtime": "antigravity"})
 
 
 class LaunchGuardCheck(unittest.TestCase):
@@ -1101,6 +1104,79 @@ class LaunchGuardCheck(unittest.TestCase):
         for program in ("$ORCA", "${ORCA_CLI_COMMAND:-orca}", "/usr/local/bin/orca", "orca.exe", "orca.cmd"):
             with self.subTest(program=program):
                 self.deny("linux", f"env KEY=value {program} orchestration $v --help", verb_hint)
+
+    def test_decoy_only_lines_allowed_137(self):
+        worker = f"orca orchestration worker-start --spec-file '{bad_backslash_spec}'"
+        paths = ("$paths=@('C:/Users/u/.agents/skills/orchestration/SKILL.md', "
+                 r"'C:\Users\u\.agents\skills\orchestration\references\worker.md'); "
+                 "foreach ($path in $paths) { Get-Content -LiteralPath $path }; "
+                 "Select-String -Path notes.md -Pattern 'worker'")
+        multiline = ("rg -n 'guard' scripts\ngit ls-files | Where-Object { $_ -match 'guard' }\n"
+                     "Get-Content scripts/pre-tool-use.py -TotalCount 85\norca skills get orchestration")
+        counted = "orca skills get orchestration > C:/t/o.md; (Get-Content C:/t/o.md).Count"
+        for allowed, denied, hint in (
+            (paths, f"{paths}; {worker}", carrier_hint),
+            (multiline, f"{multiline}\n{worker}", carrier_hint),
+            (counted, f"{counted}; {worker}", launch_text_hint),
+        ):
+            for options in powershell_runtimes:
+                with self.subTest(allow=allowed, runtime=options["runtime"]):
+                    self.allow("win32", allowed, **options)
+                with self.subTest(deny=denied, runtime=options["runtime"]):
+                    self.deny("win32", denied, hint, **options)
+        nested = ("orca skills get orchestration > /tmp/o.md 2>&1; wc -l /tmp/o.md; "
+                  'powershell -NoProfile -Command "Get-Volume C"')
+        with self.subTest(allow=nested):
+            self.allow("win32", nested, runtime="claude")
+        with self.subTest(deny=nested):
+            self.deny("win32", f"{nested}; orca orchestration worker-start --spec-file bad.md", nested_hint,
+                      runtime="claude")
+
+    def test_decoy_neighbors_stay_denied_137(self):
+        spec_arg = f"--spec-file '{bad_backslash_spec}'"
+        for command, hint in (
+            ("$paths=@('C:/Users/u/.agents/skills/orchestration/SKILL.md', "
+             "'C:/Users/u/.agents/skills/orca-cli/SKILL.md'); "
+             "foreach ($path in $paths) { Get-Content -LiteralPath $path }; "
+             "Select-String -Path notes.md -Pattern 'worker'", carrier_hint),
+            (r"& .\x\orchestration\worker-start.ps1", carrier_hint),
+            (r".\x\orchestration\worker-start.ps1 (Get-Date)", launch_text_hint),
+            ("(Get-Item C:/x/orchestration).Name", plain_hint),
+            ("(Get-Item orchestration/x).Name", plain_hint),
+            ("orca skills get orchestration | pwsh -NoProfile -Command -", nested_hint),
+            ("orca skills get orchestration > o.ps1; iex (Get-Content o.ps1)", carrier_hint),
+            ("orca skills get orchestration > o.ps1; ie`x (Get-Content o.ps1)", plain_hint),
+            ("orca skills get orchestration 2>&1 | iex", carrier_hint),
+            (f"orca skills get orchestration; or`ca orc`hestration w`orker-start {spec_arg}", plain_hint),
+            (f"orca skills get orchestration; cmd /c o^rca orches^tration worker-s^tart {spec_arg}",
+             carrier_hint),
+        ):
+            for options in powershell_runtimes:
+                with self.subTest(command=command, runtime=options["runtime"]):
+                    self.deny("win32", command, hint, **options)
+        for launch_words in (
+            r"or\ca orchestr\ation worker\-start",
+            """or""ca orches''tration worker""-start""",
+            "or\\\nca orchestr\\\nation worker\\\n-start",
+            "or$''ca orchestr$''ation worker$''-start",
+        ):
+            command = f"orca skills get orchestration; {launch_words} --spec-file bad.md"
+            with self.subTest(command=command):
+                self.deny("win32", command, "cannot read spec file", runtime="claude")
+
+    def test_file_writing_lines_name_the_file_tool_137(self):
+        send = ('orca orchestration send --to bot:x --type status --subject "ws: done" '
+                "--body-file C:/t/body.md --json")
+        for value in ("@'\nStatus: done\n'@", "'He said \"done\"'"):
+            with self.subTest(value=value):
+                self.deny("win32", f"Set-Content -Path C:/t/body.md -Value {value}\n{send}", file_tool_hint,
+                          runtime="claude", tool="PowerShell")
+        self.deny("win32", "rg -n 'orca (skills|orchestration)' scripts\ngit ls-files | Select-String 'guard|hook'\n"
+                  "Get-Content scripts/pre-tool-use.py -TotalCount 85\norca skills get orchestration",
+                  file_tool_hint, runtime="codex")
+        self.deny("win32", "cat > /tmp/spec.md <<'EOF'\n# Task\nbash tests/run.sh\n"
+                  "When done, report with orca orchestration send --to bot:x.\nEOF",
+                  file_tool_hint, runtime="claude")
 
 
 unittest.main(verbosity=2)
