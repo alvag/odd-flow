@@ -4,7 +4,7 @@ set -eu
 platform=$(python3 -I -c 'import sys; print(sys.platform)')
 if [[ "$platform" != win32 ]]; then
   echo "SKIP win-cp1252-output-check: Windows only"
-  exit 0
+  exit 77
 fi
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)

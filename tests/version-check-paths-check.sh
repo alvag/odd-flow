@@ -7,7 +7,7 @@ if ! "$python" -I -c 'import sys' >/dev/null 2>&1; then
     python=python
     if ! "$python" -I -c 'import sys' >/dev/null 2>&1; then
         printf 'SKIP version and docs path checks (no working Python on PATH)\n'
-        exit 0
+        exit 77
     fi
 fi
 
