@@ -191,10 +191,25 @@ On Windows, `worker-tokens` must be a real directory (not a symlink or
 junction), be owned by the current user, and have a DACL containing only allow
 ACEs for the current user, `SYSTEM` (`S-1-5-18`), and `Administrators`
 (`S-1-5-32-544`). The plugin rejects deny ACEs and all other non-allow ACEs
-without modifying ACLs. To fix ownership and reset permissions, replace the
-example path with your existing `worker-tokens`
-directory. Run the commands as the account that issues tokens; if access is
-denied, open an elevated shell as that same account. In interactive `cmd.exe`:
+without modifying ACLs.
+
+The check runs in one prewarmed hidden PowerShell process, within the hook's
+1500 ms budget. The plugin replaces that process at once if it had already
+answered a check, was retired during a check, or left checks waiting; otherwise
+the next check starts a new one. Known limits:
+
+- A cold first prompt is tested only with a fake process, because the tests
+  that use real PowerShell prewarm it. The measured real cold start is
+  429-510 ms.
+- Under heavy load, a first prompt right after activation can fail closed if
+  PowerShell takes longer than the 1500 ms budget to start. The process is
+  replaced in the background, so later prompts are warm.
+- `SystemRoot` from the environment selects the `powershell.exe` path.
+
+To fix ownership and reset permissions, replace the example path with your
+existing `worker-tokens` directory. Run the commands as the account that issues
+tokens; if access is denied, open an elevated shell as that same account. In
+interactive `cmd.exe`:
 
 ```cmd
 set "TOKEN_DIR=C:\path\to\worker-tokens"

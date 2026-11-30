@@ -695,6 +695,84 @@ test('PowerShell startup exits stop respawning until the next prompt', { timeout
   assertIssuanceFailure([...worker.logs], dir, 'exited with status 1')
 })
 
+const nextTurn = () => new Promise(resolve => setImmediate(resolve))
+
+test('idle PowerShell output causes at most one extra spawn and the next prompt still works', { timeout: 3000 }, async (t) => {
+  const { children, dir, worker, fire } = await fakePromptWorker(t)
+  t.mock.method(performance, 'now', () => 0)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  await readyFakePowerShell(children[0], dir)
+
+  children[0].stderr.write('unsolicited')
+  await nextTurn()
+  assert.equal(children[0].killed, true)
+  children[0].exit(null)
+  assert.equal(children.length, 2)
+
+  children[1].stdout.write('unsolicited\n')
+  await nextTurn()
+  assert.equal(children[1].killed, true)
+  children[1].exit(null)
+  assert.equal(children.length, 2)
+
+  const result = fire()
+  await nextTurn()
+  assert.equal(children.length, 3)
+  children[2].reply(await children[2].request())
+  assertMarker(await result)
+  assert.deepEqual([...worker.logs], [])
+})
+
+test('PowerShell retired for the line count of its first reply is replaced', { timeout: 3000 }, async (t) => {
+  const { children, dir } = await fakePromptWorker(t)
+  const result = windowsTokenDirectoryChecker.check(dir, performance.now() + 10_000)
+  children[0].reply(await children[0].request(), `${privateSnapshot}extra\r\n`)
+  assert.equal((await result).ok, false)
+  assert.equal(children[0].killed, true)
+  children[0].exit(null)
+  assert.equal(children.length, 2)
+})
+
+test('a queued PowerShell check that times out leaves the in-flight check running', { timeout: 3000 }, async (t) => {
+  const { children, dir } = await fakePromptWorker(t)
+  t.mock.method(performance, 'now', () => 0)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const inFlight = windowsTokenDirectoryChecker.check(dir, 10_000)
+  const queued = windowsTokenDirectoryChecker.check(dir, 1500)
+  const request = await children[0].request()
+  t.mock.timers.tick(1500)
+  assert.deepEqual(await queued, {
+    ok: false,
+    reason: 'worker-tokens PowerShell owner, DACL and current user SID check timed out. Fix the permissions of worker-tokens; see orca-plugin/README.md.'
+  })
+  assert.equal(children[0].killed, false)
+  assert.equal(children[0].requests.length, 1)
+  children[0].reply(request)
+  assert.deepEqual(await inFlight, { ok: true })
+  assert.equal(children.length, 1)
+})
+
+test('a hung in-flight PowerShell check is retired at its own deadline', { timeout: 3000 }, async (t) => {
+  const { children, dir, event, worker, fire } = await fakePromptWorker(t)
+  t.mock.method(performance, 'now', () => 0)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  await readyFakePowerShell(children[0], dir)
+  const hung = fire()
+  await children[0].request(1)
+  const queued = windowsTokenDirectoryChecker.check(dir, 10_000)
+  t.mock.timers.tick(1499)
+  assert.equal(children[0].killed, false)
+  t.mock.timers.tick(1)
+  assert.equal(children[0].killed, true)
+  assert.deepEqual(await hung, { kind: 'continue', event })
+  assertIssuanceFailure([...worker.logs], dir, 'timed out')
+  assert.deepEqual(readdirSync(dir), [])
+  children[0].exit(null)
+  assert.equal(children.length, 2)
+  children[1].reply(await children[1].request())
+  assert.deepEqual(await queued, { ok: true })
+})
+
 test('warm PowerShell serializes prompts, respawns on exit and stops on deactivation', { timeout: 3000 }, async (t) => {
   const { children, dir, event, worker, fire } = await fakePromptWorker(t)
   assert.equal(children.length, 1)
