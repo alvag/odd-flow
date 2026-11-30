@@ -163,7 +163,11 @@ def read_raw():
             raise ProfileError(f"{path}: cannot read profiles: parent is not a directory") from exc
         return "", None
     except OSError as exc:
-        raise ProfileError(f"{path}: cannot read profiles: {exc}") from exc
+        hint = ""
+        if exc.errno == errno.EPERM:
+            hint = (". A terminal sandbox or OS permissions may block reads outside the workspace."
+                    " Re-run the command outside the sandbox.")
+        raise ProfileError(f"{path}: cannot read profiles: {exc}{hint}") from exc
     try:
         return text, json.loads(text)
     except json.JSONDecodeError as exc:

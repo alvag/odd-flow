@@ -18,7 +18,7 @@ Run these steps in order on every request.
 
 - Recommend research only for a named uncertainty.
 - At most one scoped read-only challenge of a high-consequence unproven premise; no debate loops.
-- Ask the user only for a real product or scope decision, one question at a time, then stop and wait.
+- Ask the user only for a real product or scope decision, one question at a time, then stop and wait. Operational matters follow `escalation.md`.
 
 ## 4. Classify
 
@@ -59,6 +59,7 @@ Load `tracking.md` and create the feature document before the first source write
 ## 7. Close
 
 - Report verified outcome, every failed, skipped or pending check, residual risks workers reported (the writer's `risks:` and the verifier's `advisories` and `unverified` items), and the next step. Items the writer judged missing count as residual risks, even when its `risks:` field also says `Risk: none`.
+- List every worker prompt the session answered (`escalation.md`).
 - Before `Risk: none`, check whether the diff changes code that unrequested behavior also uses; if so, that is item 3.
 - If `Risk:` names a high-risk item, add exactly one line: `Review: done | declined | skipped (<reason>)` (see `review.md` for meanings). With `Risk: none`, omit it.
 - A launched Orca worker is a wait event: end the turn and resume when Orca wakes you. A subagent fallback returns its report to the parent directly. Only a human decision, an explicit stop, a denial, missing consent or an exhausted limit stops the affected work; independent authorized work continues.

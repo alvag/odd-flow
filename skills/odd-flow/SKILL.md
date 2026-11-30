@@ -35,6 +35,7 @@ metadata:
 | Past work, a decision worth keeping, resume, compaction | `references/memory.md` |
 | Risk line names an item, or the user asks for review | `references/review.md` |
 | About to commit or amend | `references/commit.md` |
+| A worker waits on a prompt or asks a question, or something might need the person | `references/escalation.md` |
 | `/odd-flow init` | `references/init.md` |
 
 ## Execution Steps
@@ -59,6 +60,7 @@ If `Risk:` names a high-risk item, add exactly one line: `Review: done | decline
 - `references/profiles.md` — profile file, session binding, commands.
 - `references/tracking.md` — feature document and commit units.
 - `references/commit.md` — commit procedure, message format, failures and amend.
+- `references/escalation.md` — what the main session settles, what goes to the person, worker permission prompts.
 - `references/memory.md` — Engram reads and writes.
 - `references/review.md` — lenses, refuter, one bounded correction.
 - `references/init.md` — fallback: install the core block where the plugin hook does not run.

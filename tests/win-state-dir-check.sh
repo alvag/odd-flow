@@ -11,7 +11,7 @@ import sys
 
 if os.name != "nt":
     print("SKIP Windows session-state checks (not running on Windows)")
-    sys.exit(0)
+    sys.exit(77)
 
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import ctypes

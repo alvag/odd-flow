@@ -109,10 +109,20 @@ argv = shlex.split(json.load(sys.stdin)["split_command"])
 path = Path(sys.argv[1]).with_name("claude-worker-settings.json")
 if argv == ["claude", "--settings", str(path)] and json.loads(path.read_text()) == {
     "enabledPlugins": {"engram@engram": False},
+    "permissions": {
+        "allow": [
+            "Bash(orca orchestration send *)",
+            "Bash(orca orchestration check *)",
+            "Bash(orca orchestration ask *)",
+            "Bash(orca orchestration reply *)",
+            "Bash(orca orchestration task-update *)",
+        ],
+        "ask": ["Bash(git push *)"],
+    },
 }:
     print("isolated")
 ' "$P")
-expect "no Engram installed: Claude command uses settings that disable only Engram" "isolated" "$settings" 0 "$ec" exact
+expect "no Engram installed: Claude command uses settings that disable Engram, allow Orca lifecycle commands and ask on git push" "isolated" "$settings" 0 "$ec" exact
 
 cp "$EX" "$T/profiles.json"
 ARGS="resolve verify --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1); ec=$?
@@ -460,6 +470,37 @@ except profile["ProfileError"] as exc:
 PY
 ); ec=$?
 expect "ODD_FLOW_HOME below a file: session read fails" "odd-flow: $nested_home${sep}sessions${sep}s1.json: unreadable session binding:" "$out" 2 $ec
+for read_error in EPERM EACCES; do
+  out=$(set -o pipefail; env -i HOME="$HOME" USERPROFILE="$USERPROFILE" PATH="$PATH" ODD_FLOW_HOME="$(native_path "$T")" python3 -I - "$P" "$read_error" <<'PY' 2>&1 | sed 's/\r$//'
+import builtins
+import errno
+import os
+import runpy
+import sys
+from unittest.mock import patch
+
+script, name = sys.argv[1:]
+sys.argv = [script, "show"]
+real_open = builtins.open
+
+
+def blocked_open(path, *args, **kwargs):
+    if os.path.basename(path) == "profiles.json":
+        raise PermissionError(getattr(errno, name), "blocked", "profiles.json")
+    return real_open(path, *args, **kwargs)
+
+
+with patch.object(builtins, "open", blocked_open):
+    runpy.run_path(script, run_name="__main__")
+PY
+  ); ec=$?
+  prefix="odd-flow: $(native_path "$T")${sep}profiles.json: cannot read profiles:"
+  if [[ "$read_error" == EPERM ]]; then
+    expect "EPERM reading profiles: hints at the sandbox" "$prefix [Errno 1] blocked: 'profiles.json'. A terminal sandbox or OS permissions may block reads outside the workspace. Re-run the command outside the sandbox." "$out" 2 $ec exact
+  else
+    expect "EACCES reading profiles: no hint" "$prefix [Errno 13] blocked: 'profiles.json'" "$out" 2 $ec exact
+  fi
+done
 ARGS="clear"; out=$(run CODEX_THREAD_ID=s1 ODD_FLOW_HOME="$file_home"); ec=$?
 expect "ODD_FLOW_HOME as file: clear fails" "odd-flow: $file_home${sep}sessions${sep}s1.json: cannot remove session binding:" "$out" 2 $ec
 ARGS="prune"; out=$(run ODD_FLOW_HOME="$NF"); ec=$?

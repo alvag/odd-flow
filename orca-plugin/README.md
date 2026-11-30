@@ -279,8 +279,10 @@ Each coordinator's dashboard starts with **Needs you** when the session is
 blocked or an active worker is waiting, blocked, has a pending question, or
 has escalated. An idle or turn-finished session instead shows **waiting for you** on its session
 card. The card also shows the effective profile, role routing, and mode, with
-their sources. It refreshes on agent status and workspace changes. Use
-**Refresh** to re-read values on demand.
+their sources. The panel reads this state when it loads. On agent status
+and workspace changes, the plugin worker refreshes it and sends the panel at
+most one update every 250 ms. Use **Refresh** to re-read values on demand.
+If Orca rate limits a refresh, the panel keeps showing the last state.
 
 **Feature tasks** shows progress for the feature document owned by the
 session (whose tasks most recently cite it), or an unowned document on the
@@ -348,11 +350,16 @@ sends a prompt, or launches an agent.
 ## Worker desktop alerts
 
 In the focused workspace, ODD Flow sends a desktop notification when an active
-worker enters `waiting` or `blocked`, or when its dispatch reports `input` or
+worker enters `waiting` or `blocked`, or when its dispatch reports
 `escalation`. Each wait episode alerts once; a worker that resumes and later
 needs attention can alert again. The first refresh records existing waits
 without notifying. If `notifications:show` is unavailable or denied, the
 panel still lists the workers under **Needs you**.
+
+A dispatch that reports `input` sends no desktop notification unless the worker
+also meets one of the conditions above. A worker's question goes to its parent
+session first. When the parent session needs you, its own waiting state shows
+in Orca. The panel and status item still show the worker as needing attention.
 
 ## Status bar and mode shortcut
 
@@ -423,6 +430,12 @@ panel still lists the workers under **Needs you**.
   `Could not update odd-flow status:` means Orca rejected a status update,
   not that the command itself failed. The reason is shortened or redacted
   when needed.
+- `Could not show odd-flow worker notification:` in the worker logs means a
+  desktop notification was not shown, for example because the
+  `notifications:show` capability was denied. A denial is logged once per
+  refresh. On a host without `notifications.show`, the plugin sends no
+  notification and logs nothing. A worker that reports only `input` does not
+  notify by design; see [Worker desktop alerts](#worker-desktop-alerts).
 - Orca kills the worker if a new event arrives while 64 are already pending
   (`exceeded the pending event limit`) or one runs for more than 300 seconds
   (`did not finish within 300000ms`). Orca retries unexpected exits and failed

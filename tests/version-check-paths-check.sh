@@ -7,7 +7,7 @@ if ! "$python" -I -c 'import sys' >/dev/null 2>&1; then
     python=python
     if ! "$python" -I -c 'import sys' >/dev/null 2>&1; then
         printf 'SKIP version and docs path checks (no working Python on PATH)\n'
-        exit 0
+        exit 77
     fi
 fi
 
@@ -57,7 +57,7 @@ def check(case, script, expected="pass", *messages):
         passed = (result.returncode == 1 and not result.stdout and result.stderr.startswith("FAIL ")
                   and all(message in result.stderr for message in messages))
     elif expected == "skip":
-        passed = (result.returncode == 0 and not result.stderr and result.stdout.startswith("SKIP ")
+        passed = (result.returncode == 77 and not result.stderr and result.stdout.startswith("SKIP ")
                   and all(message in result.stdout for message in messages))
     else:
         passed = result.returncode == 0 and not result.stdout and not result.stderr

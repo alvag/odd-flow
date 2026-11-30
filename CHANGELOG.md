@@ -11,16 +11,29 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Added
 
+- `skills/odd-flow/references/escalation.md` sets what the main session settles itself and what goes to the person. The main session answers worker permission prompts with Orca's `orchestration approve` and `deny`, never with pane keystrokes; approval needs the Orca setting "Let coordinators approve worker permission prompts". Verified with a Claude Code worker on macOS only.
+
+- `docs/permission-prompts.md` explains, for Claude Code, Codex and Antigravity, which permission prompts a worker hits, what odd-flow applies at launch, what you may set in your own configuration and what not to enable.
+
 - The ODD Flow Orca plugin uses `notifications:show` to alert you when an active worker of a coordinator in the focused workspace enters `waiting` or `blocked`, or needs `input` or `escalation` attention. It suppresses startup alerts and notifies once per wait. The status bar and panel callout both show `waiting` workers, even if desktop notifications are unavailable or denied. (#18)
 
 - Bump the ODD Flow Orca plugin to 0.2.2. `tests/version-check.sh` requires a version bump when shipped files change, and `tests/orca-plugin-docs-check.sh` checks the catalog install link and rejects obsolete verification markers (#7, #56).
 
 - `scripts/codex-worker.ps1` starts Codex workers from Orca terminals on Windows, which run PowerShell. It takes the same arguments and checks as `scripts/codex-worker.sh`. It passes `--approve-for-me` instead of `--sandbox workspace-write` because the sandbox cannot reach Orca's named pipe. Commands still use workspace-write, but Codex's automatic review decides all worker escalations, not just those for `orca` commands. `bash tests/codex-launch-check.sh` compares the two launchers when PowerShell is installed.
 
+### Changed
+
+- The bundled Claude worker settings allow the Orca lifecycle commands `orca orchestration send`, `check`, `ask`, `reply` and `task-update`, ask before `git push`, and set no permission mode.
+
+- The Antigravity docs now record that a hook `auto_approve` or `permissionOverrides` does not reliably skip Auto mode's prompt for `orca orchestration` commands re-run outside the macOS sandbox, so the user allow rule remains the fix (#85).
+
 ### Fixed
 
 - The launch guard allows lines that name `orca` or `orchestration` only inside certain path segments, or in the exact statement `orca skills get orchestration`, so skill reads no longer fail on loops, parentheses or a nested shell. Such a segment has `/` on both sides, starts with either word in any letter case and is made of ASCII letters, digits, `.`, `_` and `-`, such as `/skills/orca-cli/`; backslash paths are not exempt. The statement may be followed only by redirections to plain targets and must then end the line or be followed by `;`, a newline, `&&` or `||`; a `|`, `|&` or process substitution in that statement, including a `|` that starts a later line, keeps the strict check. On Windows, a Claude Bash line that mentions `orca.cmd` or `orca.bat` also keeps the strict check. The line must not contain a launch verb anywhere, even inside such a segment, either as written or after removing line continuations, quotes, backslashes, backticks, carets and `$`. The rest of the line must not contain `orchestration`, `orca`, a launch verb, or an `eval`, `iex` or `Invoke-Expression` word, even after removing line continuations, quotes, backslashes, backticks, carets and `$`. Nested-shell and PowerShell parse denials now suggest writing files with the file tool and running the `orca` command on its own (#137).
 
+- The Orca dispatch guide's macOS/Linux Antigravity allow rule is now limited to the five lifecycle commands, because the bare `orca orchestration` rule also allowed `dispatch` and redirects. The guide also corrects that `agy --settings` replaces each permission list it names, not the whole `permissions` object.
+- The ODD Flow Orca plugin 0.2.3 panel no longer sends a request for each agent status or workspace event, which could exceed Orca's panel message limit. The plugin worker sends it throttled state updates, and the panel keeps the last state when a refresh is rate limited (#141). The plugin also no longer sends a desktop notification for `input` attention alone, because a worker's question goes to its parent session first; the panel and status bar still show it. When `notifications:show` is denied, it logs the failure once per refresh instead of once per worker (#118). Plugin tests now cover empty and whitespace session IDs, which `mockHost` rejects (#117).
+- `tests/run.sh` reports suites that exit 77 as skipped and counts them in the summary; `tests/version-check.sh` and `tests/orca-catalog-paths-check.sh` exit 77 when git history is missing (#129). `profile.py` adds a terminal sandbox hint when reading `profiles.json` fails with `EPERM` (#114). The write and verify role texts give mutation evidence to the verify role (#128).
 - The Antigravity reinstall hint now includes the checkout path and appears for unreadable installs. The Windows pane docs cover nested Bash launches and the best-effort settle deadline, and the unreadable parent test label is fixed. Wider timing windows keep the Windows pane checks reliable under load. Explore workers report process spawn failures with sandbox EPERM as blocked and include the error instead of returning no output (#122, #124, #130).
 
 - On Windows, SessionStart opens its cleanup stamp in the pinned state directory. Prune errors include the directory path when listing fails and show the file path only once for unmapped NTSTATUS errors. Windows profile tests use a short fixture path when possible, and the verifier guide explains how to run WSL checks from Git Bash (#126, #131, #132).
@@ -72,6 +85,7 @@ separately; see the [compatibility table](docs/compatibility.md).
 - `tests/profile-commands-check.sh` and `tests/init-check.sh` read file modes with Python instead of BSD `stat -f %Lp`, which reports file system status rather than file permissions on GNU/Linux.
 - Orca dispatch passes a short pointer to the full brief for Codex workers on every platform. On Windows, Orca can lose the Enter keystroke after typing a long brief into Codex, leaving the task as an unsent draft. Claude and Antigravity workers still get the full brief.
 - The Orca dispatch guide now calls for checking the Codex screen before sending the task because the hook review menu can appear after the readiness wait succeeds. Open a fresh pane if the wait still reports the menu after the user's choice and the screen shows the Codex prompt.
+- `tests/install-check.sh` builds the expected checkout path with symlinks resolved, so checkouts under `/tmp`, `/var` or `$TMPDIR` on macOS pass (#144). The new `tests/run-skip-check.sh` tests `tests/run.sh`. The Windows-only suites `tests/win-cp1252-output-check.sh` and `tests/win-state-dir-check.sh`, and `tests/version-check-paths-check.sh` without Python, exit 77 so `tests/run.sh` reports them as skipped (#146).
 
 ## [0.5.0] - 2026-11-26
 
