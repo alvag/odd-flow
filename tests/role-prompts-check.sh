@@ -28,6 +28,8 @@ need "$roles/verify.md" 'For setup, treat this as a missing prerequisite'
 need "$roles/verify.md" 'If a documented probe command cannot run from the copy, report it under `unverified` and continue with the other probes'
 need "$roles/verify.md" 'For every `unverified` entry, include the exact command, reason and any output'
 
+need "$roles/explore.md" 'If a probe or measurement that spawns a process fails with a sandbox denial such as `EPERM`, report it as blocked, quote the command and error, and leave the measurement to the parent. Never return it as "no output".'
+
 need "$roles/review.md" '"proof_refs": ["path:line or command"]'
 need "$roles/review.md" 'never `introduced`'
 for lens in risk resilience readability reliability; do

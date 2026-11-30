@@ -5,6 +5,11 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)" || exit 1
 P="$ROOT/skills/odd-flow/scripts/pane.py"
 T=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX") || exit 1
 trap 'rm -rf -- "$T"' EXIT
+windows=; [[ "$(python3 -I -c 'import sys; print(sys.platform)')" == win32 ]] && windows=1
+time_scale=1
+[[ -n "$windows" ]] && time_scale=5
+hang_seconds=$((5 * time_scale))
+elapsed_bound=$((4 * time_scale))
 pass=0; fail=0
 expect() { # name, expected exit, actual exit, expected output, [expected argv]
   local argv
@@ -25,8 +30,8 @@ printf '%s\n' \
   'printf "%s\n" "$@" >>"$ORCA_LOG"' \
   'if [ "$2" = list ]; then printf "%s\n" "${ORCA_HANG:+hung }list entered" >>"$ORCA_LOG.lists"; fi' \
   'if [ "$2" = "${ORCA_HANG:-}" ]; then' \
-  '  if [ "$2" = list ]; then exec sleep 5; fi' \
-  '  sleep 5' \
+  '  if [ "$2" = list ]; then exec sleep '"$hang_seconds"'; fi' \
+  '  sleep '"$hang_seconds" \
   'fi' \
   'case "$1 $2" in' \
   '  "terminal list")' \
@@ -36,7 +41,7 @@ printf '%s\n' \
   '        truncated) echo "{\"ok\":true,\"result\":{\"terminals\":[{\"handle\":\"term_parent\"}],\"truncated\":true}}"; exit 0 ;;' \
   '        non-list) echo "{\"ok\":true,\"result\":{\"terminals\":{}}}"; exit 0 ;;' \
   '        nohandle) echo "{\"ok\":true,\"result\":{\"terminals\":[{\"handle\":\"term_parent\"},{}]}}"; exit 0 ;;' \
-  '        timeout) exec sleep 5 ;;' \
+  '        timeout) exec sleep '"$hang_seconds"' ;;' \
   '      esac' \
   '    fi' \
   '    cat "$ORCA_LAYOUT" ;;' \
@@ -65,7 +70,7 @@ printf '%s\n' \
   '          exit 1' \
   '        fi' \
   '        if [ "$ORCA_FAIL_SPLIT" = timeout-nohandle ]; then echo "{\"ok\":true,\"result\":{}}"; exit 0; fi' \
-  '        if [ "$ORCA_FAIL_SPLIT" = timeout-hang ]; then exec sleep 5; fi' \
+  '        if [ "$ORCA_FAIL_SPLIT" = timeout-hang ]; then exec sleep '"$hang_seconds"'; fi' \
   '        if [ "$ORCA_FAIL_SPLIT" = timeout-refused ]; then' \
   '          echo "{\"ok\":false,\"error\":{\"message\":\"split retry refused\"}}"; exit 1' \
   '        fi ;;' \
@@ -80,7 +85,6 @@ printf '%s\n' \
   '  *) exit 99 ;;' \
   'esac' >"$T/orca"
 chmod +x "$T/orca"
-windows=; [[ "$(python3 -I -c 'import sys; print(sys.platform)')" == win32 ]] && windows=1
 orca_cli="$T/orca"
 if [[ -n "$windows" ]]; then
   # Windows cannot execute the shell script itself.
@@ -236,8 +240,8 @@ printf '%s\n' \
   '    pane.ancestor_pids = lambda: [*nearest, *range(2, 10)]' \
   'if consoles == "hang":' \
   '    # The real probe call answers a window console only after its limit; POSIX lacks the Windows flag.' \
-  '    pane.CONSOLE_PROBE = "import json, time; time.sleep(5); print(json.dumps([[True, 181]]))"' \
-  '    pane.CONSOLE_PROBE_TIMEOUT_SECS = 1' \
+  '    pane.CONSOLE_PROBE = "import json, time; time.sleep('"$hang_seconds"'); print(json.dumps([[True, 181]]))"' \
+  '    pane.CONSOLE_PROBE_TIMEOUT_SECS = '"$time_scale" \
   '    if not hasattr(pane.subprocess, "CREATE_NO_WINDOW"):' \
   '        pane.subprocess.CREATE_NO_WINDOW = 0' \
   'elif consoles is not None and not win_scenario:' \
@@ -270,7 +274,7 @@ printf '%s\n' \
   '             patch.object(pane.subprocess, "run", ps), \' \
   '             patch.object(fcntl, "ioctl", lambda fd, *args: struct.pack("HHHH", 0, fd, 0, 0)):' \
   '            return real_parent_cols()' \
-  '    pane.PS_TIMEOUT_SECS = 1' \
+  '    pane.PS_TIMEOUT_SECS = '"$time_scale" \
   '    pane.parent_cols = posix_cols' \
   'else:' \
   '    pane.parent_cols = sample if consoles is None else forced_windows' \
@@ -486,24 +490,24 @@ out=$(fail_baseline=nohandle fail_create=nohandle open_pane --role verify --cols
 expect "baseline row without a handle is rejected without blocking create" 1 "$ec" \
   'Pre-create handles unavailable: terminal list contains a row without a handle.' "$list_call$baseline_call$tab_call"$'\n\nend argv'
 
-out=$(fail_baseline=timeout fail_create=nohandle trace_timeout=1 orca_timeout=1 open_pane --role verify --cols 118); ec=$?
+out=$(fail_baseline=timeout fail_create=nohandle trace_timeout=1 orca_timeout=$time_scale open_pane --role verify --cols 118); ec=$?
 expect "create baseline timeout is reported without blocking create" 1 "$ec" \
-  'Pre-create handles unavailable: Orca terminal list: timed out (limit: 1s).' "$list_call$baseline_call$tab_call"$'\n\nend argv'
+  'Pre-create handles unavailable: Orca terminal list: timed out (limit: '"$time_scale"'s).' "$list_call$baseline_call$tab_call"$'\n\nend argv'
 
-out=$(hang=list orca_timeout=1 open_pane --role verify --cols 160); ec=$?
+out=$(hang=list orca_timeout=$time_scale open_pane --role verify --cols 160); ec=$?
 expect "list timeout stops placement" 1 "$ec" \
-  'odd-flow: Orca terminal list: timed out (limit: 1s)' "$list_call"$'\n\nend argv'
+  'odd-flow: Orca terminal list: timed out (limit: '"$time_scale"'s)' "$list_call"$'\n\nend argv'
 
 pre_existing_tab='{"title":"T1 verify: example","panes":'"$r2"'}'
 layout "$p" "$pre_existing_tab"
 started=$SECONDS
-out=$(hang=create orca_timeout=1 open_pane --role verify --cols 118); ec=$?
-if (( SECONDS - started >= 4 )); then
-  out="Exceeded the 4-second bound: $out"
+out=$(hang=create orca_timeout=$time_scale open_pane --role verify --cols 118); ec=$?
+if (( SECONDS - started >= elapsed_bound )); then
+  out="Exceeded the $elapsed_bound-second bound: $out"
   ec=99
 fi
 expect "create timeout does not wait for a child holding the output pipe" 1 "$ec" \
-  'Orca terminal create: timed out (limit: 1s). A terminal may have opened. Check terminal list and close it.' \
+  'Orca terminal create: timed out (limit: '"$time_scale"'s). A terminal may have opened. Check terminal list and close it.' \
   "$list_call$baseline_call$tab_call"$'\n\nend argv'
 expect "create timeout reports all pre-create handles" 1 "$ec" \
   'Worktree: current; title: "T1 verify: example". Pre-create handles: ["term_parent", "term_r2"].'
@@ -516,7 +520,7 @@ layout "$p" "$pre_existing_tab,$late_tab,"'{"title":"Own earlier placement","pan
 expect_late "create recovery excludes an earlier placement outside the baseline" term_late_tab term_r3
 
 layout "$p"
-out=$(hang=split orca_timeout=1 open_pane --role verify --cols 160); ec=$?
+out=$(hang=split orca_timeout=$time_scale open_pane --role verify --cols 160); ec=$?
 expect "split-right timeout names the parent and vertical direction" 1 "$ec" \
   'Split target: term_parent; direction: vertical; intended title: "T1 verify: example".' \
   "$list_call$right_call"$'\n\nend argv'
@@ -529,9 +533,9 @@ layout "$(split vertical "$(split vertical "$p" "$r3")" "$(leaf term_foreign)")"
 expect_late "split recovery excludes an earlier placement to find the foreign sibling" term_foreign term_r3
 
 layout "$(split vertical "$p" "$r1")"
-out=$(hang=split orca_timeout=1 open_pane --role verify --cols 160); ec=$?
+out=$(hang=split orca_timeout=$time_scale open_pane --role verify --cols 160); ec=$?
 expect "split timeout warns that a pane may have opened" 1 "$ec" \
-  'Orca terminal split: timed out (limit: 1s). A pane may have opened. Check terminal list and close it.' \
+  'Orca terminal split: timed out (limit: '"$time_scale"'s). A pane may have opened. Check terminal list and close it.' \
   "$list_call"$'\nterminal\nsplit\n--terminal\nterm_r1\n--direction\nhorizontal\n--command\n'"$claude_command"$'\n--json\n\nend argv'
 expect "split-below timeout names the right pane and horizontal direction" 1 "$ec" \
   'Split target: term_r1; direction: horizontal; intended title: "T1 verify: example".'
@@ -604,14 +608,14 @@ expect "retry reply without a handle keeps the original split reply" 1 "$ec" \
   'Orca terminal split: missing split handle. A pane may have opened. Check terminal list and close it. Split target: term_parent; direction: vertical; intended title: "T1 verify: example". Original split reply for leaf 11111111-2222-4333-8444-555555555555: Timed out waiting for split pane handle' \
   "$list_call$right_call$retry_call"$'\n\nend argv'
 
-out=$(fail_split=timeout-hang orca_timeout=1 open_pane --role verify --cols 160); ec=$?
+out=$(fail_split=timeout-hang orca_timeout=$time_scale open_pane --role verify --cols 160); ec=$?
 expect "retry client timeout keeps the original split reply" 1 "$ec" \
-  'Orca terminal split: timed out (limit: 1s). A pane may have opened. Check terminal list and close it. Split target: term_parent; direction: vertical; intended title: "T1 verify: example". Original split reply for leaf 11111111-2222-4333-8444-555555555555: Timed out waiting for split pane handle' \
+  'Orca terminal split: timed out (limit: '"$time_scale"'s). A pane may have opened. Check terminal list and close it. Split target: term_parent; direction: vertical; intended title: "T1 verify: example". Original split reply for leaf 11111111-2222-4333-8444-555555555555: Timed out waiting for split pane handle' \
   "$list_call$right_call$retry_call"$'\n\nend argv'
 
-out=$(hang=set-pane-title orca_timeout=1 open_pane --role verify --cols 160); ec=$?
+out=$(hang=set-pane-title orca_timeout=$time_scale open_pane --role verify --cols 160); ec=$?
 expect "title timeout preserves the opened pane and reports a title error" 0 "$ec" \
-  '"title_error": "Orca terminal set-pane-title: timed out (limit: 1s)"' \
+  '"title_error": "Orca terminal set-pane-title: timed out (limit: '"$time_scale"'s)"' \
   "$list_call$right_call$title_call"$'\n\nend argv'
 
 out=$(widths='81 165' settle_ms=101 open_pane --role verify); ec=$?
@@ -785,13 +789,13 @@ if [[ -z "$windows" ]]; then
     "$list_call$below_call$title_call"
   layout "$p"
 
-  printf '%s\n' '#!/bin/sh' 'exec sleep 5' >"$T/ps"
+  printf '%s\n' '#!/bin/sh' "exec sleep $hang_seconds" >"$T/ps"
   chmod +x "$T/ps"
 
   started=$SECONDS
   out=$(PATH="$T:$PATH" posix_ttys=hang settle_ms=0 open_pane --role verify); ec=$?
-  if (( SECONDS - started >= 4 )); then
-    out="Exceeded the 4-second bound: $out"
+  if (( SECONDS - started >= elapsed_bound )); then
+    out="Exceeded the $elapsed_bound-second bound: $out"
     ec=99
   fi
   expect "POSIX: first ps lookup times out and keeps the unknown-width tab" 0 "$ec" \
@@ -800,8 +804,8 @@ if [[ -z "$windows" ]]; then
 
   started=$SECONDS
   out=$(PATH="$T:$PATH" posix_ttys='ttys010:211 hang' settle_ms=0 open_pane --role verify); ec=$?
-  if (( SECONDS - started >= 4 )); then
-    out="Exceeded the 4-second bound: $out"
+  if (( SECONDS - started >= elapsed_bound )); then
+    out="Exceeded the $elapsed_bound-second bound: $out"
     ec=99
   fi
   expect "POSIX: ancestor ps lookup times out and preserves the pane TTY width" 0 "$ec" \
@@ -849,9 +853,9 @@ if [[ -n "$windows" ]]; then
     '"cols": null, "min_cols": 160, "reason": "parent terminal width is unknown"' \
     "$list_call$baseline_call$tab_call"$'\n\nend argv\nsamples:\nwalk\n[201, 202, 203] 0 2000 0\n[202] 100 100 100'
 
-  for parent_time in newer unreadable; do
-    out=$(win_consoles="$parent_time" settle_ms=0 open_pane --role verify); ec=$?
-    expect "Windows: a parent with a $parent_time creation time stops the ancestor walk" 0 "$ec" \
+  for parent_time in "a newer" "an unreadable"; do
+    out=$(win_consoles="${parent_time#* }" settle_ms=0 open_pane --role verify); ec=$?
+    expect "Windows: a parent with $parent_time creation time stops the ancestor walk" 0 "$ec" \
       '"cols": null, "min_cols": 160, "reason": "parent terminal width is unknown"' \
       "$list_call$baseline_call$tab_call"$'\n\nend argv\nsamples:\nwalk\n[201] 0 2000 0'
   done
@@ -864,20 +868,21 @@ started=$SECONDS
 : >"$T/argv.lists"
 env -i HOME="$T" PATH="$PATH" TMPDIR="$T" ODD_FLOW_HOME="$T" ORCA_CLI_COMMAND="$orca_cli" ORCA_LOG="$T/argv" \
   ORCA_LAYOUT="$T/layout" ORCA_TERMINAL_HANDLE=term_parent ORCA_HANG=list \
-  python3 -I "$T/sample.py" "$P" "" 1 "" open --role verify --title 'T1 verify: example' --cols 160 --json \
+  python3 -I "$T/sample.py" "$P" "" "$time_scale" "" open --role verify --title 'T1 verify: example' --cols 160 --json \
   >"$T/first.out" 2>&1 &
 first=$!
-for ((i = 0; i < 100; i++)); do
+poll_iterations=$((100 * time_scale))
+for ((i = 0; i < poll_iterations; i++)); do
   grep -qx 'hung list entered' "$T/argv.lists" && break
   sleep 0.01
 done
 second_ec=99
 second_out='hung list did not start in time'
-if (( i < 100 )); then
+if (( i < poll_iterations )); then
   echo 'second launch' >>"$T/argv.lists"
   second_out=$(env -i HOME="$T" PATH="$PATH" TMPDIR="$T" ODD_FLOW_HOME="$T" ORCA_CLI_COMMAND="$orca_cli" ORCA_LOG="$T/argv" \
     ORCA_LAYOUT="$T/layout" ORCA_TERMINAL_HANDLE=term_parent ORCA_HANG= \
-    python3 -I "$T/sample.py" "$P" "" 1 "" open --role verify --title 'T1 verify: example' --cols 160 --json 2>&1)
+    python3 -I "$T/sample.py" "$P" "" "$time_scale" "" open --role verify --title 'T1 verify: example' --cols 160 --json 2>&1)
   second_ec=$?
 fi
 wait "$first"; first_ec=$?
@@ -885,10 +890,10 @@ events=$(cat "$T/argv.lists")
 [[ -z "$windows" ]] || events=${events//$'\r'/}
 out="first=$first_ec $(cat "$T/first.out") second=$second_ec $second_out"$'\n'"$events"
 ec=0
-if (( first_ec != 1 || second_ec != 0 || SECONDS - started >= 4 )); then ec=1; fi
+if (( first_ec != 1 || second_ec != 0 || SECONDS - started >= elapsed_bound )); then ec=1; fi
 [[ "$events" == $'lock held: True\nhung list entered\nsecond launch\nhung list finished\nlist entered' ]] || ec=1
 expect "a hung list releases the pane lock to a parallel launch" 0 "$ec" \
-  'first=1 odd-flow: Orca terminal list: timed out (limit: 1s) second=0 {"placement": "split-right", "handle": "term_new"'
+  'first=1 odd-flow: Orca terminal list: timed out (limit: '"$time_scale"'s) second=0 {"placement": "split-right", "handle": "term_new"'
 
 echo "scratch: $T"
 echo "passed=$pass failed=$fail"

@@ -445,7 +445,7 @@ def check(root):
     return report
 
 
-def print_report(report):
+def print_report(report, root):
     for row in report["installs"]:
         label = LABELS[row["runtime"]]
         name = f'{label} [{sanitize_human_output(row["plugin_key"])}]' if "plugin_key" in row else label
@@ -484,8 +484,8 @@ def print_report(report):
             prefix = ": " if row["status"] == "files differ" else ": files differ: "
             line += prefix + ", ".join(map(sanitize_human_output, row["files_differ"]))
         print(line)
-        if row["runtime"] == "antigravity" and row["status"] in ("version differs", "files differ"):
-            print("Hint: to reinstall for Antigravity, run `agy plugin install <checkout>`. "
+        if row["runtime"] == "antigravity" and row["status"] in ("version differs", "files differ", "unreadable"):
+            print(f'Hint: to reinstall for Antigravity, run `agy plugin install "{sanitize_human_output(str(root))}"`. '
                   r"On Windows, close Antigravity sessions and editors that have %USERPROFILE%\.gemini open first. "
                   'If the rename fails with "Access is denied", the folder may still be in use.')
     if "reason" in report:
@@ -516,11 +516,12 @@ def main():
     parser.add_argument("--json", action="store_true", help="print one JSON report")
     args = parser.parse_args()
 
-    report = check(Path(__file__).resolve().parents[3])
+    root = Path(__file__).resolve().parents[3]
+    report = check(root)
     if args.json:
         print(json.dumps(report))
     else:
-        print_report(report)
+        print_report(report, root)
     states = {row["status"] for row in report["installs"]}
     if "unreadable" in states or "reason" in report:
         return 3

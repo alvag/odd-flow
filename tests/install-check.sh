@@ -61,6 +61,7 @@ codex_path=$(CDPATH= cd -- "$codex_install" && pwd -P)
 shown_claude=$(native "$claude")
 shown_codex_path=$(native "$codex_path")
 shown_agy=$(native "$agy")
+shown_checkout=$(native "$root")
 mkdir -p "$codex_install/.git" "$codex_install/skills/odd-flow/scripts/__pycache__" "$HOME/.odd-flow/worker-tokens"
 printf 'ignored\n' > "$codex_install/.git/config"
 printf 'ignored\n' > "$codex_install/untracked"
@@ -478,7 +479,7 @@ printf '\n' >> "$agy/hooks.json"
 check antigravity-drift 1 --json
 assert_json antigravity-drift
 check human-antigravity-drift 1
-grep -Fx 'Hint: to reinstall for Antigravity, run `agy plugin install <checkout>`. On Windows, close Antigravity sessions and editors that have %USERPROFILE%\.gemini open first. If the rename fails with "Access is denied", the folder may still be in use.' out || {
+grep -Fx "Hint: to reinstall for Antigravity, run \`agy plugin install \"$shown_checkout\"\`. "'On Windows, close Antigravity sessions and editors that have %USERPROFILE%\.gemini open first. If the rename fails with "Access is denied", the folder may still be in use.' out || {
     echo 'FAIL human-antigravity-drift: missing reinstall hint' >&2
     exit 1
 }
@@ -646,6 +647,11 @@ rm "$agy/.antigravity-plugin/plugin.json"
 mkdir "$agy/.antigravity-plugin/plugin.json"
 check unreadable 3 --json
 assert_json unreadable
+check human-antigravity-unreadable 3
+grep -F "Hint: to reinstall for Antigravity, run \`agy plugin install \"$shown_checkout\"\`." out || {
+    echo 'FAIL human-antigravity-unreadable: missing reinstall hint with checkout path' >&2
+    exit 1
+}
 
 bin="$scratch/empty-bin"
 set_home "$scratch/missing-home"
