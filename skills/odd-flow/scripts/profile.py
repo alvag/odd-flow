@@ -123,7 +123,9 @@ def write_json_atomic(path, data):
         raise
 
 
-def _state_path_error(exc, path):
+def _state_path_error(exc, path, *, winerror=None):
+    if winerror is not None:
+        return OSError(exc.errno, exc.strerror, str(path), winerror)
     return OSError(exc.errno, exc.strerror, str(path))
 
 
@@ -1052,7 +1054,10 @@ def _remove_pinned_windows_file(kernel32, parent, path, scanned_id, cutoff, labe
     except FileNotFoundError:
         return False
     except OSError as exc:
-        detail = _state_path_error(exc, path)
+        detail = exc
+        # EIO without a Win32 code is the unmapped NTSTATUS from the relative open.
+        if exc.errno != errno.EIO or getattr(exc, "winerror", None) is not None:
+            detail = _state_path_error(exc, path)
         raise ProfileError(f"{path}: cannot remove {label}: {detail}") from exc
     return True
 
@@ -1203,7 +1208,16 @@ def _list_state_files(fd, folder, label, cutoff, errors, deadline, *, remove=Fal
         detail = _state_path_error(exc, folder)
         raise ProfileError(f"{folder}: cannot read {label}s: {detail}") from exc
     with listing as entries:
-        for item in entries:
+        entries = iter(entries)
+        while True:
+            try:
+                item = next(entries, None)
+            except OSError as exc:
+                if not windows:
+                    raise
+                raise _state_path_error(exc, folder, winerror=getattr(exc, "winerror", None)) from exc
+            if item is None:
+                return
             if deadline is not None and time.monotonic() >= deadline:
                 return
             if windows:

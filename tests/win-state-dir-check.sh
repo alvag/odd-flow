@@ -389,12 +389,30 @@ class WinStateDirCheck(unittest.TestCase):
                 self.assert_gone([other])
                 locked.unlink()
 
+    def test_pinned_listing_error_includes_the_directory_path(self):
+        target = record(self.bindings / "old.json")
+        module = self.module()
+        error = ctypes.WinError(87)
+
+        def failed_entries(kernel32, parent):
+            yield from ()
+            raise error
+
+        with patch.object(module, "_windows_directory_entries", failed_entries):
+            code, lines, errors = self.prune_in_process(module)
+        self.assertEqual((code, lines, errors), (2, nothing_removed, [
+            f"odd-flow: {self.bindings}: cannot read session bindings: {error}: {str(self.bindings)!r}",
+        ]))
+        self.assert_present([target])
+
     def test_held_state_file_is_skipped_with_an_error(self):
         locked = record(self.bindings / "locked.json")
         other = record(self.bindings / "other.json")
         with held(locked, GENERIC_READ, 0):
             lines, errors = self.prune(2)
-        self.assertIn(f"{locked}: cannot remove session binding:", errors)
+        sharing = ctypes.WinError(32)
+        detail = OSError(sharing.errno, sharing.strerror, str(locked))
+        self.assertEqual(errors.splitlines(), [f"odd-flow: {locked}: cannot remove session binding: {detail}"])
         self.assertEqual(lines[0], "removed 1 session binding(s) older than 30 days")
         self.assert_present([locked])
         self.assert_gone([other])
@@ -522,9 +540,10 @@ class WinStateDirCheck(unittest.TestCase):
 
         with patch.object(module, "_windows_relative_handle", delete_pending):
             code, lines, errors = self.prune_in_process(module)
-        self.assertEqual((code, lines[0]), (2, nothing_removed[0]))
-        self.assertEqual(len(errors), 1, errors)
-        self.assertIn("NTSTATUS 0xC0000056", errors[0])
+        self.assertEqual((code, lines, errors), (2, nothing_removed, [
+            f"odd-flow: {target}: cannot remove session binding: "
+            "[Errno 5] cannot open relative state entry (NTSTATUS 0xC0000056)",
+        ]))
         self.assert_present([target])
 
     def test_file_id_info_unsupported_fails_closed(self):
