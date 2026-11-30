@@ -109,10 +109,20 @@ argv = shlex.split(json.load(sys.stdin)["split_command"])
 path = Path(sys.argv[1]).with_name("claude-worker-settings.json")
 if argv == ["claude", "--settings", str(path)] and json.loads(path.read_text()) == {
     "enabledPlugins": {"engram@engram": False},
+    "permissions": {
+        "allow": [
+            "Bash(orca orchestration send *)",
+            "Bash(orca orchestration check *)",
+            "Bash(orca orchestration ask *)",
+            "Bash(orca orchestration reply *)",
+            "Bash(orca orchestration task-update *)",
+        ],
+        "ask": ["Bash(git push *)"],
+    },
 }:
     print("isolated")
 ' "$P")
-expect "no Engram installed: Claude command uses settings that disable only Engram" "isolated" "$settings" 0 "$ec" exact
+expect "no Engram installed: Claude command uses settings that disable Engram, allow Orca lifecycle commands and ask on git push" "isolated" "$settings" 0 "$ec" exact
 
 cp "$EX" "$T/profiles.json"
 ARGS="resolve verify --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1); ec=$?
