@@ -19,6 +19,7 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Fixed
 
+- `tests/run.sh` reports suites that exit 77 as skipped and counts them in the summary; `tests/version-check.sh` and `tests/orca-catalog-paths-check.sh` exit 77 when git history is missing (#129). `profile.py` adds a terminal sandbox hint when reading `profiles.json` fails with `EPERM` (#114). The write and verify role texts give mutation evidence to the verify role (#128).
 - The Antigravity reinstall hint now includes the checkout path and appears for unreadable installs. The Windows pane docs cover nested Bash launches and the best-effort settle deadline, and the unreadable parent test label is fixed. Wider timing windows keep the Windows pane checks reliable under load. Explore workers report process spawn failures with sandbox EPERM as blocked and include the error instead of returning no output (#122, #124, #130).
 
 - On Windows, SessionStart opens its cleanup stamp in the pinned state directory. Prune errors include the directory path when listing fails and show the file path only once for unmapped NTSTATUS errors. Windows profile tests use a short fixture path when possible, and the verifier guide explains how to run WSL checks from Git Bash (#126, #131, #132).

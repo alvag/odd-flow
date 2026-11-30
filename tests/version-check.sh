@@ -13,10 +13,11 @@ if ! "$python" -I -c 'import sys' >/dev/null 2>&1; then
     python=python
     if ! "$python" -I -c 'import sys' >/dev/null 2>&1; then
         printf 'SKIP version checks (no working Python on PATH)\n'
-        exit 0
+        exit 77
     fi
 fi
 
+code=0
 result=$("$python" -I - "$root" 2>&1 <<'PY'
 import json
 from pathlib import Path
@@ -94,7 +95,7 @@ if not isinstance(commit, str) or len(commit) != 40 or any(c not in "0123456789a
 
 def skip_history(reason):
     print(f"SKIP Orca plugin version history check ({reason})")
-    sys.exit(0)
+    sys.exit(77)
 
 
 def git(*args):
@@ -124,7 +125,9 @@ if orca_plugin == version:
         sys.exit(f"orca-plugin: shipped files differ from release {version} ({commit}); "
                  f"bump the version in {orca_manifest}")
 PY
-) || fail "$result"
+) || code=$?
+[[ $code -eq 0 || $code -eq 77 ]] || fail "$result"
 if [[ -n "$result" ]]; then
     printf '%s\n' "$result"
 fi
+exit "$code"

@@ -27,6 +27,7 @@ need "$roles/verify.md" 'Report documented commands that need network or an inst
 need "$roles/verify.md" 'For setup, treat this as a missing prerequisite'
 need "$roles/verify.md" 'If a documented probe command cannot run from the copy, report it under `unverified` and continue with the other probes'
 need "$roles/verify.md" 'For every `unverified` entry, include the exact command, reason and any output'
+need "$roles/verify.md" 'Mutation evidence (a temporary mutant that shows a test catches a broken check) is your job: make the mutant only in your probe copy, never in the repository.'
 
 need "$roles/explore.md" 'If a probe or measurement that spawns a process fails with a sandbox denial such as `EPERM`, report it as blocked, quote the command and error, and leave the measurement to the parent. Never return it as "no output".'
 
@@ -64,6 +65,7 @@ need "$roles/write.md" "the project's existing tests for what changed, and the t
 need "$roles/write.md" 'and the preservation and differential checks these rules require'
 need "$roles/write.md" 'cite the spec item or high-risk item that justifies it'
 need "$roles/write.md" 'Never drop or skip existing or needed validation at trust boundaries'
+need "$roles/write.md" 'Mutation evidence (a temporary mutant that shows a test catches a broken check) belongs to the verify role; a spec must not ask a writer for it. If asked, do not make a mutant; name it under `risks` for the verifier.'
 need "$roles/write.md" 'Do not compress or split code to look small'
 need "$roles/write.md" 'Do not comment on self-explanatory code or narrate the change'
 need "$roles/write.md" 'before, this did X; now it does Y'

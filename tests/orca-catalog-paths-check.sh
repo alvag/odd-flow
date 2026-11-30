@@ -6,7 +6,7 @@ if ! toplevel=$(git -C "$root" rev-parse --show-toplevel 2>/dev/null) ||
     [[ "$toplevel" != "$(cd -- "$root" && pwd -P)" ]] ||
     ! git -C "$root" rev-parse --verify 'HEAD^{commit}' >/dev/null 2>&1; then
     echo "SKIP Orca catalog path checks (no git history in this checkout)"
-    exit 0
+    exit 77
 fi
 
 scratch=$(mktemp -d)
