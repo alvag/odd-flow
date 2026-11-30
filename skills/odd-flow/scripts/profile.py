@@ -898,7 +898,7 @@ def _windows_file_info(kernel32, handle):
 
 
 @contextmanager
-def _windows_relative_handle(kernel32, parent, name, access, share):
+def _windows_relative_handle(kernel32, parent, name, access, share, disposition=1):  # 1: FILE_OPEN
     import ctypes
     from ctypes import wintypes
 
@@ -923,10 +923,10 @@ def _windows_relative_handle(kernel32, parent, name, access, share):
     relative = UnicodeString(len(encoded), len(encoded), ctypes.addressof(name_buffer))
     attributes = ObjectAttributes(ctypes.sizeof(ObjectAttributes), parent, ctypes.pointer(relative), 0x40)
     handle = wintypes.HANDLE()
-    # FILE_OPEN, FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT.
+    # FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT.
     status = kernel32._nt_create_file(
         ctypes.byref(handle), access | 0x00100000, ctypes.byref(attributes),
-        ctypes.byref(IoStatusBlock()), None, 0, share, 1, 0x00200020, None, 0,
+        ctypes.byref(IoStatusBlock()), None, 0, share, disposition, 0x00200020, None, 0,
     ) & 0xFFFFFFFF
     if status in (0xC0000034, 0xC000003A):  # OBJECT_NAME_NOT_FOUND, OBJECT_PATH_NOT_FOUND
         raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT))

@@ -299,6 +299,37 @@ class WinStateDirCheck(unittest.TestCase):
         self.assertFalse((self.outside / stamp_name).exists())
         self.assert_present(outside + [binding])
 
+    def test_stamp_open_stays_on_the_pinned_data_directory_after_an_ancestor_junction_is_retargeted(self):
+        pinned_data, other_data = (self.state / side / "d" for side in "ab")
+        for folder in (pinned_data, other_data):
+            folder.mkdir(parents=True)
+        alias = self.state / "j"
+        junction(alias, self.state / "a")
+        cleanup = runpy.run_path(str(hook_script))["cleanup_session_state"]
+        load = runpy.run_path
+
+        def retarget_after_pin(path, *args, **kwargs):
+            helpers = load(path, *args, **kwargs)
+            pin = helpers["_open_state_dir"]
+
+            @contextmanager
+            def pin_then_retarget(*pin_args, **pin_kwargs):
+                with pin(*pin_args, **pin_kwargs) as pinned:
+                    alias.rmdir()
+                    junction(alias, self.state / "b")
+                    yield pinned
+
+            helpers["_open_state_dir"] = pin_then_retarget
+            return helpers
+
+        with patch.dict(os.environ, self.env, clear=True), \
+                patch.object(runpy, "run_path", retarget_after_pin):
+            cleanup(str(alias / "d"))
+        self.assertEqual(os.path.realpath(alias), os.path.realpath(self.state / "b"))
+        self.assertEqual(((pinned_data / stamp_name).exists(), (other_data / stamp_name).exists()),
+                         (True, False))
+        self.assertEqual((pinned_data / stamp_name).read_bytes(), b"\n")
+
     def test_symlinks_are_neither_scanned_nor_removed(self):
         target = record(self.outside / "old.json")
         bucket_target = record(self.outside / "bucket" / key("old"))

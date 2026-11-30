@@ -122,9 +122,10 @@ def cleanup_windows_session_state(data):
     with helpers["_open_state_dir"](Path(parent), name) as pinned:
         if pinned is None:
             return
-        # GENERIC_READ | GENERIC_WRITE, share read and write, OPEN_REPARSE_POINT, 4: OPEN_ALWAYS.
-        with helpers["_windows_handle"](os.path.join(data, "session-cleanup.stamp"), 0xC0000000,
-                                        0x3, 0x00200000, disposition=4) as (kernel32, stamp):
+        kernel32, directory, _ = pinned
+        # GENERIC_READ | GENERIC_WRITE, share read and write, 3: FILE_OPEN_IF.
+        with helpers["_windows_relative_handle"](kernel32, directory, "session-cleanup.stamp",
+                                                 0xC0000000, 0x3, disposition=3) as stamp:
             overlapped_pointer = ctypes.POINTER(Overlapped)
             kernel32.LockFileEx.argtypes = [
                 wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD,
