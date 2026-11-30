@@ -152,7 +152,6 @@ class WindowsTokenDirectoryChecker {
     if (index === -1) return
     this.queue.splice(index, 1)
     request.finish(windowsTransportFailure('timed out'))
-    this.retire('timed out')
   }
 
   private failChecks(reason: string): void {
@@ -163,6 +162,8 @@ class WindowsTokenDirectoryChecker {
   }
 
   private retire(reason?: string): void {
+    // Idle output must not count as a request retire, or a child that always writes it respawns in a loop.
+    const interruptsRequest = this.current !== undefined
     if (reason) {
       this.current?.finish(windowsTransportFailure(reason))
       this.current = undefined
@@ -170,7 +171,7 @@ class WindowsTokenDirectoryChecker {
     if (this.closing || !this.child) return
     // Keep the child until close so a late reply cannot reach another request.
     this.closing = true
-    this.retired = true
+    this.retired = interruptsRequest
     this.child.kill()
   }
 
@@ -251,11 +252,9 @@ class WindowsTokenDirectoryChecker {
 
     this.current = undefined
     request.finish(evaluateWindowsTokenSnapshot(lines.slice(1, end)))
+    this.ready = true
     if (end !== 4) this.retire()
-    else {
-      this.ready = true
-      this.pump()
-    }
+    else this.pump()
   }
 }
 

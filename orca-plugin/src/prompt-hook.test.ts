@@ -349,9 +349,7 @@ for (const [name, readSnapshot, reason, hint] of [
   ['malformed current user SID', (sid: string) => `${sid}\n${privateDacl}\nS-1-5-x`, 'returned bad output: invalid current user SID', sidOutputHint],
   ['non-ASCII current user SID', (sid: string) => `${sid}\n${privateDacl}\n\u017f${sid.slice(1)}`, 'returned bad output: invalid current user SID', sidOutputHint]
 ] as const) {
-  test(`checks Windows token directory owner and DACL: ${name}`, {
-    skip: process.platform !== 'win32' && 'Windows ACL check only runs on win32'
-  }, async (t) => {
+  test(`checks Windows token directory owner and DACL: ${name}`, async (t) => {
     const { children, dir, worker, fire } = await fakePromptWorker(t)
     const sid = WINDOWS_ACL_FIXTURE.userSid
     const result = fire()
@@ -434,6 +432,11 @@ test('rejects an unexpected literal SID in an allow ACE without logging it', () 
   assert.ok(!/S-1-\d/i.test(verdict.reason), 'Rejection must not expose a literal SID')
 })
 
+test('rejects a literal SID in the ACE type position without logging it', () => {
+  const verdict = evaluateWindowsDaclSddl('D:(S-1-5-21-1-2-3-1234;;FA;;;SY)', WINDOWS_ACL_FIXTURE.userSid)
+  assert.deepEqual(verdict, { ok: false, reason: 'worker-tokens DACL contains unsupported ACE type (invalid)' })
+})
+
 const checkedSid = WINDOWS_ACL_FIXTURE.userSid
 const privateSnapshot = `${checkedSid}\r\nD:(A;;FA;;;SY)\r\n${checkedSid}\r\n`
 const writePrompt = '# Role: write\nTask body'
@@ -475,7 +478,7 @@ class FakePowerShell extends EventEmitter {
   }
 }
 
-async function fakePromptWorker(t: NodeTestContext, platform: NodeJS.Platform = 'win32', exitAtStartup = false) {
+async function fakePromptWorker(t: NodeTestContext, platform: NodeJS.Platform = 'win32', exitOnRequest = false) {
   const { stateDir, dir } = fixture(t)
   const priorPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!
   const priorRoot = process.env.SystemRoot
@@ -485,7 +488,7 @@ async function fakePromptWorker(t: NodeTestContext, platform: NodeJS.Platform = 
     assert.ok(children.every(child => child.exited), 'a second PowerShell was started before the first exited')
     const child = new FakePowerShell()
     children.push(child)
-    if (exitAtStartup) setTimeout(() => { if (!child.exited) child.exit(1) }, 30)
+    if (exitOnRequest) child.once('request', () => setImmediate(() => child.exit(1)))
     return child
   })
   const cold = t.mock.method(childProcess, 'execFileSync', () => { throw new Error('Unexpected cold PowerShell') })
@@ -552,7 +555,8 @@ for (const [label, respond, reason] of [
   ['missing end', (child, nonce) => child.stdout.write(`START ${nonce}\n${privateSnapshot}`), 'timed out'],
   ['extra inside', (child, nonce) => child.stdout.write(`START ${nonce}\n${privateSnapshot}extra\nEND ${nonce}\n`), 'returned extra lines'],
   ['extra before', (child, nonce) => child.stdout.write(`extra\nSTART ${nonce}\n${privateSnapshot}END ${nonce}\n`), 'could not run'],
-  ['extra after', (child, nonce) => child.stdout.write(`START ${nonce}\n${privateSnapshot}END ${nonce}\nextra\n`), 'could not run']
+  ['extra after', (child, nonce) => child.stdout.write(`START ${nonce}\n${privateSnapshot}END ${nonce}\nextra\n`), 'could not run'],
+  ['more than five lines and no end', (child, nonce) => child.stdout.write(`START ${nonce}\n${privateSnapshot}extra\nextra\n`), 'returned extra lines']
 ] as Array<[string, (child: FakePowerShell, nonce: string) => unknown, string]>) {
   test(`warm PowerShell rejects a frame with ${label} and respawns`, { timeout: 3000 }, async (t) => {
     const { children, dir, event, worker, fire } = await fakePromptWorker(t)
@@ -569,6 +573,61 @@ for (const [label, respond, reason] of [
     assert.equal(children.length, 2)
   })
 }
+
+test('warm PowerShell accepts a reply frame split across stdout chunks', { timeout: 3000 }, async (t) => {
+  const { children, dir } = await fakePromptWorker(t)
+  const result = windowsTokenDirectoryChecker.check(dir, performance.now() + 10_000)
+  const [nonce] = (await children[0].request()).split(' ')
+  const chunks = [
+    'STA',
+    `RT ${nonce}\r\n${checkedSid}\r\nD:(A;;FA;`,
+    `;;SY)\r\n${checkedSid.slice(0, 10)}`,
+    `${checkedSid.slice(10)}\r\nEN`,
+    `D ${nonce}\r\n`
+  ]
+  const received: string[] = []
+  children[0].stdout.on('data', chunk => received.push(String(chunk)))
+  for (const chunk of chunks) {
+    children[0].stdout.write(chunk)
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  assert.deepEqual(received, chunks)
+  assert.deepEqual(await result, { ok: true })
+  assert.equal(children[0].killed, false)
+})
+
+test('stopping the checker fails the in-flight prompt closed without a marker', { timeout: 3000 }, async (t) => {
+  const { children, dir, event, worker, fire } = await fakePromptWorker(t)
+  const result = fire()
+  await children[0].request()
+  const stopping = windowsTokenDirectoryChecker.stop()
+  assert.deepEqual(await result, { kind: 'continue', event })
+  assertIssuanceFailure([...worker.logs], dir, 'could not run')
+  assert.deepEqual(readdirSync(dir), [])
+  assert.equal(children[0].killed, true)
+  children[0].exit(null)
+  await stopping
+  assert.equal(children.length, 1)
+})
+
+test('checks fail closed before start and after stop', { timeout: 3000 }, async (t) => {
+  // A non-Windows activation leaves the checker unstarted.
+  const { children, dir } = await fakePromptWorker(t, 'linux')
+  const check = () => windowsTokenDirectoryChecker.check(dir, performance.now() + 1500)
+  const closed = {
+    ok: false,
+    reason: 'worker-tokens PowerShell owner, DACL and current user SID check could not run. Fix the permissions of worker-tokens; see orca-plugin/README.md.'
+  }
+  assert.deepEqual(await check(), closed)
+  assert.equal(children.length, 0)
+
+  windowsTokenDirectoryChecker.start()
+  const stopping = windowsTokenDirectoryChecker.stop()
+  children[0].exit(null)
+  await stopping
+  assert.deepEqual(await check(), closed)
+  assert.equal(children.length, 1)
+})
 
 test('warm PowerShell sends hostile path text only as base64-encoded data', { timeout: 3000 }, async (t) => {
   const { children, dir } = await fakePromptWorker(t)
@@ -587,12 +646,16 @@ test('warm PowerShell sends hostile path text only as base64-encoded data', { ti
 test('warm PowerShell startup is covered by the hook deadline', { timeout: 3000 }, async (t) => {
   const { children, dir, event, worker, fire } = await fakePromptWorker(t)
   assert.equal(children.length, 1)
-  const start = performance.now()
-  assert.deepEqual(await fire(), { kind: 'continue', event })
-  const elapsed = performance.now() - start
-  assert.ok(elapsed >= 1450 && elapsed < 1900, `hook took ${elapsed} ms`)
-  assertIssuanceFailure([...worker.logs], dir, 'timed out')
+  t.mock.method(performance, 'now', () => 0)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const result = fire()
+  await children[0].request()
+  t.mock.timers.tick(1499)
+  assert.equal(children[0].killed, false)
+  t.mock.timers.tick(1)
   assert.equal(children[0].killed, true)
+  assert.deepEqual(await result, { kind: 'continue', event })
+  assertIssuanceFailure([...worker.logs], dir, 'timed out')
 })
 
 test('PowerShell retired during startup is replaced before the next prompt', { timeout: 4000 }, async (t) => {
@@ -621,13 +684,93 @@ test('PowerShell retired during startup is replaced before the next prompt', { t
 test('PowerShell startup exits stop respawning until the next prompt', { timeout: 4000 }, async (t) => {
   const { children, dir, event, worker, fire } = await fakePromptWorker(t, 'win32', true)
   assert.equal(children.length, 1)
-  await new Promise(resolve => setTimeout(resolve, 1000))
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  children[0].exit(1)
+  t.mock.timers.tick(1000)
   assert.equal(children.length, 1)
 
   assert.deepEqual(await fire(), { kind: 'continue', event })
   assert.equal(children.length, 2)
   assert.deepEqual(readdirSync(dir), [])
   assertIssuanceFailure([...worker.logs], dir, 'exited with status 1')
+})
+
+const nextTurn = () => new Promise(resolve => setImmediate(resolve))
+
+test('idle PowerShell output causes at most one extra spawn and the next prompt still works', { timeout: 3000 }, async (t) => {
+  const { children, dir, worker, fire } = await fakePromptWorker(t)
+  t.mock.method(performance, 'now', () => 0)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  await readyFakePowerShell(children[0], dir)
+
+  children[0].stderr.write('unsolicited')
+  await nextTurn()
+  assert.equal(children[0].killed, true)
+  children[0].exit(null)
+  assert.equal(children.length, 2)
+
+  children[1].stdout.write('unsolicited\n')
+  await nextTurn()
+  assert.equal(children[1].killed, true)
+  children[1].exit(null)
+  assert.equal(children.length, 2)
+
+  const result = fire()
+  await nextTurn()
+  assert.equal(children.length, 3)
+  children[2].reply(await children[2].request())
+  assertMarker(await result)
+  assert.deepEqual([...worker.logs], [])
+})
+
+test('PowerShell retired for the line count of its first reply is replaced', { timeout: 3000 }, async (t) => {
+  const { children, dir } = await fakePromptWorker(t)
+  const result = windowsTokenDirectoryChecker.check(dir, performance.now() + 10_000)
+  children[0].reply(await children[0].request(), `${privateSnapshot}extra\r\n`)
+  assert.equal((await result).ok, false)
+  assert.equal(children[0].killed, true)
+  children[0].exit(null)
+  assert.equal(children.length, 2)
+})
+
+test('a queued PowerShell check that times out leaves the in-flight check running', { timeout: 3000 }, async (t) => {
+  const { children, dir } = await fakePromptWorker(t)
+  t.mock.method(performance, 'now', () => 0)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const inFlight = windowsTokenDirectoryChecker.check(dir, 10_000)
+  const queued = windowsTokenDirectoryChecker.check(dir, 1500)
+  const request = await children[0].request()
+  t.mock.timers.tick(1500)
+  assert.deepEqual(await queued, {
+    ok: false,
+    reason: 'worker-tokens PowerShell owner, DACL and current user SID check timed out. Fix the permissions of worker-tokens; see orca-plugin/README.md.'
+  })
+  assert.equal(children[0].killed, false)
+  assert.equal(children[0].requests.length, 1)
+  children[0].reply(request)
+  assert.deepEqual(await inFlight, { ok: true })
+  assert.equal(children.length, 1)
+})
+
+test('a hung in-flight PowerShell check is retired at its own deadline', { timeout: 3000 }, async (t) => {
+  const { children, dir, event, worker, fire } = await fakePromptWorker(t)
+  t.mock.method(performance, 'now', () => 0)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  await readyFakePowerShell(children[0], dir)
+  const hung = fire()
+  await children[0].request(1)
+  const queued = windowsTokenDirectoryChecker.check(dir, 10_000)
+  t.mock.timers.tick(1499)
+  assert.equal(children[0].killed, false)
+  t.mock.timers.tick(1)
+  assert.equal(children[0].killed, true)
+  assert.deepEqual(await hung, { kind: 'continue', event })
+  assertIssuanceFailure([...worker.logs], dir, 'timed out')
+  assert.deepEqual(readdirSync(dir), [])
+  children[0].exit(null)
+  assert.equal(children.length, 2)
+  children[1].reply(await children[1].request())
+  assert.deepEqual(await queued, { ok: true })
 })
 
 test('warm PowerShell serializes prompts, respawns on exit and stops on deactivation', { timeout: 3000 }, async (t) => {
