@@ -16,6 +16,7 @@ if os.name != "nt":
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import ctypes
 from ctypes import wintypes
+import errno
 import hashlib
 import importlib.util
 import io
@@ -581,15 +582,14 @@ class WinStateDirCheck(unittest.TestCase):
         self.assertTrue(all(error.endswith("cannot discover plugin data: no file ID") for error in errors), errors)
         self.assert_present(old[1:] + new)
 
-    def test_unmapped_ntstatus_keeps_the_file(self):
-        target = record(self.bindings / "old.json")
-        module = self.module()
+    def delete_pending(self, module, matches):
+        """Fail the relative opens whose access matches with an unmapped NTSTATUS."""
         relative = module._windows_relative_handle
 
         @contextmanager
-        def delete_pending(kernel32, parent, name, access, share):
+        def pending(kernel32, parent, name, access, share):
             real = kernel32._nt_create_file
-            if access & DELETE:
+            if matches(access):
                 kernel32._nt_create_file = lambda *args: 0xC0000056  # STATUS_DELETE_PENDING
             try:
                 with relative(kernel32, parent, name, access, share) as handle:
@@ -597,13 +597,56 @@ class WinStateDirCheck(unittest.TestCase):
             finally:
                 kernel32._nt_create_file = real
 
-        with patch.object(module, "_windows_relative_handle", delete_pending):
+        return patch.object(module, "_windows_relative_handle", pending)
+
+    def test_unmapped_ntstatus_keeps_the_file(self):
+        target = record(self.bindings / "old.json")
+        module = self.module()
+        with self.delete_pending(module, lambda access: access & DELETE):
             code, lines, errors = self.prune_in_process(module)
         self.assertEqual((code, lines, errors), (2, nothing_removed, [
             f"odd-flow: {target}: cannot remove session binding: "
             "[Errno 5] cannot open relative state entry (NTSTATUS 0xC0000056)",
         ]))
         self.assert_present([target])
+
+    def test_unmapped_ntstatus_on_inspect_names_the_path_once(self):
+        target = record(self.bindings / "old.json")
+        module = self.module()
+        with patch.dict(os.environ, self.env, clear=True), \
+                self.delete_pending(module, lambda access: access == 0x80), \
+                self.assertRaises(module.ProfileError) as raised:
+            module.list_session_state([])
+        self.assertEqual(
+            str(raised.exception),
+            f"{target}: cannot inspect session binding: "
+            "[Errno 5] cannot open relative state entry (NTSTATUS 0xC0000056)",
+        )
+        self.assert_present([target])
+
+    def test_ordinary_eio_during_pinned_remove_keeps_the_path(self):
+        target = record(self.bindings / "old.json")
+        module = self.module()
+        error = OSError(errno.EIO, "read failed")
+        with patch.object(module, "_windows_state_file_matches", side_effect=error):
+            code, lines, errors = self.prune_in_process(module)
+        self.assertEqual((code, lines, errors), (2, nothing_removed, [
+            f"odd-flow: {target}: cannot remove session binding: [Errno 5] read failed: {str(target)!r}",
+        ]))
+        self.assert_present([target])
+
+    def test_ordinary_eio_during_inspect_keeps_the_path(self):
+        target = record(self.bindings / "old.json")
+        module = self.module()
+        error = OSError(errno.EIO, "read failed")
+        with patch.dict(os.environ, self.env, clear=True), \
+                patch.object(module, "_windows_state_file_matches", side_effect=error), \
+                self.assertRaises(module.ProfileError) as raised:
+            module.list_session_state([])
+        self.assertEqual(
+            str(raised.exception),
+            f"{target}: cannot inspect session binding: [Errno 5] read failed: {str(target)!r}",
+        )
 
     def test_file_id_info_unsupported_fails_closed(self):
         self.assert_file_id_info_fails_closed("unsupported")
