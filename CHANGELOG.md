@@ -17,6 +17,10 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 - `scripts/codex-worker.ps1` starts Codex workers from Orca terminals on Windows, which run PowerShell. It takes the same arguments and checks as `scripts/codex-worker.sh`. It passes `--approve-for-me` instead of `--sandbox workspace-write` because the sandbox cannot reach Orca's named pipe. Commands still use workspace-write, but Codex's automatic review decides all worker escalations, not just those for `orca` commands. `bash tests/codex-launch-check.sh` compares the two launchers when PowerShell is installed.
 
+### Changed
+
+- The Antigravity docs now record that a hook `auto_approve` or `permissionOverrides` does not reliably skip Auto mode's prompt for `orca orchestration` commands re-run outside the macOS sandbox, so the user allow rule remains the fix (#85).
+
 ### Fixed
 
 - `tests/run.sh` reports suites that exit 77 as skipped and counts them in the summary; `tests/version-check.sh` and `tests/orca-catalog-paths-check.sh` exit 77 when git history is missing (#129). `profile.py` adds a terminal sandbox hint when reading `profiles.json` fails with `EPERM` (#114). The write and verify role texts give mutation evidence to the verify role (#128).
