@@ -71,6 +71,7 @@ separately; see the [compatibility table](docs/compatibility.md).
 - `tests/profile-commands-check.sh` and `tests/init-check.sh` read file modes with Python instead of BSD `stat -f %Lp`, which reports file system status rather than file permissions on GNU/Linux.
 - Orca dispatch passes a short pointer to the full brief for Codex workers on every platform. On Windows, Orca can lose the Enter keystroke after typing a long brief into Codex, leaving the task as an unsent draft. Claude and Antigravity workers still get the full brief.
 - The Orca dispatch guide now calls for checking the Codex screen before sending the task because the hook review menu can appear after the readiness wait succeeds. Open a fresh pane if the wait still reports the menu after the user's choice and the screen shows the Codex prompt.
+- `tests/install-check.sh` builds the expected checkout path with symlinks resolved, so checkouts under `/tmp`, `/var` or `$TMPDIR` on macOS pass (#144). The new `tests/run-skip-check.sh` tests `tests/run.sh`. The Windows-only suites `tests/win-cp1252-output-check.sh` and `tests/win-state-dir-check.sh`, and `tests/version-check-paths-check.sh` without Python, exit 77 so `tests/run.sh` reports them as skipped (#146).
 
 ## [0.5.0] - 2026-11-26
 
