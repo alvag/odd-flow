@@ -50,7 +50,7 @@ NESTED_LAUNCH_ARG = re.compile(r"(?<![\w-])(?:orca|task-create|worker-start|--sp
 SPEC_FLAGS = {"--spec", "--spec-file", "--task"}
 VALUE_FLAGS = {
     "--agent", "--base-branch", "--comment", "--deps", "--display-name", "--effort",
-    "--environment", "--for", "--from", "--item", "--model", "--name", "--on",
+    "--environment", "--for", "--from", "--item", "--model", "--name", "--on", "--on-client",
     "--pairing-code", "--parent", "--repo", "--retry-of", "--retry-request", "--run",
     "--setup", "--task-title", "--terminal", "--timeout-ms", "--worktree",
 }
@@ -75,6 +75,7 @@ POWERSHELL_TOKEN = re.compile(
     r"""(?P<bare>[^\s;|&'"$`@{}()#<>,]+))(?=[ \t\r\n;|&]|\Z)"""
 )
 POWERSHELL_UNSUPPORTED = re.compile(r"[%^!\x00\u2018-\u201e]|[^\S \t\r\n]|\r(?!\n)")
+LAUNCH_ARGUMENTS_ERROR = "cannot parse the orchestration launch arguments"
 PARSE_HINT = 'Write the launch as a plain command or in an unquoted $() substitution.'
 NESTED_SHELL_ERROR = ("cannot parse the orchestration launch inside a nested shell; "
                       "run orca orchestration directly without a nested shell")
@@ -121,15 +122,45 @@ def shell_word(raw):
 
 
 def launch(words, *, posix=False, start=0):
+    normalize = (lambda word: word) if posix else str.casefold
+
+    def operand(index):
+        uncertain = False
+        while index < len(words):
+            word, dynamic = words[index]
+            if word == "--" or not word.startswith("-") or dynamic:
+                break
+            key, equal, _ = normalize(word).partition("=")
+            index += 1
+            if key in VALUE_FLAGS | SPEC_FLAGS and not equal:
+                if index < len(words) and not words[index][0].startswith("-"):
+                    index += 1
+            elif not equal and key != "--json":
+                uncertain = True
+        return index, uncertain
+
     orca = start < len(words) and (program_name(words[start][0]) == "orca" or words[start][1])
+    scope_index = operand(start + 1)[0] if orca else -1
     for i in range(len(words) - 1):
-        if words[i][0] != "orchestration":
-            continue
-        verb, dynamic = words[i + 1]
-        if posix and orca and i == start + 1 and dynamic:
-            raise LaunchError(DYNAMIC_VERB_HINT)
-        if verb in LAUNCHES:
-            return verb, words[i + 2:]
+        scope = words[i][0]
+        if i == scope_index and normalize(scope) == "orchestration":
+            index, uncertain = operand(i + 1)
+            if index < len(words):
+                verb, dynamic = words[index]
+                if posix and i == start + 1 and dynamic:
+                    raise LaunchError(DYNAMIC_VERB_HINT)
+                if normalize(verb) in LAUNCHES:
+                    return normalize(verb), words[i + 1:index] + words[index + 1:]
+            for index in range(i + 1, len(words)):
+                verb = normalize(words[index][0])
+                if verb == "--":
+                    break
+                if verb in LAUNCHES:
+                    if uncertain:
+                        return verb, words[i + 1:index] + words[index + 1:]
+                    raise LaunchError("do not put the bare verb task-create or worker-start in an argument")
+        elif scope == "orchestration" and words[i + 1][0] in LAUNCHES:
+            return words[i + 1][0], words[i + 2:]
     return None
 
 
@@ -565,13 +596,162 @@ def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed
         yield current
 
 
+class PowerShellParseError(LaunchError):
+    """The strict reader could not tokenize the command."""
+
+
+def powershell_parse_denial(command):
+    """Allow only non-launch wording when the strict reader cannot tokenize it."""
+    carriers = NESTED_SHELLS | {
+        "invoke-command", "start-job", "start-threadjob", "start-process", "start", "saps",
+        "set-alias", "new-alias", "sal", "nal", "invokescript",
+    }
+    if (carriers.intersection(re.findall(r"[\w-]+", command.casefold()))
+            or re.search(r"\[scriptblock\]|scriptblock\]::create\b|\.invoke\(|"
+                         r"(?:^|[;\r\n|&])[ \t]*(?:&|\.(?=\s|['\"]))|{",
+                         command, re.IGNORECASE)):
+        return ("run the orca orchestration command on its own line "
+                "without a nested shell, alias, script block or Invoke-Expression")
+    if any(verb in command.casefold() for verb in LAUNCHES):
+        return "keep launch verbs out of the line, or run the launch as its own plain command with the spec path inline"
+    plain = "put the orca orchestration command on its own line with literal arguments and the spec path inline"
+
+    # Accept only whole literal tokens, so PowerShell cannot build a command name or verb
+    # from escapes, glued quotes, operators or expressions that the checks below cannot see.
+    # Like the strict reader, refuse % (which also covers a quoted --% stop-parsing token) and ^,
+    # which cmd.exe expands when orca resolves to orca.cmd.
+    if "`" in command or POWERSHELL_UNSUPPORTED.search(command):
+        return plain
+    name = r"(?!_(?![A-Za-z0-9_]))[A-Za-z_][A-Za-z0-9_]*"
+    token = rf"""[A-Za-z0-9_.:/\\=-]+|'(?:[^'"\u2018-\u201e]|'')*'|"[^"$\u2018-\u201e]*"|\$(?:[Ee][Nn][Vv]:)?{name}"""
+    items = re.compile(
+        rf"[ \t]+|(?P<separator>\r?\n|[;|])|(?P<merge>2>&1)|(?P<redirect>>>|[2*]?>)|"
+        rf"(?P<token>{token})(?=[ \t\r\n;|]|\Z)"
+    )
+    statements = [[]]
+    pos = 0
+    while pos < len(command):
+        item = items.match(command, pos)
+        if item is None:
+            return plain
+        pos = item.end()
+        if item.lastgroup == "separator":
+            statements.append([])
+        elif item.lastgroup:
+            # As in the strict reader: native binding can drop an empty quoted argument, and
+            # Windows PowerShell 5.1 merges the next ones into a spaced value that ends in \.
+            value = item[0][1:-1]
+            if item[0][0] in "'\"" and (not value or value.endswith("\\") and any(c.isspace() for c in value)):
+                return plain
+            statements[-1].append(item)
+    orca_word = re.compile(r"\borca\b", re.IGNORECASE)
+    scope_word = re.compile(r"\borchestration\b", re.IGNORECASE)
+    literal_word = re.compile(r"""[a-zA-Z0-9_.:/\\=-]+|'[^'"$`(){}@\[\],;|&<>\u2013-\u2015\u2018-\u201e]*'""")
+    piece = re.compile(r"""'[^']*'(?=\s|$)|\S+""")
+    for statement in filter(None, statements):
+        words = [item[0] for item in statement]
+        kinds = "".join(item.lastgroup[0] for item in statement)
+        assignment = kinds == "ttt" and words[1] == "=" and re.fullmatch(rf"\${name}", words[0])
+        # The argument passing mode changes which quoted arguments reach a native program.
+        if assignment and words[0].casefold() == "$psnativecommandargumentpassing":
+            return plain
+        command_word = re.fullmatch(r"[A-Za-z0-9_:/\\=-][A-Za-z0-9_.:/\\=-]*", words[0])
+        if not (assignment or command_word and re.fullmatch(r"t(?:t|rt|m)*", kinds)):
+            return plain
+        # A $name or double-quoted token can carry the orca scope or verb, so everything up to
+        # the verb must be literal (None marks a token that is not). Multi-word quoted text
+        # naming orca is left to the scope check below.
+        values = [None if item[0].startswith(("$", '"')) else item[0].strip("'").casefold()
+                  for item in statement if item.lastgroup == "token"]
+        if any(orca_word.search(item[0]) for item in statement
+               if not (item[0][0] in "'\"" and re.search(r"\s", item[0]))):
+            end = len(values)
+            if "orchestration" in values:
+                scope = end = values.index("orchestration") + 1
+                if values[scope - 4:scope - 1] != ["orca", "skills", "get"]:
+                    need_value = False
+                    for end, value in enumerate(values[scope:], scope + 1):
+                        if value is None or not (need_value or value.startswith("-")):
+                            break
+                        key, equal, _ = value.partition("=")
+                        need_value = not need_value and key in VALUE_FLAGS and not equal
+            if None in values[:end]:
+                return plain
+
+    if not orca_word.search(command):
+        # An alias or function can stand in for orca, so the words after orchestration must be literal.
+        for statement in statements:
+            words = [item[0] for item in statement if item.lastgroup == "token"]
+            for index, word in enumerate(words):
+                for occurrence in scope_word.finditer(word):
+                    if word[0] in "'\"" and word[1:-1].casefold() != "orchestration":
+                        tail = piece.findall(word[occurrence.end():-1])
+                    else:
+                        tail = words[index + 1:]
+                    if not all(literal_word.fullmatch(token) for token in tail):
+                        return plain
+        return None
+
+    boundaries = re.compile(r"""'(?:[^']|'')*'|"(?:[^"`]|`[\s\S]|"")*"|`[\s\S]|[;\r\n|&]""")
+    skill_lookup = re.compile(
+        r"(?:^|[ \t;\r\n|&])(?:orca|'orca')[ \t]+(?:skills|'skills')[ \t]+(?:get|'get')[ \t]+$",
+        re.IGNORECASE,
+    )
+    verb_word = re.compile(r"[a-z][a-z0-9-]*", re.IGNORECASE | re.ASCII)
+
+    def has_literal_verb(tail):
+        if not tail or not tail[0].isspace():
+            return False
+        need_value = False
+        for token in piece.findall(tail):
+            if not literal_word.fullmatch(token):
+                return False
+            word = token.strip("'").casefold()
+            if need_value:
+                need_value = False
+            elif not word.startswith("-"):
+                return bool(verb_word.fullmatch(word))
+            else:
+                key, equal, _ = word.partition("=")
+                if key in VALUE_FLAGS:
+                    need_value = not equal
+                elif key != "--json":
+                    return False
+        return False
+
+    # Keep separators inside quotes from ending a statement.
+    separators = []
+    quotes = []
+    for boundary in boundaries.finditer(command):
+        if boundary[0][0] in "'\"":
+            quotes.append(boundary)
+        elif not boundary[0].startswith("`"):
+            separators.append(boundary.start())
+    for occurrence in scope_word.finditer(command):
+        start, end = occurrence.span()
+        quote = next((match for match in quotes if match.start() < start < match.end()), None)
+        if quote is None:
+            statement_end = next((pos for pos in separators if pos >= end), len(command))
+            tail = command[end:statement_end]
+            before, after = command[:start], command[end:end + 1]
+        else:
+            tail = command[end:quote.end() - 1]
+            before = (command[:quote.start()] if quote[0] == f"'{occurrence[0]}'" else "")
+            after = command[quote.end():quote.end() + 1]
+        if skill_lookup.search(before) and (not after or after in " \t\r\n;|&><"):
+            continue
+        if not has_literal_verb(tail):
+            return plain
+    return None
+
+
 def powershell_launches(command, *, scan):
     """Read the literal PowerShell subset before checking any launch in the command."""
-    error = "cannot parse the orchestration launch arguments"
+    error = LAUNCH_ARGUMENTS_ERROR
     if unsupported := POWERSHELL_UNSUPPORTED.search(command):
         if unsupported[0] == "!":
             raise LaunchError(f"{error}: run the launch without ! to avoid cmd.exe delayed expansion")
-        raise LaunchError(error)
+        raise PowerShellParseError(error)
     launches = []
     words = []
     pos = 0
@@ -582,7 +762,7 @@ def powershell_launches(command, *, scan):
     while pos < len(command):
         token = POWERSHELL_TOKEN.match(command, pos)
         if token is None:
-            raise LaunchError(error)
+            raise PowerShellParseError(error)
         pos = token.end()
         kind, raw = token.lastgroup, token[0]
         if kind == "space":
@@ -607,7 +787,7 @@ def powershell_launches(command, *, scan):
             value = value.replace("''", "'")
         # Native binding honors even a quoted stop-parsing token.
         if value == "--%" or (kind == "bare" and value.startswith("~")):
-            raise LaunchError(error)
+            raise PowerShellParseError(error)
         if kind == "bare" and "." in value:
             option = normalize_powershell_dash(value)
             if option.startswith("-") and not value.startswith("--"):
@@ -616,7 +796,7 @@ def powershell_launches(command, *, scan):
                         or not POWERSHELL_FILE_OPTION.fullmatch(option)):
                     raise LaunchError(f"{error}: quote dotted arguments that start with a dash")
         if value.endswith("\\") and any(char.isspace() for char in value):
-            raise LaunchError(error)
+            raise PowerShellParseError(error)
         words.append((value, False))
     current, _ = command_launch(
         words, command[start:], directory_changed, scan, stdin_script=stdin_script,
@@ -905,7 +1085,11 @@ def denial_reason(payload, *, read_launches=bash_launches):
         launches = []
         try:
             scan = LaunchScan(mentions_orca_batch=mentions_orca_batch)
-            launches.extend(read_launches(command, scan=scan))
+            try:
+                launches.extend(read_launches(command, scan=scan))
+            except PowerShellParseError:
+                if reason := powershell_parse_denial(command):
+                    raise LaunchError(f"{LAUNCH_ARGUMENTS_ERROR}: {reason}") from None
             if scan.nested_script and (launches or orchestration_count > scan.literal_nonlaunches):
                 raise LaunchError(NESTED_SHELL_ERROR)
             for verb, args, directory_changed in launches:
@@ -938,7 +1122,8 @@ def denial_reason(payload, *, read_launches=bash_launches):
                 except surface.SurfaceError as exc:
                     raise LaunchError(f"{source}: {exc}") from exc
             if len(RAW_LAUNCH.findall(command)) > len(launches):
-                raise LaunchError("cannot parse the orchestration launch")
+                raise LaunchError(f"{LAUNCH_ARGUMENTS_ERROR}: keep launch verbs out of quoted text "
+                                  "in the same command, or run the launch as its own plain command")
         except LaunchError as exc:
             hint = f" {PARSE_HINT}" if str(exc).startswith("cannot parse the orchestration launch") else ""
             return f"{exc}.{hint} Pass a readable file with a literal spec path to --spec-file, and fix the spec before launching."
