@@ -49,6 +49,12 @@ carrier_hint = "without a nested shell, alias, script block or Invoke-Expression
 file_tool_hint = ("write files with the file tool instead of a heredoc or Set-Content, "
                   "and run the orca command on its own")
 powershell_runtimes = ({"runtime": "claude", "tool": "PowerShell"}, {"runtime": "codex"}, {"runtime": "antigravity"})
+all_runtimes = (
+    *((reader, {"runtime": "claude"}) for reader in readers),
+    *(("win32", options) for options in powershell_runtimes),
+    ("linux", {"runtime": "codex"}),
+    ("linux", {"runtime": "antigravity"}),
+)
 
 
 class LaunchGuardCheck(unittest.TestCase):
@@ -1107,10 +1113,6 @@ class LaunchGuardCheck(unittest.TestCase):
 
     def test_decoy_only_lines_allowed_137(self):
         worker = f"orca orchestration worker-start --spec-file '{bad_backslash_spec}'"
-        paths = ("$paths=@('C:/Users/u/.agents/skills/orchestration/SKILL.md', "
-                 r"'C:\Users\u\.agents\skills\orchestration\references\worker.md'); "
-                 "foreach ($path in $paths) { Get-Content -LiteralPath $path }; "
-                 "Select-String -Path notes.md -Pattern 'worker'")
         multiline = ("rg -n 'guard' scripts\ngit ls-files | Where-Object { $_ -match 'guard' }\n"
                      "Get-Content scripts/pre-tool-use.py -TotalCount 85\norca skills get orchestration")
         counted = "orca skills get orchestration > C:/t/o.md; (Get-Content C:/t/o.md).Count"
@@ -1122,7 +1124,6 @@ class LaunchGuardCheck(unittest.TestCase):
         for allowed, denied, hint in (
             (skill_files, f"{skill_files}; {worker}", carrier_hint),
             (mixed_case, f"{mixed_case}; {worker}", launch_text_hint),
-            (paths, f"{paths}; {worker}", carrier_hint),
             (multiline, f"{multiline}\n{worker}", carrier_hint),
             (counted, f"{counted}; {worker}", launch_text_hint),
         ):
@@ -1141,7 +1142,12 @@ class LaunchGuardCheck(unittest.TestCase):
 
     def test_decoy_neighbors_stay_denied_137(self):
         spec_arg = f"--spec-file '{bad_backslash_spec}'"
+        backslash_paths = ("$paths=@('C:/Users/u/.agents/skills/orchestration/SKILL.md', "
+                           r"'C:\Users\u\.agents\skills\orchestration\references\worker.md'); "
+                           "foreach ($path in $paths) { Get-Content -LiteralPath $path }; "
+                           "Select-String -Path notes.md -Pattern 'worker'")
         for command, hint in (
+            (backslash_paths, carrier_hint),
             (r"& .\x\orchestration\worker-start.ps1", carrier_hint),
             (r"& .\x\orchestration\worker-start\run.ps1", carrier_hint),
             (r".\x\orchestration\worker-start.ps1 (Get-Date)", launch_text_hint),
@@ -1175,6 +1181,24 @@ class LaunchGuardCheck(unittest.TestCase):
             with self.subTest(command=continued, reader=reader):
                 self.deny(reader, continued, verb_hint, runtime="claude")
 
+    def test_piped_skill_statement_stays_denied_137(self):
+        windows_runtimes = tuple(("win32", options) for options in powershell_runtimes)
+        for tail, runtimes in (
+            (" 2>&1 | pwsh -NoProfile -Command -", all_runtimes),
+            (" 2>&1 | bash", all_runtimes),
+            (" 2>&1 | sh", all_runtimes),
+            (" 2>/dev/null | bash", all_runtimes),
+            (" < /dev/null | bash", all_runtimes),
+            (" 1>&1 | sh", all_runtimes),
+            (" > >(bash)", windows_runtimes),
+            ("\n# run it\n| pwsh -NoProfile -Command -", windows_runtimes),
+        ):
+            command = "orca skills get orchestration" + tail
+            for reader, options in runtimes:
+                with self.subTest(command=command, reader=reader, runtime=options["runtime"]):
+                    output = self.decision(reader, command, **options)
+                    self.assertEqual(output["decision"], "deny", output)
+
     def test_delimited_segments_stay_denied_137(self):
         spec_arg = "--spec-file,C:/tmp/bad.md"
         cmd_lines = (
@@ -1184,6 +1208,9 @@ class LaunchGuardCheck(unittest.TestCase):
             rf"cmd /c C:\tools\orca.cmd,orchestration,%v%,{spec_arg}",
             rf"cmd /c C:\tools\orca,orchestration,worker^-start,{spec_arg}",
             rf'cmd.exe /c "C:\tools\orca.cmd,orchestration,worker^-start,{spec_arg}"',
+            r"cmd /c .\orca.cmd/ orchestration %v%",
+            r"cmd /c stubbin\orca.cmd/orchestration/ %v%",
+            r"cmd /c .\orca/x.cmd orchestration %v%",
         )
         split_verbs = (
             "(Get-Item C:/x/worker^-start-orca/orchestration/y.md).Name",
@@ -1203,12 +1230,6 @@ class LaunchGuardCheck(unittest.TestCase):
                         self.assertEqual(output["decision"], "deny", output)
 
     def test_escape_prefixed_words_stay_denied_137(self):
-        runtimes = (
-            *((reader, {"runtime": "claude"}) for reader in readers),
-            *(("win32", options) for options in powershell_runtimes),
-            ("linux", {"runtime": "codex"}),
-            ("linux", {"runtime": "antigravity"}),
-        )
         for command in (
             r'''bash -c $'\norca\torchestration\t'"$v"''',
             r"""bash -c $'\norca\torchestration\tworker\x2dstart\t--spec-file\tbad.md'""",
@@ -1218,8 +1239,13 @@ class LaunchGuardCheck(unittest.TestCase):
             r'''bash -c $'\orca\t\orchestration\t'"$v"''',
             r"bash -c \orca\ \orchestration\ \$0\ \$1\ \$2 $v",
             r'''bash -c $'/c/tools/orca\t\orchestration\t'"$v"''',
+            r'''bash -c $'$o\t\orchestration\t'"$v"''',
+            r'''bash -c $'\x6frca\t\orchestration\t'"$v"''',
+            r'''bash -c $'\157rca\t\orchestration\t'"$v"''',
+            r'''bash -c "$(printf '\x6frca \orchestration\040')$v"''',
+            r'''bash -c "$(printf '%s \orchestration\040' "$o")$v"''',
         ):
-            for reader, options in runtimes:
+            for reader, options in all_runtimes:
                 with self.subTest(command=command, reader=reader, runtime=options["runtime"]):
                     output = self.decision(reader, command, **options)
                     self.assertEqual(output["decision"], "deny", output)

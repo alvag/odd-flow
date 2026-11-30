@@ -46,19 +46,24 @@ WRAPPER_VALUE_OPTIONS = {
 RAW_LAUNCH = re.compile(r"(?<![\w-])orchestration(?:\s|\\\n)+(?:task-create|worker-start)(?![\w-])")
 ORCHESTRATION_ARG = re.compile(r"(?<![\w-])orchestration(?![\w-])", re.IGNORECASE)
 # Spellings of the launch words that start no launch: a directory segment that starts with them, or
-# the whole statement that prints the skill. A single | does not bound that statement because it feeds
-# the next command. A segment holds only the listed ASCII characters, so no expansion, escape or
-# shell delimiter (cmd.exe also splits words on , and =) is masked. Nothing may precede the word,
-# because an escape such as \n or \040 would pass as a segment prefix. An orca segment needs / on
-# both sides: a nested shell drops the backslash in \orca, and a segment without a closing / can name
-# the program. A backslash before a newline continues the line, so it does not close a segment.
+# the whole statement that prints the skill. A segment holds only the listed ASCII characters, so no
+# expansion, escape or shell delimiter (cmd.exe also splits words on , and =) is masked. Nothing may
+# precede the word, because an escape such as \n or \040 would pass as a segment prefix. Only / bounds
+# a segment: shells drop or expand a backslash, as in \orca or \orchestration\040, and a segment
+# without a closing / can name the program.
 PATH_SEGMENT_CHAR = r"[A-Za-z0-9._-]"
+# The skill statement may carry redirections but must not feed another command. Their targets are
+# limited so that no quote, escape or expansion can hide a pipe behind a false statement end.
+# PowerShell continues a pipeline when a later line starts with |, even after comment lines.
+REDIRECT_CHAR = r"(?:[A-Za-z0-9._/:~$-]|\\(?=[A-Za-z0-9._$-]))"
+REDIRECT_TARGET = rf"""(?:{REDIRECT_CHAR}+|"(?:{REDIRECT_CHAR}| )+"|'(?:{REDIRECT_CHAR}| )+')"""
+REDIRECTION = rf"(?:(?:[ \t]+[0-9*](?=>))?[ \t]*(?:>&[0-9]|(?:>>?|<)[ \t]*{REDIRECT_TARGET}))"
+LEADING_PIPE = r"(?:\s|#[^\r\n]*(?![^\r\n])|<#(?:[^#]|#(?!>))*#>)*\|(?!\|)"
 ORCHESTRATION_DECOY = re.compile(
     # The a flag keeps case folding from matching non-ASCII lookalikes such as the long s.
-    rf"(?<=/)(?ai:orca){PATH_SEGMENT_CHAR}*(?=/)|"
-    rf"(?<=[/\\])(?ai:orchestration){PATH_SEGMENT_CHAR}*(?=/|\\(?!\r?\n))|"
+    rf"(?<=/)(?ai:orca|orchestration){PATH_SEGMENT_CHAR}*(?=/)|"
     r"(?:\A|(?<=[;\n])|(?<=&&)|(?<=\|\|))[ \t]*orca skills get orchestration"
-    r"(?=[ \t]*(?:\Z|[;<>]|\r?\n|&&|\|\|)|[ \t]+[0-9*]>)"
+    rf"(?={REDIRECTION}*[ \t]*(?:\Z|;|&&|\|\||\r?\n(?!{LEADING_PIPE})))"
 )
 SHELL_QUOTING = str.maketrans("", "", "'\"`\\^$")
 NESTED_LAUNCH_ARG = re.compile(r"(?<![\w-])(?:orca|task-create|worker-start|--spec(?:-file)?)(?![\w-])",
