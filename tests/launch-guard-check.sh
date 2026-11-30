@@ -1114,7 +1114,14 @@ class LaunchGuardCheck(unittest.TestCase):
         multiline = ("rg -n 'guard' scripts\ngit ls-files | Where-Object { $_ -match 'guard' }\n"
                      "Get-Content scripts/pre-tool-use.py -TotalCount 85\norca skills get orchestration")
         counted = "orca skills get orchestration > C:/t/o.md; (Get-Content C:/t/o.md).Count"
+        skill_files = ("$paths=@('C:/Users/u/.agents/skills/orchestration/SKILL.md', "
+                       "'C:/Users/u/.agents/skills/orca-cli/SKILL.md'); "
+                       "foreach ($path in $paths) { Get-Content -LiteralPath $path }; "
+                       "Select-String -Path notes.md -Pattern 'worker'")
+        mixed_case = r"(Get-Item C:\tools\Orca\notes.md).Name; (Get-Item C:/x/Orchestration/y.md).Name"
         for allowed, denied, hint in (
+            (skill_files, f"{skill_files}; {worker}", carrier_hint),
+            (mixed_case, f"{mixed_case}; {worker}", launch_text_hint),
             (paths, f"{paths}; {worker}", carrier_hint),
             (multiline, f"{multiline}\n{worker}", carrier_hint),
             (counted, f"{counted}; {worker}", launch_text_hint),
@@ -1135,14 +1142,13 @@ class LaunchGuardCheck(unittest.TestCase):
     def test_decoy_neighbors_stay_denied_137(self):
         spec_arg = f"--spec-file '{bad_backslash_spec}'"
         for command, hint in (
-            ("$paths=@('C:/Users/u/.agents/skills/orchestration/SKILL.md', "
-             "'C:/Users/u/.agents/skills/orca-cli/SKILL.md'); "
-             "foreach ($path in $paths) { Get-Content -LiteralPath $path }; "
-             "Select-String -Path notes.md -Pattern 'worker'", carrier_hint),
             (r"& .\x\orchestration\worker-start.ps1", carrier_hint),
+            (r"& .\x\orchestration\worker-start\run.ps1", carrier_hint),
             (r".\x\orchestration\worker-start.ps1 (Get-Date)", launch_text_hint),
             ("(Get-Item C:/x/orchestration).Name", plain_hint),
             ("(Get-Item orchestration/x).Name", plain_hint),
+            ("(Get-Item C:/x/worker-start-orca/orchestration/y.md).Name", launch_text_hint),
+            ("Get-Item C:\\x\\orca\\\r\n(Get-Item C:/x/orchestration/y.md).Name", plain_hint),
             ("orca skills get orchestration | pwsh -NoProfile -Command -", nested_hint),
             ("orca skills get orchestration > o.ps1; iex (Get-Content o.ps1)", carrier_hint),
             ("orca skills get orchestration > o.ps1; ie`x (Get-Content o.ps1)", plain_hint),
@@ -1163,6 +1169,24 @@ class LaunchGuardCheck(unittest.TestCase):
             command = f"orca skills get orchestration; {launch_words} --spec-file bad.md"
             with self.subTest(command=command):
                 self.deny("win32", command, "cannot read spec file", runtime="claude")
+        continued = "\\orca\\\n \\orchestration\\\n $v --spec-file bad.md"
+        for reader in readers:
+            with self.subTest(command=continued, reader=reader):
+                self.deny(reader, continued, verb_hint, runtime="claude")
+
+    def test_program_paths_stay_denied_137(self):
+        spec_arg = f"--spec-file '{bad_backslash_spec}'"
+        exe = rf"C:\tools\orca\orca.exe orchestration worker-start {spec_arg}"
+        called = f'& "$HOME/.local/orca-cli/bin/orca" orchestration task-create {spec_arg}'
+        after_path = rf"Get-Content C:\tools\orca\notes.md; orca orchestration worker-start {spec_arg}"
+        for command, hint in (
+            (exe, "Allowed edit surfaces"),
+            (called, carrier_hint),
+            (after_path, "Allowed edit surfaces"),
+        ):
+            for options in powershell_runtimes:
+                with self.subTest(command=command, runtime=options["runtime"]):
+                    self.deny("win32", command, hint, **options)
 
     def test_file_writing_lines_name_the_file_tool_137(self):
         send = ('orca orchestration send --to bot:x --type status --subject "ws: done" '

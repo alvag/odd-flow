@@ -45,10 +45,13 @@ WRAPPER_VALUE_OPTIONS = {
 }
 RAW_LAUNCH = re.compile(r"(?<![\w-])orchestration(?:\s|\\\n)+(?:task-create|worker-start)(?![\w-])")
 ORCHESTRATION_ARG = re.compile(r"(?<![\w-])orchestration(?![\w-])", re.IGNORECASE)
-# Spellings of the scope word that start no launch: a path segment, or the whole statement that
-# prints the skill. A single | does not bound that statement because it feeds the next command.
+# Spellings of the launch words that start no launch: a directory segment that names them, or the
+# whole statement that prints the skill. A single | does not bound that statement because it feeds
+# the next command. A segment stops at expansions and separators, so none of them is masked. A
+# backslash before a newline continues the line, so it does not close a segment.
+PATH_SEGMENT_CHAR = r"""[^/\\\s'"`$(){};|&<>]"""
 ORCHESTRATION_DECOY = re.compile(
-    r"(?<=[/\\])orchestration(?=[/\\])|"
+    rf"(?<=[/\\]){PATH_SEGMENT_CHAR}*(?i:orca|orchestration){PATH_SEGMENT_CHAR}*(?=/|\\(?!\r?\n))|"
     r"(?:\A|(?<=[;\n])|(?<=&&)|(?<=\|\|))[ \t]*orca skills get orchestration"
     r"(?=[ \t]*(?:\Z|[;<>]|\r?\n|&&|\|\|)|[ \t]+[0-9*]>)"
 )
@@ -1063,11 +1066,12 @@ def codex_spawn_prompt(tool_input):
 
 
 def names_only_decoys(command):
-    """Whether the line shows no launch word and no evaluator outside the decoys."""
+    """Whether the line shows no launch verb, and no scope word or evaluator outside the decoys."""
     masked = ORCHESTRATION_DECOY.sub("", command).casefold()
     # Quotes, escapes and line continuations can split a word that the shell still joins, as in or\ca.
     joined = masked.replace("\\\n", "").translate(SHELL_QUOTING)
-    return not any(
+    # A launch verb counts even inside a masked segment.
+    return not any(verb in command.casefold() for verb in LAUNCHES) and not any(
         any(word in text for word in ("orchestration", "orca", *LAUNCHES))
         or EVAL_COMMANDS.intersection(re.findall(r"[\w-]+", text))
         for text in (masked, joined)
