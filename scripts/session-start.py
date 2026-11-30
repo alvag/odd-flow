@@ -159,8 +159,8 @@ def cleanup_windows_session_state(data):
                 age = now - (ticks / 10_000_000 - 11_644_473_600)
                 if (info.nFileSizeHigh or info.nFileSizeLow) and 0 <= age < SECONDS_PER_DAY:
                     return
-                helpers["prune_session_state"]([data], now - 30 * SECONDS_PER_DAY,
-                                               deadline=deadline)
+                helpers["prune_session_state"]([(Path(data), (kernel32, directory))],
+                                               now - 30 * SECONDS_PER_DAY, deadline=deadline)
                 if time.monotonic() < deadline:
                     count = wintypes.DWORD()
                     if not kernel32.WriteFile(stamp, b"\n", 1, ctypes.byref(count), None):

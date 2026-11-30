@@ -137,6 +137,12 @@ class WinStateDirCheck(unittest.TestCase):
         with patch.dict(os.environ, self.env, clear=True):
             runpy.run_path(str(hook_script))["cleanup_session_state"](str(data))
 
+    def load_unhurried_cleanup(self):
+        """Load the hook cleanup with a budget that a slow runner cannot exhaust."""
+        cleanup = runpy.run_path(str(hook_script))["cleanup_session_state"]
+        cleanup.__globals__["CLEANUP_BUDGET_SECONDS"] = 3600
+        return cleanup
+
     def module(self):
         spec = importlib.util.spec_from_file_location("odd_profile", profile_script)
         module = importlib.util.module_from_spec(spec)
@@ -271,6 +277,32 @@ class WinStateDirCheck(unittest.TestCase):
         self.assert_present([expired])
         self.assertEqual(target.stat().st_mtime_ns, before)
 
+    def test_directory_stamp_stops_cleanup(self):
+        stamp = self.data / stamp_name
+        expired = [record(folder / bucket / key("old"))
+                   for folder in (self.data, stamp) for bucket in buckets]
+        before = stamp.stat().st_mtime_ns
+        cleanup = self.load_unhurried_cleanup()
+        with patch.dict(os.environ, self.env, clear=True):
+            cleanup(str(self.data))
+        self.assert_present(expired)
+        self.assertEqual((stamp.is_dir(), stamp.stat().st_mtime_ns), (True, before))
+
+    def test_junction_stamp_stops_cleanup(self):
+        target = self.outside / "stamp-target"
+        expired = [record(folder / bucket / key("old"))
+                   for folder in (self.data, target) for bucket in buckets]
+        stamp = self.data / stamp_name
+        junction(stamp, target)
+        before = stamp.lstat().st_mtime_ns, target.stat().st_mtime_ns
+        cleanup = self.load_unhurried_cleanup()
+        with patch.dict(os.environ, self.env, clear=True):
+            cleanup(str(self.data))
+        self.assert_present(expired)
+        self.assertEqual((stamp.lstat().st_mtime_ns, target.stat().st_mtime_ns), before)
+        self.assertTrue(stamp.lstat().st_file_attributes & 0x0400)  # FILE_ATTRIBUTE_REPARSE_POINT
+        self.assertEqual(os.path.realpath(stamp), os.path.realpath(target))
+
     def test_junction_state_directories_are_not_followed(self):
         outside = [record(self.outside / "bindings" / "old.json")]
         outside += [record(self.outside / name / bucket / key("old"))
@@ -305,7 +337,7 @@ class WinStateDirCheck(unittest.TestCase):
             folder.mkdir(parents=True)
         alias = self.state / "j"
         junction(alias, self.state / "a")
-        cleanup = runpy.run_path(str(hook_script))["cleanup_session_state"]
+        cleanup = self.load_unhurried_cleanup()
         load = runpy.run_path
 
         def retarget_after_pin(path, *args, **kwargs):
@@ -329,6 +361,33 @@ class WinStateDirCheck(unittest.TestCase):
         self.assertEqual(((pinned_data / stamp_name).exists(), (other_data / stamp_name).exists()),
                          (True, False))
         self.assertEqual((pinned_data / stamp_name).read_bytes(), b"\n")
+
+    def test_prune_stays_on_the_pinned_data_directory_after_an_ancestor_junction_is_retargeted(self):
+        pinned, other = ([record(self.state / side / "d" / bucket / key("old")) for bucket in buckets]
+                         for side in "ab")
+        alias = self.state / "j"
+        junction(alias, self.state / "a")
+        cleanup = self.load_unhurried_cleanup()
+        load = runpy.run_path
+
+        def retarget_before_prune(path, *args, **kwargs):
+            helpers = load(path, *args, **kwargs)
+            prune = helpers["prune_session_state"]
+
+            def retarget_then_prune(*prune_args, **prune_kwargs):
+                alias.rmdir()
+                junction(alias, self.state / "b")
+                return prune(*prune_args, **prune_kwargs)
+
+            helpers["prune_session_state"] = retarget_then_prune
+            return helpers
+
+        with patch.dict(os.environ, self.env, clear=True), \
+                patch.object(runpy, "run_path", retarget_before_prune):
+            cleanup(str(alias / "d"))
+        self.assertEqual(os.path.realpath(alias), os.path.realpath(self.state / "b"))
+        self.assert_present(other)
+        self.assert_gone(pinned)
 
     def test_symlinks_are_neither_scanned_nor_removed(self):
         target = record(self.outside / "old.json")
