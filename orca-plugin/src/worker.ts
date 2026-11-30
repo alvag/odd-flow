@@ -819,6 +819,8 @@ export function createWorker({
     let refreshAgain = false
     let panelLoaded = false
     let panelStateDue = false
+    let panelReading = false
+    let bindingChanges = 0
     let postWindow: ReturnType<typeof setTimeout> | undefined
     let waitingState: State | undefined
 
@@ -837,6 +839,25 @@ export function createWorker({
       postWindow = setTimeout(flushState, PANEL_POST_INTERVAL_MS)
     }
 
+    // Runs apart from refreshStatus so a slow panel read never holds back the status bar or alerts.
+    async function refreshPanel() {
+      if (panelReading) return
+      panelReading = true
+      const { signal } = lifetime
+      try {
+        while (panelStateDue && !signal.aborted) {
+          panelStateDue = false
+          const changesBeforeRead = bindingChanges
+          const next = await state(signal)
+          if (!signal.aborted && changesBeforeRead === bindingChanges) postState(next)
+        }
+      } catch {
+        if (!signal.aborted) logDiagnostic(() => 'Could not refresh the odd-flow panel.')
+      } finally {
+        panelReading = false
+      }
+    }
+
     function refreshStatus(snapshot?: StatusSnapshot): Promise<void> {
       const { signal } = lifetime
       if (signal.aborted) return Promise.resolve()
@@ -849,13 +870,9 @@ export function createWorker({
         try {
           for (let round = 0; round < MAX_STATUS_REFRESH_ROUNDS; round++) {
             refreshAgain = false
-            // A supplied snapshot already answers a request, so only a read made here is posted.
-            const forPanel = !snapshot && panelStateDue
-            if (forPanel) panelStateDue = false
-            const current = await (snapshot ?? readState(signal, forPanel, forPanel, true))
+            const current = await (snapshot ?? readState(signal, false, false, true))
             snapshot = undefined
             if (signal.aborted) return
-            if (forPanel) postState(current.snapshot)
             const { activeDispatches } = current
             const { agents, error, workerCheckError } = current.snapshot
             const rows = coordinators(current.snapshot)
@@ -883,6 +900,7 @@ export function createWorker({
                 })
               }
             }
+            void refreshPanel()
             if (!refreshAgain) break
           }
         } catch {
@@ -1005,9 +1023,11 @@ export function createWorker({
           if (error) return error
         }
         await run(['-I', script.path, command, ...args], sessionEnv(cleanEnv, { agent, sessionId }), signal)
+        // A panel state still being read or held for posting predates this change, so replace it.
+        bindingChanges++
+        if (panelReading || waitingState) panelStateDue = true
+        waitingState = undefined
         const current = await readState(signal, true, !soleCoordinator, true)
-        // A refresh already running might have read the bindings before this change.
-        if (refreshing) panelStateDue = panelLoaded
         void refreshStatus(signal.aborted ? undefined : current)
         return { state: current.snapshot }
       } catch (cause) {

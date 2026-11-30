@@ -1100,6 +1100,14 @@ test('Open ODD Flow panel settles after three status reads despite overlapping e
   }
 })
 
+const realTimeout = setTimeout
+// A panel read runs after its event refresh settles, so give it real time even while timers are mocked.
+const panelReads = () => new Promise<void>((resolve) => { realTimeout(resolve, 50) })
+
+function postedModes(posts: readonly { payload?: unknown }[]) {
+  return posts.map(({ payload }) => ((payload as State).agents[0].odd as { mode?: string }).mode)
+}
+
 test('posts one state per throttle window to a loaded panel and stops at deactivation', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   let rows = [agent('codex')]
@@ -1107,7 +1115,7 @@ test('posts one state per throttle window to a loaded panel and stops at deactiv
   const { worker } = fixture
   async function burst() {
     for (let index = 0; index < 20; index++) await worker.emit('agent.status.changed', agentEvent)
-    await fixture.tick()
+    await panelReads()
   }
   try {
     await burst()
@@ -1134,25 +1142,25 @@ test('posts one state per throttle window to a loaded panel and stops at deactiv
   }
 })
 
-test('posts a fresh state after a mutation overtakes an event refresh', async (t) => {
+test('does not post a panel read that began before a mutation, and posts the changed state', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   let mode = 'organic'
   let hold = false
   let started!: () => void
   let release!: () => void
-  const startedShow = new Promise<void>((resolve) => { started = resolve })
+  const startedRead = new Promise<void>((resolve) => { started = resolve })
   const gate = new Promise<void>((resolve) => { release = resolve })
   const fixture = await controlsFixture(() => [agent('codex')], {
     run: async (argv) => {
-      if (argv[2] === 'list') return { stdout: JSON.stringify(list), stderr: '' }
       if (argv[2] === 'session-mode') { mode = argv[3]; return { stdout: '', stderr: '' } }
-      const stdout = JSON.stringify({ ...show, mode })
+      if (argv[2] === 'show') return { stdout: JSON.stringify({ ...show, mode }), stderr: '' }
+      // Only a panel read lists profiles, and it starts the list before its Show.
       if (hold) {
         hold = false
         started()
         await gate
       }
-      return { stdout, stderr: '' }
+      return { stdout: JSON.stringify(list), stderr: '' }
     }
   })
   const { worker } = fixture
@@ -1160,13 +1168,74 @@ test('posts a fresh state after a mutation overtakes an event refresh', async (t
     await worker.request('state')
     hold = true
     await worker.emit('agent.status.changed', agentEvent)
-    await startedShow
+    await startedRead
     await worker.request('sessionMode', { agent: 'codex', sessionId: 'codex', mode: 'full-delegation' })
     release()
-    await fixture.tick()
+    await panelReads()
     t.mock.timers.tick(250)
-    const last = worker.posts.at(-1)?.payload as State | undefined
-    assert.equal((last?.agents[0].odd as { mode?: string } | undefined)?.mode, 'full-delegation')
+    assert.deepEqual(postedModes(worker.posts), ['full-delegation'])
+  } finally {
+    release()
+    await worker.deactivate()
+  }
+})
+
+test('drops a state waiting for the throttle window when a mutation finishes', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let mode = 'organic'
+  const fixture = await controlsFixture(() => [agent('codex')], {
+    run: async (argv) => {
+      if (argv[2] === 'list') return { stdout: JSON.stringify(list), stderr: '' }
+      if (argv[2] === 'session-mode') { mode = argv[3]; return { stdout: '', stderr: '' } }
+      return { stdout: JSON.stringify({ ...show, mode }), stderr: '' }
+    }
+  })
+  const { worker } = fixture
+  try {
+    await worker.request('state')
+    for (let read = 0; read < 2; read++) {
+      await worker.emit('agent.status.changed', agentEvent)
+      await panelReads()
+    }
+    assert.deepEqual(postedModes(worker.posts), ['organic'])
+    await worker.request('sessionMode', { agent: 'codex', sessionId: 'codex', mode: 'full-delegation' })
+    await panelReads()
+    t.mock.timers.tick(250)
+    assert.deepEqual(postedModes(worker.posts), ['organic', 'full-delegation'])
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('updates the status bar while a panel read is pending', { timeout: 5000 }, async () => {
+  let rows = [agent('codex')]
+  let hold = false
+  let started!: () => void
+  let release!: () => void
+  const startedRead = new Promise<void>((resolve) => { started = resolve })
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  const fixture = await controlsFixture(() => rows, {
+    run: async (argv, env) => {
+      if (hold && argv[2] === 'list') {
+        started()
+        await gate
+      }
+      return fakeRun(argv, env)
+    }
+  })
+  const { worker } = fixture
+  try {
+    await worker.request('state')
+    hold = true
+    await worker.emit('agent.status.changed', agentEvent)
+    await startedRead
+    await panelReads()
+    assert.equal(fixture.status()?.text, 'odd: test · organic')
+    rows = [agent('codex'), agent('antigravity')]
+    await worker.emit('agent.status.changed', agentEvent)
+    await panelReads()
+    assert.equal(fixture.status()?.text, 'odd: 2 sessions')
+    assert.deepEqual(worker.posts, [])
   } finally {
     release()
     await worker.deactivate()
