@@ -34,6 +34,7 @@ WORKER_ROLES = r"(explore|write|verify|review|refute)"
 WORKER_ROLE = re.compile(rf"# Role: {WORKER_ROLES}", re.IGNORECASE | re.ASCII)
 WORKER_MARKER = re.compile(rf"odd-flow-worker: {WORKER_ROLES} ((?-i:[0-9a-f]{{32}}))", re.IGNORECASE | re.ASCII)
 PASTED_CONTENT_CLOSE = re.compile(r'</pasted_content id=(?:"[A-Za-z0-9_-]+"|[A-Za-z0-9_-]+)>')
+T3_PROVENANCE = re.compile(r'\[T3 Code: the agent in T3 thread "[^"]+" sent this message, not the user\.\]')
 
 
 def session_marker(session_id, bucket="prompt-sessions"):
@@ -279,6 +280,10 @@ def mark_first_prompt(session_id, prompt, payload):
     if marker is None:
         return
     prompt = prompt.lstrip() if isinstance(prompt, str) else ""
+    raw_lines = prompt.splitlines(keepends=True)
+    plain_lines = prompt.splitlines()
+    if len(plain_lines) >= 2 and T3_PROVENANCE.fullmatch(plain_lines[0]) and not plain_lines[1].strip():
+        prompt = "".join(raw_lines[2:])
     lines = prompt.rstrip().splitlines()
     last_line = lines[-1] if lines else ""
     if PASTED_CONTENT_CLOSE.fullmatch(last_line):
