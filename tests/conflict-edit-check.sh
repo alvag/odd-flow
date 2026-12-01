@@ -123,6 +123,54 @@ init_repo(markers_repo)
 git(markers_repo, "add", "README.md", "src/app.py", "conflict.txt")
 git(markers_repo, "commit", "-q", "-m", "markers")
 
+# 4b. Conflicting git stash pop (unmerged file with no MERGE_HEAD or rebase dir)
+stash_repo = scratch / "stash_repo"
+init_repo(stash_repo)
+(stash_repo / "conflict.txt").write_text("base\n", encoding="utf-8")
+git(stash_repo, "add", "conflict.txt")
+git(stash_repo, "commit", "-q", "-m", "base")
+(stash_repo / "conflict.txt").write_text("stashed\n", encoding="utf-8")
+git(stash_repo, "stash", "push", "-q")
+(stash_repo / "conflict.txt").write_text("committed\n", encoding="utf-8")
+git(stash_repo, "commit", "-q", "-am", "committed")
+res = git(stash_repo, "stash", "pop", "-q", check=False)
+assert res.returncode != 0, "expected conflict on git stash pop"
+assert "conflict.txt" in git(stash_repo, "diff", "--name-only", "--diff-filter=U").stdout.splitlines()
+assert not (stash_repo / ".git/MERGE_HEAD").exists()
+assert not (stash_repo / ".git/rebase-merge").exists()
+assert not (stash_repo / ".git/rebase-apply").exists()
+
+# 4c. Cherry-pick conflict (CHERRY_PICK_HEAD)
+cherry_repo = scratch / "cherry_repo"
+setup_conflict_pair(cherry_repo, rebase=False)
+git(cherry_repo, "merge", "--abort")
+res = git(cherry_repo, "cherry-pick", "side", check=False)
+assert res.returncode != 0, "expected cherry-pick conflict"
+assert (cherry_repo / ".git/CHERRY_PICK_HEAD").is_file()
+
+# 4d. Revert conflict (REVERT_HEAD)
+revert_repo = scratch / "revert_repo"
+init_repo(revert_repo)
+(revert_repo / "conflict.txt").write_text("base\n", encoding="utf-8")
+git(revert_repo, "add", "conflict.txt")
+git(revert_repo, "commit", "-q", "-m", "base")
+(revert_repo / "conflict.txt").write_text("second\n", encoding="utf-8")
+git(revert_repo, "commit", "-q", "-am", "second")
+(revert_repo / "conflict.txt").write_text("third\n", encoding="utf-8")
+git(revert_repo, "commit", "-q", "-am", "third")
+res = git(revert_repo, "revert", "--no-edit", "HEAD~1", check=False)
+assert res.returncode != 0, "expected revert conflict"
+assert (revert_repo / ".git/REVERT_HEAD").is_file()
+
+# 4e. Rebase --apply conflict (rebase-apply dir)
+rebase_apply_repo = scratch / "rebase_apply_repo"
+setup_conflict_pair(rebase_apply_repo, rebase=False)
+git(rebase_apply_repo, "merge", "--abort")
+git(rebase_apply_repo, "checkout", "-q", "side")
+res = git(rebase_apply_repo, "rebase", "--apply", "main", check=False)
+assert res.returncode != 0, "expected rebase --apply conflict"
+assert (rebase_apply_repo / ".git/rebase-apply").is_dir()
+
 # 5. Symlink fixtures
 probe = scratch / "symlink-probe"
 try:
@@ -159,6 +207,14 @@ slow_bin.mkdir()
     encoding="utf-8",
 )
 (slow_bin / "git").chmod(0o755)
+
+slow_diff_bin = scratch / "slow_diff_bin"
+slow_diff_bin.mkdir()
+(slow_diff_bin / "git").write_text(
+    f'#!/bin/sh\ncase " $* " in\n  *" diff "*) sleep 2.5 ;;\nesac\nexec "{real_git}" "$@"\n',
+    encoding="utf-8",
+)
+(slow_diff_bin / "git").chmod(0o755)
 
 failed = 0
 DELEGATE = "Full delegation sends workspace changes to a bounded writer."
@@ -274,11 +330,15 @@ def check_antigravity(label, target, cwd, denied=False):
         print(f"PASS {label}")
 
 
-# Claude Code allowed cases (Edit and Write)
+# Claude Code allowed cases (Edit, Write, NotebookEdit)
 for tool in ("Edit", "Write"):
     check_claude(f"claude {tool}: unmerged file during merge", tool, "conflict.txt", merge_repo, None)
     check_claude(f"claude {tool}: unmerged file during rebase", tool, "conflict.txt", rebase_repo, None)
     check_claude(f"claude {tool}: unmerged file during linked worktree merge", tool, "conflict.txt", wt_linked, None)
+check_claude("claude NotebookEdit: unmerged file during merge", "NotebookEdit", "conflict.txt", merge_repo, None)
+check_claude("claude Edit: unmerged file during cherry-pick", "Edit", "conflict.txt", cherry_repo, None)
+check_claude("claude Edit: unmerged file during revert", "Edit", "conflict.txt", revert_repo, None)
+check_claude("claude Edit: unmerged file during rebase --apply", "Edit", "conflict.txt", rebase_apply_repo, None)
 
 # Claude Code denied cases (Edit and Write)
 for tool in ("Edit", "Write"):
@@ -311,6 +371,49 @@ for tool in ("Edit", "Write"):
             "deny",
         )
 
+def check_claude_not_allowed(label, tool, target, cwd, extra_env=None):
+    global failed
+    field = "notebook_path" if tool == "NotebookEdit" else "file_path"
+    actual = run_hook(
+        {
+            "tool_name": tool,
+            "tool_input": {field: target},
+            "session_id": "parent",
+            "cwd": str(cwd),
+            "agent_id": "",
+        },
+        extra_env=extra_env,
+    )
+    try:
+        assert actual.returncode == 0 and not actual.stderr
+        assert actual.stdout, "expected deny or ask, got silence/allow"
+        output = json.loads(actual.stdout)["hookSpecificOutput"]
+        assert output["hookEventName"] == "PreToolUse"
+        assert output["permissionDecision"] in ("deny", "ask"), output
+    except (AssertionError, ValueError, KeyError) as exc:
+        failed += 1
+        print(f"FAIL {label}: expected deny or ask, got {actual!r} ({exc})")
+    else:
+        print(f"PASS {label}")
+
+
+check_claude("claude Edit: conflicting git stash pop", "Edit", "conflict.txt", stash_repo, "deny")
+check_claude_not_allowed(
+    "claude Edit: GIT_DIR and GIT_WORK_TREE pointing at merging repo not allowed",
+    "Edit",
+    "conflict.txt",
+    markers_repo,
+    extra_env={"GIT_DIR": str(merge_repo / ".git"), "GIT_WORK_TREE": str(merge_repo)},
+)
+check_claude(
+    "claude Edit: GIT_DIR pointing at merging repo with clean worktree denied",
+    "Edit",
+    "conflict.txt",
+    markers_repo,
+    "deny",
+    extra_env={"GIT_DIR": str(merge_repo / ".git"), "GIT_WORK_TREE": str(markers_repo)},
+)
+
 # Git failing cases (shim exits non-zero, shim sleeps past 2s timeout)
 for tool in ("Edit", "Write"):
     check_claude(
@@ -329,6 +432,14 @@ check_claude(
     "deny",
     extra_env={"PATH": f"{slow_bin}:{env['PATH']}"},
 )
+check_claude(
+    "claude Edit: git diff times out",
+    "Edit",
+    "conflict.txt",
+    merge_repo,
+    "deny",
+    extra_env={"PATH": f"{slow_diff_bin}:{env['PATH']}"},
+)
 
 # Codex apply_patch allowed and denied
 check_codex(
@@ -341,6 +452,23 @@ check_codex(
     "*** Update File: clean.txt\n@@\n-clean\n+edited",
     merge_repo,
     denied_target="clean.txt",
+)
+check_codex(
+    "codex apply_patch: move unmerged to clean denied",
+    "*** Update File: conflict.txt\n*** Move to: clean.txt\n@@\n-ours\n+resolved",
+    merge_repo,
+    denied_target="clean.txt",
+)
+check_codex(
+    "codex apply_patch: move clean to unmerged denied",
+    "*** Update File: clean.txt\n*** Move to: conflict.txt\n@@\n-clean\n+resolved",
+    merge_repo,
+    denied_target="clean.txt",
+)
+check_codex(
+    "codex apply_patch: delete unmerged file allowed",
+    "*** Delete File: conflict.txt",
+    merge_repo,
 )
 
 # Antigravity write_file allowed and denied

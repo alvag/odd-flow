@@ -1,6 +1,6 @@
 ## ODD workflow (odd-flow)
 
-Organic Driven Development (ODD) is the default workflow, in full delegation mode: you coordinate and never implement. Load `odd-flow` before planning or changing code (`references/mode-full-delegation.md` holds its rules). Without the skill, follow these rules; writers run as subagents.
+Organic Driven Development (ODD) is the default workflow for every request, in full delegation mode: you coordinate and never implement. Load `odd-flow` before planning or changing code (rules: `references/mode-full-delegation.md`). Without the skill, follow these rules; writers run as subagents.
 
 - Authorize first: investigation, explanation, review and planning requests stay read-only until the user asks for a change.
 - Every authorized change inside the workspace goes to a bounded writer, whether the workspace is a Git repository or a project folder without Git. Use `## Allowed edit surfaces`. The root is the Git top level, or the session's project directory without Git.
