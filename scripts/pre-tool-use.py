@@ -934,14 +934,11 @@ def env_workspace_root(cwd):
     """Return the Git top level from inherited GIT_* overrides when any is non-empty, else None."""
     if not any(os.environ.get(key) for key in GIT_ENV_OVERRIDES):
         return None
-    try:
-        git = run_git(["rev-parse", "--show-toplevel"], cwd=cwd, env=None, timeout=2)
-        if git.returncode == 0:
-            toplevel = git.stdout.decode("utf-8").rstrip("\r\n")
-            if toplevel:
-                return Path(toplevel).resolve()
-    except Exception:
-        return None
+    git = run_git(["rev-parse", "--show-toplevel"], cwd=cwd, env=None, timeout=2)
+    if git.returncode == 0:
+        toplevel = git.stdout.decode("utf-8").rstrip("\r\n")
+        if toplevel:
+            return Path(toplevel).resolve()
     return None
 
 

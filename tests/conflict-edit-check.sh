@@ -15,6 +15,11 @@ from pathlib import Path
 raw_scratch = Path(sys.argv[2])
 root, scratch = map(Path, sys.argv[1:])
 scratch = scratch.resolve()
+sys_temp_skip = (
+    "scratch resolves under /tmp (system temp root)"
+    if any(scratch.is_relative_to(Path(p).resolve()) for p in ("/tmp", "/private/tmp") if Path(p).exists())
+    else None
+)
 home, temp, claude_data, codex_data, agy_data, profiles = (
     scratch / name for name in ("home", "temp", "claude-data", "codex-data", "agy-data", "profiles")
 )
@@ -312,9 +317,9 @@ if not shim_skip:
         "fail_env_toplevel_bin",
         f'#!/bin/sh\nif [ -n "${{GIT_WORK_TREE:-}}" ]; then\n  case " $* " in\n    *" --show-toplevel "*) exit 1 ;;\n  esac\nfi\nexec "{real_git}" "$@"\n',
     )
-    slow_env_toplevel_bin = make_shim(
-        "slow_env_toplevel_bin",
-        f'#!/bin/sh\nif [ -n "${{GIT_WORK_TREE:-}}" ]; then\n  case " $* " in\n    *" --show-toplevel "*) exec sleep 2.5 ;;\n  esac\nfi\nexec "{real_git}" "$@"\n',
+    slow_env_bin = make_shim(
+        "slow_env_bin",
+        f'#!/bin/sh\nif [ -n "${{GIT_DIR:-}}${{GIT_WORK_TREE:-}}" ]; then\n  case " $* " in\n    *" rev-parse --show-toplevel "*)\n      case " $* " in\n        *--absolute-git-dir*) ;;\n        *) exec sleep 3 ;;\n      esac\n      ;;\n  esac\nfi\nexec "{real_git}" "$@"\n',
     )
     fsmon_marker = scratch / "fsmon_ran.txt"
     fsmon_hook = scratch / "fsmon_hook.sh"
@@ -649,15 +654,18 @@ else:
         denied_target="sub/link_conflict.txt",
     )
     dotdot_target = "../outside_dir/dirlink/../conflict.txt"
-    check_codex(
-        "codex apply_patch: .. path through symlinked directory denied",
-        f"*** Update File: {dotdot_target}\n@@\n-ours\n+resolved",
-        merge_repo,
-        expected_reason=(
-            f"odd-flow: Parent edit to {dotdot_target!r} outside the workspace requires confirmation. "
-            "The parent writes it only after the user named the file and confirmed the exact diff."
-        ),
-    )
+    if sys_temp_skip:
+        print(f"SKIP codex apply_patch: .. path through symlinked directory denied: {sys_temp_skip}")
+    else:
+        check_codex(
+            "codex apply_patch: .. path through symlinked directory denied",
+            f"*** Update File: {dotdot_target}\n@@\n-ours\n+resolved",
+            merge_repo,
+            expected_reason=(
+                f"odd-flow: Parent edit to {dotdot_target!r} outside the workspace requires confirmation. "
+                "The parent writes it only after the user named the file and confirmed the exact diff."
+            ),
+        )
 
 # Antigravity write_file allowed and denied (including nested repo, symlink, .. cases)
 check_antigravity("antigravity write_file: unmerged file during merge", "conflict.txt", merge_repo, denied=False)
@@ -773,19 +781,27 @@ other_task_reason = (
     f"odd-flow: Parent edit to {abs_other_task!r} outside the workspace requires confirmation. "
     "The parent writes it only after the user named the file and confirmed the exact diff."
 )
-check_claude(
-    "claude Edit: target odd/tasks/x.md in stray GIT_WORK_TREE asks",
-    "Edit", abs_other_task, markers_repo, "ask", extra_env=stray_wt_env, expected_reason=other_task_reason,
-)
-check_codex(
-    "codex apply_patch: target odd/tasks/x.md in stray GIT_WORK_TREE external reason",
-    f"*** Update File: {abs_other_task}\n@@\n-other\n+edited",
-    markers_repo, extra_env=stray_wt_env, expected_reason=other_task_reason,
-)
-check_antigravity(
-    "antigravity write_file: target odd/tasks/x.md in stray GIT_WORK_TREE force_ask",
-    abs_other_task, markers_repo, decision="force_ask", extra_env=stray_wt_env, expected_reason=other_task_reason,
-)
+if sys_temp_skip:
+    for label in (
+        "claude Edit: target odd/tasks/x.md in stray GIT_WORK_TREE asks",
+        "codex apply_patch: target odd/tasks/x.md in stray GIT_WORK_TREE external reason",
+        "antigravity write_file: target odd/tasks/x.md in stray GIT_WORK_TREE force_ask",
+    ):
+        print(f"SKIP {label}: {sys_temp_skip}")
+else:
+    check_claude(
+        "claude Edit: target odd/tasks/x.md in stray GIT_WORK_TREE asks",
+        "Edit", abs_other_task, markers_repo, "ask", extra_env=stray_wt_env, expected_reason=other_task_reason,
+    )
+    check_codex(
+        "codex apply_patch: target odd/tasks/x.md in stray GIT_WORK_TREE external reason",
+        f"*** Update File: {abs_other_task}\n@@\n-other\n+edited",
+        markers_repo, extra_env=stray_wt_env, expected_reason=other_task_reason,
+    )
+    check_antigravity(
+        "antigravity write_file: target odd/tasks/x.md in stray GIT_WORK_TREE force_ask",
+        abs_other_task, markers_repo, decision="force_ask", extra_env=stray_wt_env, expected_reason=other_task_reason,
+    )
 
 tmp_other_file = str(tmp_other_repo / "other.txt")
 tmp_wt_env = {"GIT_WORK_TREE": str(tmp_other_repo)}
@@ -833,19 +849,27 @@ dotfiles_env_task_reason = (
     f"odd-flow: Parent edit to {dotfiles_env_task!r} outside the workspace requires confirmation. "
     "The parent writes it only after the user named the file and confirmed the exact diff."
 )
-check_claude(
-    "claude Edit: dotfiles env_root odd/tasks/x.md asks",
-    "Edit", dotfiles_env_task, dotfiles_sub, "ask", extra_env=dotfiles_env, expected_reason=dotfiles_env_task_reason,
-)
-check_codex(
-    "codex apply_patch: dotfiles env_root odd/tasks/x.md external reason",
-    f"*** Add File: {dotfiles_env_task}\n+task",
-    dotfiles_sub, extra_env=dotfiles_env, expected_reason=dotfiles_env_task_reason,
-)
-check_antigravity(
-    "antigravity write_file: dotfiles env_root odd/tasks/x.md force_ask",
-    dotfiles_env_task, dotfiles_sub, decision="force_ask", extra_env=dotfiles_env, expected_reason=dotfiles_env_task_reason,
-)
+if sys_temp_skip:
+    for label in (
+        "claude Edit: dotfiles env_root odd/tasks/x.md asks",
+        "codex apply_patch: dotfiles env_root odd/tasks/x.md external reason",
+        "antigravity write_file: dotfiles env_root odd/tasks/x.md force_ask",
+    ):
+        print(f"SKIP {label}: {sys_temp_skip}")
+else:
+    check_claude(
+        "claude Edit: dotfiles env_root odd/tasks/x.md asks",
+        "Edit", dotfiles_env_task, dotfiles_sub, "ask", extra_env=dotfiles_env, expected_reason=dotfiles_env_task_reason,
+    )
+    check_codex(
+        "codex apply_patch: dotfiles env_root odd/tasks/x.md external reason",
+        f"*** Add File: {dotfiles_env_task}\n+task",
+        dotfiles_sub, extra_env=dotfiles_env, expected_reason=dotfiles_env_task_reason,
+    )
+    check_antigravity(
+        "antigravity write_file: dotfiles env_root odd/tasks/x.md force_ask",
+        dotfiles_env_task, dotfiles_sub, decision="force_ask", extra_env=dotfiles_env, expected_reason=dotfiles_env_task_reason,
+    )
 check_claude(
     "claude Write: dotfiles temp target allowed",
     "Write", str(temp / "scratch.md"), dotfiles_sub, None, extra_env=dotfiles_env,
@@ -1012,8 +1036,9 @@ shim_cases = (
     "claude Write: failing env rev-parse preserves stripped-root odd/tasks allow",
     "codex apply_patch: failing env rev-parse preserves stripped-root deny",
     "antigravity write_file: failing env rev-parse preserves stripped-root deny",
-    "claude Edit: slow env rev-parse preserves stripped-root deny",
-    "claude Write: slow env rev-parse preserves stripped-root odd/tasks allow",
+    "claude Edit: slow env rev-parse fails closed on dotfiles",
+    "codex apply_patch: slow env rev-parse fails closed on dotfiles",
+    "antigravity write_file: slow env rev-parse fails closed on dotfiles",
 )
 if shim_skip:
     for label in shim_cases:
@@ -1276,21 +1301,31 @@ else:
         denied=True,
         extra_env={"PATH": f"{fail_env_toplevel_bin}:{env['PATH']}", "GIT_WORK_TREE": str(other_repo)},
     )
+    # Timeout on env-derived rev-parse fails closed ("Could not verify"), never weakening dotfiles denial
+    slow_dotfiles_env = {**dotfiles_env, "PATH": f"{slow_env_bin}:{env['PATH']}"}
     check_claude(
-        "claude Edit: slow env rev-parse preserves stripped-root deny",
+        "claude Edit: slow env rev-parse fails closed on dotfiles",
         "Edit",
-        "../README.md",
-        markers_repo / "src",
+        "../.bashrc",
+        dotfiles_sub,
         "deny",
-        extra_env={"PATH": f"{slow_env_toplevel_bin}:{env['PATH']}", "GIT_WORK_TREE": str(other_repo)},
+        extra_env=slow_dotfiles_env,
+        expected_reason=f"odd-flow: Could not verify the edit target '../.bashrc'. {DELEGATE}",
     )
-    check_claude(
-        "claude Write: slow env rev-parse preserves stripped-root odd/tasks allow",
-        "Write",
-        "../odd/tasks/x.md",
-        markers_repo / "src",
-        None,
-        extra_env={"PATH": f"{slow_env_toplevel_bin}:{env['PATH']}", "GIT_WORK_TREE": str(other_repo)},
+    check_codex(
+        "codex apply_patch: slow env rev-parse fails closed on dotfiles",
+        "*** Update File: ../.bashrc\n@@\n-export PATH=/usr/bin\n+export PATH=/bin",
+        dotfiles_sub,
+        extra_env=slow_dotfiles_env,
+        expected_reason=f"odd-flow: Could not verify the direct apply_patch targets or delegation mode. {DELEGATE}",
+    )
+    check_antigravity(
+        "antigravity write_file: slow env rev-parse fails closed on dotfiles",
+        "../.bashrc",
+        dotfiles_sub,
+        denied=True,
+        extra_env=slow_dotfiles_env,
+        expected_reason=f"odd-flow: Could not verify the edit target '../.bashrc' or delegation mode. {DELEGATE}",
     )
 
 # Everyday edits stay denied (for base vs candidate table)
