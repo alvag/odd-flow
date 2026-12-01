@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check writer launches and full-delegation parent edits in Claude Code, Codex and Antigravity."""
+"""Check writer launches, parent edits and worker agent-config edits in Claude Code, Codex and Antigravity."""
 
 import glob
 import importlib.util
@@ -103,6 +103,18 @@ FILE_TOOL_HINT = ("write files with the file tool instead of a heredoc or Set-Co
 NESTED_SHELL_ERROR = ("cannot parse the orchestration launch inside a nested shell; "
                       f"run orca orchestration directly without a nested shell; {FILE_TOOL_HINT}")
 DYNAMIC_VERB_HINT = "write the literal orchestration verb instead of an expansion or substitution"
+# Workspace files that decide what an agent runs, loads or may do, matched casefolded at any depth.
+AGENT_CONFIG_PATTERNS = (
+    # Claude Code: settings and MCP files register hooks, permissions and servers; the folders hold what it runs or loads.
+    r"\.claude/(?:settings(?:\.local)?\.json\Z|(?:hooks|agents|skills|commands)/)",
+    r"\.mcp\.json\Z",
+    # Codex: configuration and hooks run commands; rules and agents change what it may do and run.
+    r"\.codex/(?:(?:config\.toml|hooks\.json)\Z|(?:rules|hooks|agents)/)",
+    # Antigravity, in each customization root: registrations, agents and plugin folders. Files directly in plugins/ stay open.
+    r"(?:\.agents|\.agent|_agents|_agent)/"
+    r"(?:(?:hooks|mcp_config|plugins|skills|agents)\.json\Z|agents/|plugins/[^/]+/)",
+)
+AGENT_CONFIG = re.compile(rf"(?:\A|/)(?:{'|'.join(AGENT_CONFIG_PATTERNS)})")
 PATCH_HEADER = re.compile(r"\*\*\* (Add|Delete|Update) File: (.+)", re.DOTALL)
 # Match Rust str::trim, not Python's extra ASCII record separators.
 PATCH_WHITESPACE = " \t\n\r\v\f\x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
@@ -935,13 +947,113 @@ def external_edit_reason(target):
     )
 
 
+def edit_location(payload):
+    """Return the directory edit targets are relative to, and Antigravity's workspace folders."""
+    workspaces = payload.get("workspacePaths") if ANTIGRAVITY else None
+    workspaces = workspaces if isinstance(workspaces, list) else []
+    return Path(payload.get("cwd") or (workspaces[0] if workspaces else os.getcwd())), workspaces
+
+
+def edit_target(cwd, target):
+    # Codex PathUri::join removes dot segments before filesystem lookup.
+    return Path(os.path.normpath(cwd / target)) if CODEX else cwd / target
+
+
+def edit_paths(absolute):
+    """Return the resolved target, followed by the link entry when the target is a symlink."""
+    paths = [absolute.resolve()]
+    if absolute.is_symlink():
+        # Deletes, moves and replacements can affect the link entry, not just its referent.
+        paths.append(absolute.parent.resolve() / absolute.name)
+    return paths
+
+
+def lexical_spelling(path, root):
+    """Respell the shallowest ancestor that is the root, leaving the links below it unresolved."""
+    for ancestor in reversed(path.parents):
+        try:
+            if ancestor.samefile(root):
+                return root / path.relative_to(ancestor)
+        except (FileNotFoundError, NotADirectoryError):
+            break
+    return path
+
+
+def agent_config_paths(absolute, root):
+    """Return the normalized path as written, followed by the paths its links lead to."""
+    # An agent reads its files through links, so the written path counts even when it resolves elsewhere.
+    return [lexical_spelling(Path(os.path.normpath(absolute)), root), *edit_paths(absolute)]
+
+
+def agent_config_name(path, root):
+    """Return the root-relative name of an agent hook or settings file, or None for any other path."""
+    path = workspace_spelling(path, root)
+    if path.is_relative_to(root):
+        name = path.relative_to(root).as_posix()
+        if AGENT_CONFIG.search(name.casefold()):
+            return name
+    return None
+
+
+def agent_config_key(path, root):
+    return str(workspace_spelling(path, root)).casefold()
+
+
+def named_agent_config(prompt, payload):
+    """Return keys of the agent hook and settings files that a worker spec names as exact edit surfaces."""
+    cwd, workspaces = edit_location(payload)
+    root = workspace_root(cwd, workspaces)
+    named = set()
+    for entry in load_surface().check(prompt):
+        if glob.has_magic(entry) or entry.endswith(("/", "\\")):
+            continue
+        paths = agent_config_paths(edit_target(root, entry), root)
+        lexical, resolved = paths[:2]
+        # The entry must be protected as written and resolve to a non-directory inside the worktree.
+        if (agent_config_name(lexical, root) and not resolved.is_dir()
+                and workspace_spelling(resolved, root).is_relative_to(root)):
+            named.update(agent_config_key(path, root) for path in paths)
+    return sorted(named)
+
+
+def agent_config_reason(target):
+    return (
+        f"{target!r} is an agent hook or settings file. Workers may write it only when the main session "
+        "names this exact file in the writer's ## Allowed edit surfaces because the person's request "
+        "covers that change. Return the path with a reason; do not retry another way."
+    )
+
+
+def worker_edit_denial(targets, payload, granted):
+    """Deny a worker edit of an agent hook or settings file whose key is not granted."""
+    targets = [target for target in targets if isinstance(target, str) and target]
+    try:
+        cwd, workspaces = edit_location(payload)
+        root = workspace_root(cwd, workspaces)
+        for target in targets:
+            for path in agent_config_paths(edit_target(cwd, target), root):
+                name = agent_config_name(path, root)
+                if name and agent_config_key(path, root) not in granted:
+                    return agent_config_reason(name)
+    except Exception:
+        # Without verified paths, deny only a target spelled like a protected file.
+        for target in targets:
+            if AGENT_CONFIG.search(target.replace("\\", "/").casefold()):
+                return agent_config_reason(target)
+    return None
+
+
 def parent_edit_decision(payload, field):
-    if payload.get("agent_id"):
-        return None, None
+    agent_id = payload.get("agent_id")
     session_id = payload.get("session_id")
     prompt_hook = load_prompt_hook()
-    if prompt_hook.is_worker_session(session_id):
-        return None, None
+    if agent_id or prompt_hook.is_worker_session(session_id):
+        tool_input = payload.get("tool_input")
+        target = tool_input.get(field) if isinstance(tool_input, dict) else None
+        # A native subagent shares its parent's session ID and gets no exception.
+        granted = set() if agent_id else prompt_hook.worker_surfaces(session_id)
+        reason = worker_edit_denial([target], payload, granted)
+        return ("deny" if reason else None), reason
     if prompt_hook.mode_state(session_id).get("mode") != "full-delegation":
         return None, None
 
@@ -1017,17 +1129,24 @@ def patch_targets(command):
     return targets
 
 
+def worker_patch_denial(payload, granted):
+    try:
+        targets = patch_targets(payload["tool_input"]["command"])
+    except Exception:
+        return "Could not verify the apply_patch targets against the agent hook and settings files."
+    return worker_edit_denial(targets, payload, granted)
+
+
 def codex_patch_denial(payload):
     delegate = "Full delegation sends workspace changes to a bounded writer."
     try:
         # The tagged runtime sets agent_id for ThreadSpawn children only.
         agent_id = payload.get("agent_id")
-        if isinstance(agent_id, str) and agent_id:
-            return None
+        native = isinstance(agent_id, str) and bool(agent_id)
         session_id = payload.get("session_id")
         prompt_hook = load_prompt_hook()
-        if prompt_hook.is_worker_session(session_id):
-            return None
+        if native or prompt_hook.is_worker_session(session_id):
+            return worker_patch_denial(payload, set() if native else prompt_hook.worker_surfaces(session_id))
         mode = prompt_hook.mode_state(session_id).get("mode")
         if mode == "organic":
             return None
@@ -1041,13 +1160,7 @@ def codex_patch_denial(payload):
         root = workspace_root(cwd)
         temp_roots = system_temp_roots()
         for target in targets:
-            # Codex PathUri::join removes dot segments before filesystem lookup.
-            absolute = Path(os.path.normpath(cwd / target))
-            paths = [absolute.resolve()]
-            if absolute.is_symlink():
-                # Deletes and moves can affect the link entry, not just its referent.
-                paths.append(absolute.parent.resolve() / absolute.name)
-            for path in paths:
+            for path in edit_paths(edit_target(cwd, target)):
                 decision = path_decision(workspace_spelling(path, root), root, temp_roots)
                 if decision == "deny":
                     return f"Parent edit denied for {target!r}. {delegate}"
@@ -1183,8 +1296,17 @@ def antigravity_edit_decision(payload, args):
     delegate = "Full delegation sends workspace changes to a bounded writer."
     target = None
     try:
+        agent_id = payload.get("agent_id")
+        native = isinstance(agent_id, str) and bool(agent_id)
         prompt_hook = load_prompt_hook()
-        if prompt_hook.is_worker_session(conversation):
+        worker = prompt_hook.is_worker_session(conversation)
+        if native or worker:
+            granted = set() if native else prompt_hook.worker_surfaces(conversation)
+            reason = worker_edit_denial([args.get("Path"), args.get("TargetFile")], payload, granted)
+            if reason:
+                return "deny", reason
+        # agent_id only adds the agent-config check; it does not exempt a call from the parent guard.
+        if worker:
             return None, None
         mode = prompt_hook.mode_state(conversation).get("mode")
         if mode == "organic":
@@ -1194,15 +1316,8 @@ def antigravity_edit_decision(payload, args):
         target = next((args[f] for f in ("Path", "TargetFile") if isinstance(args.get(f), str) and args[f]), None)
         if target is None:
             return "deny", f"Missing or invalid edit target. {delegate}"
-        workspaces = payload.get("workspacePaths")
-        workspaces = workspaces if isinstance(workspaces, list) else []
-        payload_cwd = payload.get("cwd")
-        cwd = Path(payload_cwd or (workspaces[0] if workspaces else os.getcwd()))
-        absolute = cwd / target
-        paths = [absolute.resolve()]
-        if absolute.is_symlink():
-            # The link entry itself changes on replace, not just its referent.
-            paths.append(absolute.parent.resolve() / absolute.name)
+        cwd, workspaces = edit_location(payload)
+        paths = edit_paths(edit_target(cwd, target))
         root = workspace_root(cwd, workspaces)
         temp_roots = system_temp_roots()
         decisions = [path_decision(workspace_spelling(path, root), root, temp_roots) for path in paths]

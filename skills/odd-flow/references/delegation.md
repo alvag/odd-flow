@@ -34,9 +34,17 @@ In Claude Code auto mode, when you add a path to a running writer's surface by m
 
 In Claude Code, Codex and Antigravity, `PreToolUse` checks that the surface is present and well-formed for supported writer launches, in either mode. It recognizes a writer by the `# Role: write` brief, not by the selected model or native agent type. For Codex 0.171.0, it checks native `spawn_agent` plaintext `message` and v1 text in `items`, and literal local Orca `task-create` and `worker-start` specs in `Bash`. Relative literal `--spec-file` paths use the hook's reported cwd. A `worker-start --task` references an existing task and does not recheck its spec. In Antigravity 1.5.16, it checks literal local Orca specs in `run_command` (`CommandLine`) and the `invoke_subagent` `Prompt` the same way, in either mode.
 
-The Codex launch check cannot validate opaque native payloads, non-text briefs, remote spec paths, or launches that do not reach these hooks. It does not evaluate shell expressions to recover a spec. Where no supported hook runs, the rule is prompt-only. To check a spec manually, run `python3 -I skills/odd-flow/scripts/surface.py check <spec-file>` from the plugin root. The hook does not constrain what the writer edits. After each writer returns, compare `git diff --name-only` (or the shadow status below) against its surface and reject out-of-surface edits.
+The Codex launch check cannot validate opaque native payloads, non-text briefs, remote spec paths, or launches that do not reach these hooks. It does not evaluate shell expressions to recover a spec. Where no supported hook runs, the rule is prompt-only. To check a spec manually, run `python3 -I skills/odd-flow/scripts/surface.py check <spec-file>` from the plugin root. The launch check does not constrain what the writer edits; the agent-config guard on agent hook and settings files is described below. After each writer returns, compare `git diff --name-only` (or the shadow status below) against its surface and reject out-of-surface edits.
 
 The separate [parent edit guard](mode-full-delegation.md#parent-edit-guard) checks `Edit`, `Write` and `NotebookEdit` in Claude Code full delegation, direct `apply_patch` in Codex full delegation and the Antigravity file-edit tools in full delegation. Neither guard covers `Bash` writes. See that section for how Claude Code Mode edits reach the guard and when an unrecognized Orca preamble leaves a worker classified as the parent.
+
+Workers may not edit agent hook and settings files by default. On the same edit tools, in either mode, `PreToolUse` denies a marked worker or native subagent these workspace paths, at any depth and in any letter case:
+
+- Claude Code: `.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json` and anything under `.claude/hooks/`, `.claude/agents/`, `.claude/skills/` or `.claude/commands/`;
+- Codex: `.codex/config.toml`, `.codex/hooks.json` and anything under `.codex/rules/`, `.codex/hooks/` or `.codex/agents/`;
+- Antigravity, under `.agents`, `.agent`, `_agents` or `_agent`: `hooks.json`, `mcp_config.json`, `plugins.json`, `skills.json`, `agents.json`, anything under `agents/` and anything inside a `plugins/<name>/` folder.
+
+A writer may write one only when its spec names that exact file under `## Allowed edit surfaces`; a glob, a directory or the repository root does not count. The main session names the file only when the person's request covers that change. The hook snapshots those names from the worker's first prompt, so a later prompt cannot add one, and an entry that resolves outside the worktree is ignored. Native subagents get no exception. Writes through `Bash` or `run_command` are not covered.
 
 ## Files outside the workspace
 
