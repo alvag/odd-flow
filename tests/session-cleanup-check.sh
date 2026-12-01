@@ -231,15 +231,20 @@ class SessionCleanupCheck(unittest.TestCase):
         cleanup = runpy.run_path(str(root / "scripts/session-start.py"))["cleanup_session_state"]
         load, real_open = runpy.run_path, os.open
         self.addCleanup(os.chdir, os.getcwd())
-        for number, data in enumerate((".", "./", "..", "/", "")):
+        for number, data in enumerate((".", "./", "..", "branch/child/..", "/", "")):
             with self.subTest(data=data):
                 outer = self.state / str(number) / "outer"
                 binding = record(self.bindings / "expired.json")
-                here, above = ([record(folder / bucket / key("expired"))
-                                for bucket in ("prompt-sessions", "session-modes")]
-                               for folder in (outer / "cwd", outer))
+                here, above, branch = ([record(folder / bucket / key("expired"))
+                                        for bucket in ("prompt-sessions", "session-modes")]
+                                       for folder in (outer / "cwd", outer, outer / "cwd" / "branch"))
+                (outer / "cwd" / "branch" / "child").mkdir()
                 os.chdir(outer / "cwd")
-                calls = []
+                calls, stamped, passed = [], [], []
+
+                def identity(fd):
+                    info = os.fstat(fd)
+                    return info.st_dev, info.st_ino
 
                 def spy(path, *args, **kwargs):
                     helpers = load(path, *args, **kwargs)
@@ -247,6 +252,7 @@ class SessionCleanupCheck(unittest.TestCase):
 
                     def spied(dirs, *prune_args, **prune_kwargs):
                         calls.append(dirs)
+                        passed.extend(identity(item[1]) for item in dirs if isinstance(item, tuple))
                         # The filesystem root is only recorded, never scanned for deletion.
                         return None if data == "/" else prune(dirs, *prune_args, **prune_kwargs)
 
@@ -254,18 +260,22 @@ class SessionCleanupCheck(unittest.TestCase):
                     return helpers
 
                 def scratch_stamp(path, flags, *args, **kwargs):
-                    if data == "/" and path == stamp_name:
-                        del kwargs["dir_fd"]
-                        path = outer / "root-stamp"
+                    if path == stamp_name:
+                        stamped.append(identity(kwargs["dir_fd"]))
+                        if data == "/":
+                            del kwargs["dir_fd"]
+                            path = outer / "root-stamp"
                     return real_open(path, flags, *args, **kwargs)
 
                 with patch.dict(os.environ, self.env, clear=True), \
                         patch.object(time, "monotonic", return_value=100.0), \
                         patch.object(runpy, "run_path", spy), patch.object(os, "open", scratch_stamp):
                     cleanup(data)
-                removed = [path for path in (binding, *here, *above) if not path.exists()]
-                expected = {"": [], "/": [], "..": [binding, *above]}.get(data, [binding])
+                removed = [path for path in (binding, *here, *above, *branch) if not path.exists()]
+                expected = {"": [], "/": [], "..": [binding, *above],
+                            "branch/child/..": [binding, *branch]}.get(data, [binding])
                 self.assertEqual(removed, expected)
+                self.assertEqual(passed, stamped if data.endswith("..") else [])
                 if data == "/":
                     self.assertEqual(calls, [["/"]])
 

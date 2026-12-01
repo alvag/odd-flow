@@ -195,8 +195,8 @@ def cleanup_session_state(data):
                     return
                 helpers = runpy.run_path(PROFILE_SCRIPT)
                 path = Path(data)
-                # Without a directory name, keep the path form: prune rejects "" and resolves "..".
-                target = data if path.name in ("", "..") else (path, directory)
+                # An empty name keeps the path form, which prune rejects instead of scanning cwd or root.
+                target = (path, directory) if path.name else data
                 helpers["prune_session_state"]([target], now - 30 * SECONDS_PER_DAY, deadline=deadline)
                 if time.monotonic() < deadline:
                     os.write(stamp, b"\n")
