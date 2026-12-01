@@ -340,7 +340,8 @@ def recorded_width(path):
             age = time.time() - os.fstat(record.fileno()).st_mtime
             if not 0 <= age <= 10 * 60:
                 return None
-            return int(record.read(16)), age
+            before, after = map(int, record.read(32).split())
+            return before, after, age
     except (OSError, ValueError):
         return None
 
@@ -431,15 +432,16 @@ def open_pane(args):
             result["reason"] = f"no split command for {role['agent']}"
             return result, role
         saved_cols = saved_age = None
-        # The parent TTY can lag after a split closes. With the parent alone in its tab, a fresh record
-        # (written before pane.py's own right split, trusted for 10 minutes) wins over a narrow measured width.
+        # The parent TTY can lag after a split closes. With the parent alone in its tab, a fresh record of the
+        # widths around pane.py's own right split (trusted for 10 minutes) wins over a narrow measured width
+        # only while the TTY still reads the post-split width. Any other narrow width wins over the record.
         if (
             target is None and parent_alone and args.cols is None
             and cols is not None and cols < min_cols
         ):
             recorded = recorded_width(width_path)
-            if recorded is not None and recorded[0] >= min_cols:
-                saved_cols, saved_age = recorded
+            if recorded is not None and recorded[0] >= min_cols and recorded[1] == cols:
+                saved_cols, _, saved_age = recorded
         direction = None
         if target:
             result.update(placement="split-below", target=target, reason="right column exists")
@@ -468,13 +470,15 @@ def open_pane(args):
             if orphan_leaf is None:
                 result["handle"] = handle
                 if direction == "vertical" and args.cols is None and cols is not None and cols >= min_cols:
+                    split_cols = parent_cols() if console_pids is None else parent_cols(console_pids)
                     try:
                         fd = os.open(
                             width_path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC | O_NOFOLLOW | O_NONBLOCK,
                             0o600,
                         )
                         with os.fdopen(fd, "w") as record:
-                            record.write(f"{cols}\n")
+                            if split_cols is not None:
+                                record.write(f"{cols}\n{split_cols}\n")
                     except OSError:
                         # The split already succeeded; a missing record must not hide its handle.
                         pass
