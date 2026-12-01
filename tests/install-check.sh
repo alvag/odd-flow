@@ -62,6 +62,22 @@ shown_claude=$(native "$claude")
 shown_codex_path=$(native "$codex_path")
 shown_agy=$(native "$agy")
 shown_checkout=$(native "$(CDPATH= cd -- "$root" && pwd -P)")
+quote=\'
+
+hint_path() {
+    if [[ -n "$windows" ]]; then
+        printf "'%s'" "${1//$quote/$quote$quote}"
+    elif [[ "$1" =~ ^[A-Za-z0-9_@%+=:,./-]+$ ]]; then
+        printf '%s' "$1"
+    else
+        printf "'%s'" "${1//$quote/$quote\"$quote\"$quote}"
+    fi
+}
+
+copy_checkout() {
+    copy_install "$1"
+    cp -R "$root/orca-plugin" "$root/orca-catalog.json" "$1/"
+}
 mkdir -p "$codex_install/.git" "$codex_install/skills/odd-flow/scripts/__pycache__" "$HOME/.odd-flow/worker-tokens"
 printf 'ignored\n' > "$codex_install/.git/config"
 printf 'ignored\n' > "$codex_install/untracked"
@@ -469,7 +485,7 @@ check human 0
 grep -Fx "Claude Code: in sync [$shown_claude] (odd-flow $version)" out
 grep -Fx "Codex: in sync [$shown_codex_path] (odd-flow $version)" out
 grep -Fx "Antigravity: in sync [$shown_agy] (odd-flow $version)" out
-! grep -F 'Hint: to reinstall for Antigravity' out || exit 1
+! grep -F 'Hint:' out || exit 1
 grep -Fx "ODD Flow Orca plugin [local.odd-flow-profiles]: in sync (ODD Flow Orca plugin $ORCA_VERSION; Orca status: running; source: folder)" out
 grep -F 'ignored' out
 grep -Fx 'Session state: 2 session binding(s), 1 prompt-hook record(s), 3 mode-notice record(s)' out
@@ -479,10 +495,70 @@ printf '\n' >> "$agy/hooks.json"
 check antigravity-drift 1 --json
 assert_json antigravity-drift
 check human-antigravity-drift 1
-grep -Fx "Hint: to reinstall for Antigravity, run \`agy plugin install \"$shown_checkout\"\`. "'On Windows, close Antigravity sessions and editors that have %USERPROFILE%\.gemini open first. If the rename fails with "Access is denied", the folder may still be in use.' out || {
+hint_tail='On Windows, close Antigravity sessions and editors that have %USERPROFILE%\.gemini open first. If the rename fails with "Access is denied", the folder may still be in use.'
+grep -Fx "Hint: to reinstall for Antigravity, run \`agy plugin install $(hint_path "$shown_checkout")\`. $hint_tail" out || {
     echo 'FAIL human-antigravity-drift: missing reinstall hint' >&2
     exit 1
 }
+
+quirky="$scratch/it${quote}s \$x \`y  z"
+copy_checkout "$quirky"
+shown_quirky=$(native "$(CDPATH= cd -- "$quirky" && pwd -P)")
+check_root=$(native "$quirky") check human-hint-quoting 1
+grep -Fx "Hint: to reinstall for Antigravity, run \`agy plugin install $(hint_path "$shown_quirky")\`. $hint_tail" out || {
+    echo 'FAIL human-hint-quoting: reinstall hint does not quote the checkout path' >&2
+    exit 1
+}
+
+format_dir="$scratch/format$(printf '\342\200\213')dir"
+copy_checkout "$format_dir"
+check_root=$(native "$format_dir") check human-hint-format-path 1
+grep -Fx "Hint: to reinstall for Antigravity, run \`agy plugin install <odd-flow checkout path>\`. $hint_tail" out || {
+    echo 'FAIL human-hint-format-path: expected the placeholder for a path with format characters' >&2
+    exit 1
+}
+
+unreadable_checkout="$scratch/unreadable-checkout"
+copy_checkout "$unreadable_checkout"
+rm -r "$unreadable_checkout/hooks"
+printf 'not a directory\n' > "$unreadable_checkout/hooks"
+check_root=$(native "$unreadable_checkout") check human-hint-unreadable-checkout 3
+grep -Fx 'Antigravity: unreadable (cannot read checkout files)' out
+grep -Fx 'Checkout: unreadable (cannot read checkout files)' out
+if grep -F 'Hint:' out; then
+    exit 1
+fi
+
+"$python" -I - "$root/skills/odd-flow/scripts/install_check.py" <<'PY'
+import os
+import runpy
+import sys
+from unittest.mock import patch
+
+shell_quoted_path = runpy.run_path(sys.argv[1])["shell_quoted_path"]
+placeholder = "<odd-flow checkout path>"
+cases = {
+    "posix": [
+        ("/tmp/odd-flow", "/tmp/odd-flow"),
+        ("/tmp/it's $x `y  z", "'/tmp/it'\"'\"'s $x `y  z'"),
+        ("/tmp/a\u200bb", placeholder),
+        ("/tmp/a\tb", placeholder),
+        ("/tmp/a\u00a0b", placeholder),
+    ],
+    "nt": [
+        ("C:\\odd-flow", "'C:\\odd-flow'"),
+        ("C:\\it's $x `y  z", "'C:\\it''s $x `y  z'"),
+        ("C:\\\u2018\u2019\u201a\u201b", "'C:\\\u2018\u2018\u2019\u2019\u201a\u201a\u201b\u201b'"),
+        ("C:\\a\u200bb", placeholder),
+        ("C:\\a\tb", placeholder),
+        ("C:\\a\u00a0b", placeholder),
+    ],
+}
+for name, pairs in cases.items():
+    with patch.object(os, "name", name):
+        for path, expected in pairs:
+            assert shell_quoted_path(path) == expected, (name, path, shell_quoted_path(path))
+PY
 cp "$root/hooks.json" "$agy/hooks.json"
 
 ORCA_EXTRA=',5,{"pluginKey":123,"version":"0.0.1","status":"running"}' check orca-malformed-entry 0 --json
@@ -648,7 +724,7 @@ mkdir "$agy/.antigravity-plugin/plugin.json"
 check unreadable 3 --json
 assert_json unreadable
 check human-antigravity-unreadable 3
-grep -F "Hint: to reinstall for Antigravity, run \`agy plugin install \"$shown_checkout\"\`." out || {
+grep -F "Hint: to reinstall for Antigravity, run \`agy plugin install $(hint_path "$shown_checkout")\`." out || {
     echo 'FAIL human-antigravity-unreadable: missing reinstall hint with checkout path' >&2
     exit 1
 }
