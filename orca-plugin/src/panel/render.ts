@@ -4,15 +4,12 @@ import {
   MODES,
   type Agent,
   type Attention,
-  type CurrentWork,
   type Dashboard,
   type FeatureDoc,
   type FeatureTask,
-  type GitSummary,
   type OddState,
   type ProfileList,
-  type State,
-  type WorkerRow
+  type State
 } from '../protocol'
 
 export type Feedback = { row: string; text: string; failed: boolean }
@@ -126,32 +123,6 @@ function statusTone(status: string, task = false): Tone {
   }
 }
 
-function orcaWorkBadge(status: string, working: boolean, needsYou = false): string {
-  if (needsYou) return badge('needs you', 'warning')
-  if (working) return badge('working', 'accent')
-  switch (status) {
-    case 'completed':
-    case 'succeeded':
-      return badge('done', 'success')
-    case 'failed':
-    case 'stopped':
-    case 'abandoned':
-    case 'lost':
-      return badge(status, 'danger')
-    case 'blocked':
-      return badge(status, 'warning')
-    default:
-      return badge(status, 'neutral')
-  }
-}
-
-function formatRunTime(start: number | null, end: number | null, active: boolean, now: number): string {
-  if (start === null) return 'Time unavailable'
-  if (active) return renderLiveTime(start, now)
-  if (end !== null) return escapeHtml(`took ${elapsed(start, end)}`)
-  return 'Time unavailable'
-}
-
 type CalloutItem = Attention & { sessionKey: string; sessionTitle: string }
 
 function renderAttention(items: CalloutItem[], now: number, multiSession: boolean): string {
@@ -243,86 +214,14 @@ function renderTaskLine(task: FeatureTask): string {
   return `<div class="it"><div class="l1">${badge(label, statusTone(task.status, true))}<span class="${textClass}">${escapeHtml(task.id)} · ${escapeHtml(task.work)}</span></div></div>`
 }
 
-function renderCurrentWork(current: CurrentWork, git: GitSummary | null, now: number): string {
-  const tasksHtml = current.tasks
-    .map((task) => {
-      const working = task.status === 'dispatched'
-      const time = formatRunTime(task.startedAt, task.endedAt, working, now)
-      return `<div class="it"><div class="l1">${orcaWorkBadge(task.status, working)}<span class="t">${escapeHtml(task.title)}</span></div><div class="l2">${time}</div></div>`
-    })
-    .join('')
-  const lastResult = current.lastResult
-    ? `<div class="sum"><strong>Last result</strong> · ${escapeHtml(current.lastResult.title)}<br>${escapeHtml(current.lastResult.subject)}</div>`
-    : ''
-  const gitHtml = git ? renderGitLine(git, now) : ''
-  return [
-    '<h4>Current work</h4>',
-    '<div class="cd">',
-    `<div class="row"><strong>${escapeHtml(current.objective)}</strong></div>`,
-    '<div class="mu">No feature document</div>',
-    tasksHtml,
-    lastResult,
-    gitHtml,
-    '</div>'
-  ].join('')
-}
-
-function renderGitLine(git: GitSummary, now: number): string {
-  const branch = git.branch ?? 'Detached HEAD'
-  const files = `${git.changedFiles} changed ${git.changedFiles === 1 ? 'file' : 'files'}`
-  const commit = git.lastCommit ? ` · ${escapeHtml(git.lastCommit.hash)} · ${renderLiveTime(git.lastCommit.at, now)} ago` : ''
-  return `<div class="mu git-line">⎇ ${escapeHtml(branch)} · ${escapeHtml(files)}${commit}</div>`
-}
-
 function renderWorkSection(dashboard: Dashboard, id: string, ui: RenderUi): string {
-  const { feature, current, git, errors } = dashboard
+  const { feature, errors } = dashboard
   if (errors.workspace) return `<div class="mu">${escapeHtml(errors.workspace)}</div>`
-  if (!feature && !current && !git && !errors.feature && !errors.git) return ''
+  if (!feature && !errors.feature) return ''
   const parts: string[] = []
   if (errors.feature) parts.push(`<div class="error-text" data-tone="danger">${escapeHtml(errors.feature)}</div>`)
-  if (feature) {
-    parts.push(renderFeature(feature, id, ui.expanded))
-  } else if (current) {
-    parts.push(renderCurrentWork(current, errors.git ? null : git, ui.now))
-  }
-  if (errors.git) parts.push(`<div class="error-text" data-tone="danger">${escapeHtml(errors.git)}</div>`)
-  if (!feature && !current && git) parts.push(renderGitLine(git, ui.now))
+  if (feature) parts.push(renderFeature(feature, id, ui.expanded))
   return parts.join('')
-}
-
-function renderWorkerLine(worker: WorkerRow, now: number): string {
-  const time = formatRunTime(worker.startedAt, worker.endedAt, worker.active, now)
-  const line2 = worker.agent ? `${escapeHtml(worker.agent)} · ${time}` : time
-  return [
-    '<div class="it">',
-    `<div class="l1">${orcaWorkBadge(worker.state, worker.active, worker.active && worker.needsYou)}<span class="t">${escapeHtml(worker.title)}</span></div>`,
-    `<div class="l2">${line2}</div>`,
-    '</div>'
-  ].join('')
-}
-
-function renderWorkersSection(dashboard: Dashboard, id: string, ui: RenderUi): string {
-  const { workers, errors } = dashboard
-  if (!workers.length && !errors.workers) return ''
-  const active = workers.filter((worker) => worker.active)
-  const finished = workers.filter((worker) => !worker.active)
-  const visible = [...active, ...finished.slice(0, 3)]
-  const earlier = finished.slice(3)
-  const key = `workers:${id}`
-  const openAttr = ui.expanded?.has(key) ? ' open' : ''
-  const earlierHtml =
-    earlier.length > 0
-      ? `<details data-fold="${escapeHtml(key)}"${openAttr}><summary class="fold">${earlier.length} finished earlier</summary>${earlier.map((w) => renderWorkerLine(w, ui.now)).join('')}</details>`
-      : ''
-
-  return [
-    `<h4><span>Workers</span><span>${active.length} active</span></h4>`,
-    '<div class="cd">',
-    errors.workers ? `<div class="error-text" data-tone="danger">${escapeHtml(errors.workers)}</div>` : '',
-    visible.map((w) => renderWorkerLine(w, ui.now)).join(''),
-    earlierHtml,
-    '</div>'
-  ].join('')
 }
 
 function renderSessionCard(
@@ -398,8 +297,6 @@ export function render(state: State | null, ui: RenderUi): string {
   }
 
   const profiles = typeof state.profiles === 'object' && state.profiles !== null ? state.profiles.profiles : []
-  const dashboards = Object.values(state.dashboards ?? {})
-  const hasWorkerDashboards = dashboards.length > 0 && dashboards.every(({ errors }) => !errors.workers)
 
   const topErrors = [
     'error' in state.script ? `<div class="error-text" data-tone="danger">${escapeHtml(state.script.error)}</div>` : '',
@@ -428,13 +325,10 @@ export function render(state: State | null, ui: RenderUi): string {
   const sessions = indexed.filter(({ row }) => !row.isWorker)
 
   if (sessions.length === 0) {
-    const workerFallbacks = hasWorkerDashboards
-      ? ''
-      : indexed
-          .map(({ row, title }) => `<div class="worker-fallback">${escapeHtml(title)} — ${escapeHtml(row.agent ?? 'unknown')} — ${escapeHtml(row.state)}</div>`)
-          .join('')
-    const empty = workerFallbacks || '<div class="empty-state">No agents in the focused workspace</div>'
-    return `<div class="pn">${header}${topErrors}${empty}</div>`
+    const workerFallbacks = indexed
+      .map(({ row, title }) => `<div class="worker-fallback">${escapeHtml(title)} — ${escapeHtml(row.agent ?? 'unknown')} — ${escapeHtml(row.state)}</div>`)
+      .join('')
+    return `<div class="pn">${header}${topErrors}${workerFallbacks}</div>`
   }
 
   const multiSession = sessions.length > 1
@@ -471,8 +365,7 @@ export function render(state: State | null, ui: RenderUi): string {
     selectorHtml,
     renderAttention(allAttention, ui.now, multiSession),
     renderSessionCard(chosen.row, chosen.id, chosen.title, profiles, target, ui),
-    dashboard ? renderWorkSection(dashboard, chosen.id, ui) : '',
-    dashboard ? renderWorkersSection(dashboard, chosen.id, ui) : ''
+    dashboard ? renderWorkSection(dashboard, chosen.id, ui) : ''
   ].join('')
 
   return `<div class="pn">${header}${topErrors}${body}</div>`

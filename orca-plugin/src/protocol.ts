@@ -59,22 +59,12 @@ export type WorkerRow = {
   startedAt: number | null
   endedAt: number | null
 }
-export type CurrentWork = {
-  objective: string
-  startedAt: number | null
-  tasks: { title: string; status: string; startedAt: number | null; endedAt: number | null }[]
-  lastResult: { title: string; subject: string } | null
-}
-export type GitSummary = { branch: string | null; changedFiles: number; lastCommit: { hash: string; at: number } | null }
 export type Attention = { label: string; since: number | null }
 export type Dashboard = {
   terminalId: string
   attention: Attention[]
   feature: FeatureDoc | null
-  current: CurrentWork | null
-  git: GitSummary | null
-  workers: WorkerRow[]
-  errors: Partial<Record<'workers' | 'feature' | 'git' | 'workspace', string>>
+  errors: Partial<Record<'feature' | 'workspace', string>>
 }
 
 export type State = {

@@ -303,23 +303,18 @@ If Orca rate limits a refresh, the panel keeps showing the last state.
 session (whose tasks most recently cite it), or an unowned document on the
 current branch as a fallback, with completed tasks folded. Hidden runs do not
 establish document ownership, but the branch fallback can still show their
-documents. Without a matching feature document, **Current work** shows the
-newest visible Orca run for that coordinator, its tasks, and the latest result.
-A run is finished when its tasks and workers have loaded, every task has a
-completion timestamp, and there are no active dispatches. The panel hides
-finished runs when the newest of the run's creation time and its tasks'
+documents. When there is no matching feature document, the panel leaves that
+space empty. A run is finished when its tasks and workers have loaded, every
+task has a completion timestamp, and there are no active dispatches. The panel
+hides finished runs when the newest of the run's creation time and its tasks'
 creation and completion times is more than 12 hours old.
 When Orca reports a different session ID on the same terminal, the panel uses
-the last sighting of the old ID as the cutoff. **Current work** hides finished
-runs created before that second, and **Workers** hides finished dispatches
-whose tasks were created before it. Earlier tasks no longer claim feature
-documents once they finish and have no active dispatch. Work created in the
-same second stays eligible. The plugin keeps the cutoff only in memory: a
-restart clears it, but the 12-hour rule still applies.
-
-**Current work** also shows a Git summary;
-when there is no feature document or run, only the Git summary appears. If the
-workspace path is unavailable, the panel shows a note rather than guessing.
+the last sighting of the old ID as the cutoff. Earlier tasks no longer claim
+feature documents once they finish and have no active dispatch; **Needs you**
+still surfaces active workers regardless of when they started. Work created in
+the same second stays eligible. The plugin keeps the cutoff only in memory: a
+restart clears it, but the 12-hour rule still applies. If the workspace path is
+unavailable, the panel shows a note rather than guessing.
 
 The controls below require a non-worker session with a session ID. A live
 check confirmed only for Claude that Orca reports the same session ID that
@@ -340,12 +335,6 @@ session gets a one-time notice when the effective mode differs from the last
 recorded mode. The notice tells the agent that the previous mode's rules no
 longer apply. Switching does not interrupt a running turn or change an
 already launched worker.
-
-**Workers** shows the coordinator's dispatches, active first. It excludes
-dispatches from runs hidden by the 12-hour rule. Each worker
-has a status badge and a one-line title, followed by its agent/model and live
-elapsed time or final duration. Finished workers beyond the newest three are
-folded. Worker rows have no profile details or controls.
 
 Without a dispatch dashboard, worker agent rows fall back to a title line
 using the task title or, when absent, the terminal title. Orca can leave

@@ -1,11 +1,10 @@
 import { assert, test } from 'orca/testing'
 import { attentionItems, workerRows } from '../dashboard'
-import type { Agent, Dashboard, State, WorkerRow } from '../protocol'
+import type { Agent, Dashboard, State } from '../protocol'
 import { render, type RenderUi } from './render'
 
 const started = Date.UTC(2026, 10, 25, 15, 56)
 const now = started + 120_000
-const git = { branch: 'feat/dashboard', changedFiles: 2, lastCommit: { hash: 'abc1234', at: started } }
 
 function ui(overrides: Partial<RenderUi> = {}): RenderUi {
   return {
@@ -70,9 +69,6 @@ function dashboardFixture(overrides: Partial<Dashboard> = {}, state: Agent['stat
         terminalId: 'coordinator',
         attention: [],
         feature: null,
-        current: null,
-        git: null,
-        workers: [],
         errors: {},
         ...overrides
       }
@@ -169,7 +165,7 @@ test('shows the upgrade instructions without disabling Mode or Reset to defaults
   assert.ok(!/data-action="clear"[^>]*disabled/.test(html), 'reset button should stay enabled')
 })
 
-test('renders worker fallback rows without controls and hides them when dashboards succeed', () => {
+test('renders worker fallback rows without controls', () => {
   const workerOnly = render(
     {
       script: { path: '/settings/profile.py', source: 'profileScript setting' },
@@ -282,7 +278,6 @@ test('disables all controls while pending', () => {
 test('renders feature tasks with progress bar and folded done tasks', () => {
   const html = render(
     dashboardFixture({
-      git,
       feature: {
         title: 'Build a dashboard',
         path: 'odd/tasks/dashboard.md',
@@ -308,71 +303,6 @@ test('renders feature tasks with progress bar and folded done tasks', () => {
   assert.match(html, /Land the data layer/)
 })
 
-test('renders current work without a feature document and git-only fallback', () => {
-  const currentHtml = render(
-    dashboardFixture({
-      git,
-      current: {
-        objective: 'Review the panel',
-        startedAt: started,
-        tasks: [
-          { title: 'Collect evidence', status: 'completed', startedAt: started, endedAt: started + 120_000 },
-          { title: 'Inspect the panel', status: 'dispatched', startedAt: started + 60_000, endedAt: null }
-        ],
-        lastResult: { title: 'Collect evidence', subject: 'Evidence collected' }
-      }
-    }),
-    ui()
-  )
-  assert.match(currentHtml, /Current work/)
-  assert.match(currentHtml, /Review the panel/)
-  assert.match(currentHtml, /No feature document/)
-  assert.match(currentHtml, /badge-success[^>]*>done</)
-  assert.match(currentHtml, /badge-accent[^>]*>working</)
-  assert.match(currentHtml, /took 2m/)
-  assert.match(currentHtml, /1m/)
-  assert.match(currentHtml, /Last result/)
-  assert.match(currentHtml, /Evidence collected/)
-  assert.match(currentHtml, /feat\/dashboard · 2 changed files · abc1234 · <span[^>]*>2m<\/span> ago/)
-
-  const gitOnly = render(dashboardFixture({ git }), ui())
-  assert.match(gitOnly, /feat\/dashboard · 2 changed files · abc1234/)
-  assert.ok(!/Feature tasks/.test(gitOnly), 'git-only view must not show Feature tasks')
-  assert.ok(!/Current work/.test(gitOnly), 'git-only view must not show Current work')
-  assert.ok(!/Workers/.test(gitOnly), 'git-only view must not show Workers')
-})
-
-test('renders two-line worker rows, badge tones, and folded finished workers', () => {
-  const active: WorkerRow = {
-    dispatchId: 'active',
-    title: 'Long title for the active worker',
-    agent: 'codex/gpt-6-luna',
-    state: 'ready',
-    active: true,
-    needsYou: true,
-    startedAt: started + 60_000,
-    endedAt: null
-  }
-  const finished: WorkerRow[] = Array.from({ length: 4 }, (_, index) => ({
-    ...active,
-    dispatchId: String(index),
-    title: `Finished ${index + 1}`,
-    agent: null,
-    state: 'succeeded',
-    active: false,
-    needsYou: false,
-    startedAt: started,
-    endedAt: started + 120_000
-  }))
-  const html = render(dashboardFixture({ workers: [active, ...finished] }), ui())
-  assert.match(html, /Workers/)
-  assert.match(html, /1 active/)
-  assert.match(html, /badge-warning[^>]*>needs you</)
-  assert.match(html, /codex\/gpt-6-luna · <span[^>]*>1m<\/span>/)
-  assert.match(html, /took 2m/)
-  assert.match(html, /1 finished earlier/)
-})
-
 test('lists a waiting worker but not working or done workers in Needs you', () => {
   const states = ['waiting', 'working', 'done'] as const
   const { workers } = workerRows({
@@ -388,30 +318,50 @@ test('lists a waiting worker but not working or done workers in Needs you', () =
     runs: [],
     hidden: { runs: new Set() }
   })
-  const state = dashboardFixture({ workers })
+  const state = dashboardFixture()
   state.dashboards!.coordinator.attention = attentionItems(state.agents[0], workers)
 
   const html = render(state, ui())
   assert.match(html, /Needs you<\/div><div class="callout-item">Worker waiting · <span[^>]*>5s<\/span><\/div><\/div>/)
-  assert.match(html, /badge-warning">needs you<\/span><span class="t">Worker waiting<\/span>/)
-  assert.match(html, /Worker working/)
-  assert.match(html, /Worker done/)
+  assert.ok(!/Worker working/.test(html), 'working worker must not be listed')
+  assert.ok(!/Worker done/.test(html), 'done worker must not be listed')
+})
+
+test('renders Needs you for a waiting worker without Current work, Workers, or Git summary', () => {
+  const { workers } = workerRows({
+    dispatches: [{ dispatchId: 'w1', taskId: 'w1', state: 'running', terminal: 'w1', workspace: 'workspace' }],
+    tasks: [{
+      id: 'w1', task_title: 'Worker waiting', status: 'dispatched', created_at: new Date(started).toISOString(),
+      completed_at: null, created_by_terminal_handle: 'coordinator', run_id: null, result: null
+    }],
+    agents: [{ state: 'waiting', terminalId: 'w1', title: null, agent: null, sessionId: null, stateStartedAt: now - 5000 }],
+    coordinator: 'coordinator',
+    runs: [],
+    hidden: { runs: new Set() }
+  })
+  const state = dashboardFixture()
+  state.dashboards!.coordinator.attention = attentionItems(state.agents[0], workers)
+  const html = render(state, ui())
+  assert.match(html, /Needs you<\/div><div class="callout-item">Worker waiting · <span[^>]*>5s<\/span><\/div><\/div>/)
+  assert.ok(!/<h4>Feature tasks<\/h4>/.test(html), 'empty space must be left when there is no feature document')
+  assert.ok(!/Current work/.test(html), 'panel must not render a Current work section')
+  assert.ok(!/Workers/.test(html), 'panel must not render a Workers section')
+  assert.ok(!/git-line|changed file|No feature document/.test(html), 'panel must not render a Git line or No feature document placeholder')
 })
 
 test('shows section errors without hiding other sections', () => {
   const html = render(
     dashboardFixture({
-      git,
+      attention: [{ label: 'Worker blocked', since: started }],
       errors: {
-        feature: 'Could not read feature documents.',
-        workers: 'Could not load all Orca work.'
+        feature: 'Could not read feature documents.'
       }
     }),
     ui()
   )
+  assert.match(html, /Needs you<\/div><div class="callout-item">Worker blocked/)
+  assert.match(html, /<h4>Session<\/h4>/)
   assert.match(html, /data-tone="danger">Could not read feature documents\.</)
-  assert.match(html, /data-tone="danger">Could not load all Orca work\.</)
-  assert.match(html, /feat\/dashboard · 2 changed files · abc1234/)
 })
 
 test('escapes untrusted strings from State before inserting into HTML', () => {
@@ -424,19 +374,7 @@ test('escapes untrusted strings from State before inserting into HTML', () => {
         path: 'odd/tasks/x.md',
         branch: xss,
         tasks: [{ id: 'T1', status: 'pending', work: xss }]
-      },
-      workers: [
-        {
-          dispatchId: 'd1',
-          title: xss,
-          agent: xss,
-          state: 'running',
-          active: true,
-          needsYou: false,
-          startedAt: started,
-          endedAt: null
-        }
-      ]
+      }
     }),
     ui({ error: null })
   )
@@ -530,27 +468,18 @@ function multiSessionState(): State {
         terminalId: 't1',
         attention: [{ label: 'Session one blocked', since: started }],
         feature: { title: 'Feature Alpha', path: 'odd/tasks/a.md', branch: 'feat/a', tasks: [] },
-        current: null,
-        git: null,
-        workers: [{ dispatchId: 'd1', title: 'Worker Alpha', agent: 'codex/m', state: 'running', active: true, needsYou: false, startedAt: started, endedAt: null }],
         errors: {}
       },
       t2: {
         terminalId: 't2',
         attention: [{ label: 'Worker Beta needs you', since: started + 10_000 }],
         feature: { title: 'Feature Beta', path: 'odd/tasks/b.md', branch: 'feat/b', tasks: [] },
-        current: null,
-        git: null,
-        workers: [{ dispatchId: 'd2', title: 'Worker Beta', agent: 'claude/m', state: 'running', active: true, needsYou: true, startedAt: started, endedAt: null }],
         errors: {}
       },
       t3: {
         terminalId: 't3',
         attention: [],
         feature: { title: 'Feature Gamma', path: 'odd/tasks/g.md', branch: 'feat/g', tasks: [] },
-        current: null,
-        git: null,
-        workers: [{ dispatchId: 'd3', title: 'Worker Gamma', agent: 'codex/m', state: 'running', active: true, needsYou: false, startedAt: started, endedAt: null }],
         errors: {}
       }
     }
@@ -592,14 +521,11 @@ test('S15: renders only the chosen session content while keeping attention for a
   const html = render(multiSessionState(), ui())
   assert.match(html, /class="session-title">Gamma<\/strong>/)
   assert.match(html, /Feature Gamma/)
-  assert.match(html, /Worker Gamma/)
 
   assert.ok(!/class="session-title">Alpha<\/strong>/.test(html), 'Alpha session title must be hidden')
   assert.ok(!/class="session-title">Beta<\/strong>/.test(html), 'Beta session title must be hidden')
   assert.ok(!/Feature Alpha/.test(html), 'Alpha feature must be hidden')
   assert.ok(!/Feature Beta/.test(html), 'Beta feature must be hidden')
-  assert.ok(!/Worker Alpha/.test(html), 'Alpha worker must be hidden')
-  assert.ok(!/class="t">Worker Beta</.test(html), 'Beta worker must be hidden')
 
   assert.match(html, /class="callout"/)
   assert.match(html, /Alpha: Session one blocked/)

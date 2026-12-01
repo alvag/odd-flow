@@ -339,34 +339,12 @@ select:disabled {
   min-width: 0;
 }
 
-.l2 {
-  color: var(--orca-muted-foreground, #a1a1aa);
-  font-size: 12px;
-  padding-left: 2px;
-  margin-top: 2px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.sum {
-  background: var(--orca-muted, #26262b);
-  border-radius: 6px;
-  padding: 6px 8px;
-  font-size: 12px;
-  margin-top: 6px;
-}
-
 .fold {
   color: var(--orca-muted-foreground, #a1a1aa);
   font-size: 12px;
   padding: 4px 0;
   cursor: pointer;
   user-select: none;
-}
-
-.git-line {
-  margin-top: 6px;
 }
 
 .worker-fallback {
