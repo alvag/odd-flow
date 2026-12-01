@@ -59,8 +59,10 @@ case "$1 $2" in
 esac
 SH
 chmod +x "$T/bin/orca"
+orca_cli="$T/bin/orca"
 if [[ -n "$windows" ]]; then
   printf '@"%s" "%s" %%*\r\n' "$(cygpath -w "$(command -v sh)")" "$(cygpath -w "$T/bin/orca")" >"$T/bin/orca.cmd"
+  orca_cli="$T/bin/orca.cmd"
 fi
 
 cat >"$T/profiles.json" <<'JSON'
@@ -174,7 +176,7 @@ check_nz "spec.py rejects body starting with # Role:" "$ec" "$out" "# Role:"
 run_pane() {
   env -i HOME="$T" USERPROFILE="$T" PATH="$T/bin:$PATH" TMPDIR="$T" TEMP="$T" TMP="$T" \
     ODD_FLOW_HOME="$T" ORCA_TERMINAL_HANDLE="term_parent" \
-    ORCA_CALLS="$T/orca.calls" ORCA_FORBID="${ORCA_FORBID:-0}" \
+    ORCA_CLI_COMMAND="$orca_cli" ORCA_CALLS="$T/orca.calls" ORCA_FORBID="${ORCA_FORBID:-0}" \
     python3 -I "$PANE_SCRIPT" open "$@" 2>&1
 }
 
