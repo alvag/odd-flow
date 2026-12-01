@@ -3,6 +3,7 @@
 # full delegation session, and organic mode keeps every rule it had.
 set -u
 R="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+. "$R/tests/sha256.sh"
 S="$R/skills/odd-flow"
 T=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX") || exit 1
 trap 'rm -rf -- "$T"' EXIT
@@ -21,7 +22,7 @@ hook() { # script, payload, env...
 ctx() { python3 -I -X utf8 -c 'import json,sys; d=sys.stdin.read(); print(json.loads(d)["hookSpecificOutput"]["additionalContext"] if d.strip() else "")' | tr -d '\r'; }
 
 # --- organic keeps its expected core block and routing ---
-[[ "$(tr -d '\r' < "$S/assets/core-block.md" | shasum -a 256 | cut -d' ' -f1)" == "756ae4197f05b43432b44c8f1f9577f1b0bc25143ac116f45f116921f148b8a7" ]] \
+[[ "$(tr -d '\r' < "$S/assets/core-block.md" | sha256)" == "756ae4197f05b43432b44c8f1f9577f1b0bc25143ac116f45f116921f148b8a7" ]] \
   && ok "organic core block matches expected bytes" || ko "organic core block matches expected bytes"
 
 out=$(hook session-start.py '{"source":"startup","session_id":"s1"}' ODD_PROFILE=B | ctx)
@@ -83,7 +84,7 @@ has "per-turn line keeps parent writes to the closed list" "The parent coordinat
 full_line="$out"
 data="$T/claude-data"
 sid='{"session_id":"claude-switch","prompt":"hi"}'
-marker="$data/session-modes/$(printf claude-switch | shasum -a 256 | cut -d' ' -f1)"
+marker="$data/session-modes/$(printf claude-switch | sha256)"
 switch_line='odd-flow mode changed to organic (session (CLAUDE_CODE_SESSION_ID)); the session-start full-delegation rules no longer apply. Rules: skills/odd-flow/references/mode-organic.md.'
 recorded=true
 for source in startup resume clear compact; do

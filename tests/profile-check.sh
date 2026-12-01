@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
 # Behavioral checks for odd-flow scripts/profile.py, run against isolated state.
 set -u
-if command -v shasum >/dev/null 2>&1; then sha256=(shasum -a 256)
-elif command -v sha256sum >/dev/null 2>&1; then sha256=(sha256sum)
-else echo "FAIL profile-check: neither shasum nor sha256sum found"; exit 1
-fi
+. "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/sha256.sh"
 P="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/skills/odd-flow/scripts/profile.py"
 EX="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/skills/odd-flow/assets/profiles.example.json"
 T=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX") || exit 1
@@ -177,10 +174,10 @@ else
   pass=$((pass+1)); echo "PASS show does not list review-second"
 fi
 printf '%s\n' '{"review-second":{"effort":"low"}}' > "$T/bad.json"
-before=$("${sha256[@]}" < "$T/profiles.json")
+before=$(sha256 < "$T/profiles.json")
 ARGS="save BADS --roles-file $T/bad.json --yes"; out=$(run CLAUDE_CODE_SESSION_ID=s1); ec=$?
 expect "review-second effort requires model" "role 'review-second': 'effort' requires 'model'" "$out" 2 $ec
-after=$("${sha256[@]}" < "$T/profiles.json")
+after=$(sha256 < "$T/profiles.json")
 expect "rejected save leaves file unchanged" "$before" "$after" 0 0
 cp "$EX" "$T/profiles.json"
 
