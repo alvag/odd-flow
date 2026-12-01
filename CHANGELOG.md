@@ -15,7 +15,9 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 - Writers and native subagents can no longer run workspace-scoped destructive Git commands, package installs, database migrations, or repository-wide formatters, nor read secret files or another user's home through shell tools (`Bash`, `PowerShell`, `run_command`), unless the worker's first prompt grants the exact command under `## Verification` or exact file under `## Allowed edit surfaces`. Parent, unmarked, and non-writer worker sessions stay exempt (#187).
 
-- Workers and native subagents can no longer edit agent hook and settings files of Claude Code, Codex or Antigravity through the guarded edit tools, in either mode. A worker may edit one only when its first prompt names that exact file under `## Allowed edit surfaces`; native subagents get no exception, and `Bash` and `run_command` writes are not covered. See [Allowed edit surfaces](skills/odd-flow/references/delegation.md#allowed-edit-surfaces).
+- `skills/odd-flow/scripts/surface.py` adds `snapshot` and `agent-config` subcommands (sharing `AGENT_CONFIG` with `scripts/pre-tool-use.py`) so the parent can capture protected agent-config state outside the workspace before launching a writer and reject post-run shell writes (`Bash`, `run_command`), deletions, or symlink swaps to ungranted protected paths.
+
+- Workers and native subagents can no longer edit agent hook and settings files of Claude Code, Codex or Antigravity through the guarded edit tools, in either mode. A worker may edit one only when its first prompt names that exact file under `## Allowed edit surfaces`; native subagents get no exception, and the parent's post-run `surface.py agent-config` check catches `Bash` and `run_command` writes. See [Allowed edit surfaces](skills/odd-flow/references/delegation.md#allowed-edit-surfaces).
 
 - `skills/odd-flow/references/escalation.md` sets what the main session settles itself and what goes to the person. The main session answers worker permission prompts with Orca's `orchestration approve` and `deny`, never with pane keystrokes; approval needs the Orca setting "Let coordinators approve worker permission prompts". Verified with a Claude Code worker on macOS only.
 
@@ -44,6 +46,12 @@ separately; see the [compatibility table](docs/compatibility.md).
 - The Antigravity docs now record that a hook `auto_approve` or `permissionOverrides` does not reliably skip Auto mode's prompt for `orca orchestration` commands re-run outside the macOS sandbox, so the user allow rule remains the fix (#85).
 
 ### Fixed
+
+- `tests/orca-catalog-check.sh` now reads both `orca-catalog.json` and `orca-plugin/` from the working tree (comparing working-tree, staged, and untracked plugin changes against the newest release commit) and requires releases to be listed newest first by SemVer precedence (equal-precedence build-metadata variants remain rejected as duplicates). `tests/orca-catalog-paths-check.sh` now skips with exit 77 in shallow clones, and `orca-plugin/README.md` notes `orca plugin catalog list --json` for finding the catalog ID (#43).
+
+- The bounded SessionStart session-state cleanup no longer restarts at the first folder on every start (#28). When live entries use up its 1 s budget, it leaves a `budget:<n>` cursor in `session-cleanup.stamp`, adds one line to the SessionStart context saying the cleanup stopped at its budget, and the next start resumes at the next folder without waiting for the daily window. A finished run still writes the same stamp and adds nothing to the context.
+- A failing `profile.py` load in the SessionStart cleanup no longer retries silently on every start (#28). The hook writes `load-error` to `session-cleanup.stamp`, adds one line to the SessionStart context saying the cleanup was skipped, and retries after the usual 24 h window; on Windows, where the stamp cannot be opened without `profile.py`, it adds the line on every start. SessionStart still exits 0 with empty stderr.
+- Plugin data discovery reports each failing entry by path instead of one error per root, caps the reports per root, and adds a line with the number of suppressed errors, so a flood of one error cannot hide a later, different one (#28).
 
 - `tests/role-prompts-check.sh` now passes on Markdown checked out with CRLF line endings (for example Windows with `core.autocrlf=true` under WSL bash) by stripping `\r` before matching headings in `delegation.md` (#197).
 

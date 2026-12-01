@@ -108,18 +108,19 @@ FILE_TOOL_HINT = ("write files with the file tool instead of a heredoc or Set-Co
 NESTED_SHELL_ERROR = ("cannot parse the orchestration launch inside a nested shell; "
                       f"run orca orchestration directly without a nested shell; {FILE_TOOL_HINT}")
 DYNAMIC_VERB_HINT = "write the literal orchestration verb instead of an expansion or substitution"
-# Workspace files that decide what an agent runs, loads or may do, matched casefolded at any depth.
-AGENT_CONFIG_PATTERNS = (
-    # Claude Code: settings and MCP files register hooks, permissions and servers; the folders hold what it runs or loads.
-    r"\.claude/(?:settings(?:\.local)?\.json\Z|(?:hooks|agents|skills|commands)/)",
-    r"\.mcp\.json\Z",
-    # Codex: configuration and hooks run commands; rules and agents change what it may do and run.
-    r"\.codex/(?:(?:config\.toml|hooks\.json)\Z|(?:rules|hooks|agents)/)",
-    # Antigravity, in each customization root: registrations, agents and plugin folders. Files directly in plugins/ stay open.
-    r"(?:\.agents|\.agent|_agents|_agent)/"
-    r"(?:(?:hooks|mcp_config|plugins|skills|agents)\.json\Z|agents/|plugins/[^/]+/)",
-)
-AGENT_CONFIG = re.compile(rf"(?:\A|/)(?:{'|'.join(AGENT_CONFIG_PATTERNS)})")
+try:
+    sys.dont_write_bytecode = True
+    _surface_path = (
+        SURFACE_SCRIPT if SURFACE_SCRIPT.is_file()
+        else Path(__file__).resolve().parents[1] / "skills" / "odd-flow" / "scripts" / "surface.py"
+    )
+    _surface_spec = importlib.util.spec_from_file_location("odd_flow_surface", _surface_path)
+    _surface_mod = importlib.util.module_from_spec(_surface_spec)
+    _surface_spec.loader.exec_module(_surface_mod)
+    AGENT_CONFIG = _surface_mod.AGENT_CONFIG
+except Exception:
+    # Fail closed if surface.py cannot be loaded so protected paths remain denied.
+    AGENT_CONFIG = re.compile(r"")
 PATCH_HEADER = re.compile(r"\*\*\* (Add|Delete|Update) File: (.+)", re.DOTALL)
 # Match Rust str::trim, not Python's extra ASCII record separators.
 PATCH_WHITESPACE = " \t\n\r\v\f\x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"

@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import sys
 import time
@@ -21,6 +22,9 @@ root, scratch = map(Path, sys.argv[1:])
 sys.argv[1:] = []
 day = 86400
 stamp_name = "session-cleanup.stamp"
+budget_note = ("odd-flow: session-state cleanup stopped at its time budget; "
+               "it resumes from the next folder on the next start.")
+load_error_note = "odd-flow: session-state cleanup skipped because profile.py failed to load."
 
 
 def record(path, age=31):
@@ -37,6 +41,10 @@ def set_age(path, days):
 
 def key(session):
     return hashlib.sha256(session.encode("ascii")).hexdigest()
+
+
+def context(result):
+    return json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
 
 
 class SessionCleanupCheck(unittest.TestCase):
@@ -123,7 +131,7 @@ class SessionCleanupCheck(unittest.TestCase):
         self.assertLess(stamp.stat().st_mtime, future)
         self.assertLess(time.time() - stamp.stat().st_mtime, day)
 
-    def test_budget_exhaustion_leaves_stamp_stale_and_resumes(self):
+    def test_budget_exhaustion_leaves_a_resume_cursor_and_resumes(self):
         expired = [record(self.data / "prompt-sessions" / key(session))
                    for session in ("first", "second")]
         stamp = self.data / stamp_name
@@ -133,13 +141,130 @@ class SessionCleanupCheck(unittest.TestCase):
         cleanup = runpy.run_path(str(root / "scripts/session-start.py"))["cleanup_session_state"]
         with patch.dict(os.environ, self.env, clear=True), \
                 patch.object(time, "monotonic", side_effect=lambda: 101.0 if any(not p.exists() for p in expired) else 100.0):
-            cleanup(str(self.data))
+            note = cleanup(str(self.data))
 
+        self.assertEqual(note, budget_note)
         self.assertEqual(sum(path.exists() for path in expired), 1)
-        self.assertEqual(stamp.stat().st_mtime_ns, before)
+        self.assertEqual(stamp.read_bytes(), b"budget:2\n")
+        self.assertGreater(stamp.stat().st_mtime_ns, before)
         self.output(self.hook(CLAUDE_PLUGIN_DATA=self.data))
         self.assertFalse(any(path.exists() for path in expired))
-        self.assertGreater(stamp.stat().st_mtime_ns, before)
+        self.assertEqual(stamp.read_bytes(), b"\n")
+
+    def slow_bindings_hook(self):
+        """Run the hook with a clock that jumps ahead while the session bindings folder is listed."""
+        wrapper = (
+            "import os, runpy, sys, time\n"
+            "script, bindings = sys.argv[1:3]\n"
+            "sys.argv = [script]\n"
+            "inode = os.stat(bindings).st_ino\n"
+            "real_monotonic, real_scandir, skew = time.monotonic, os.scandir, [0.0]\n"
+            "def monotonic():\n"
+            "    return real_monotonic() + skew[0]\n"
+            "def scandir(*args, **kwargs):\n"
+            "    if args and isinstance(args[0], int) and os.fstat(args[0]).st_ino == inode:\n"
+            "        skew[0] += 10\n"
+            "    return real_scandir(*args, **kwargs)\n"
+            "time.monotonic, os.scandir = monotonic, scandir\n"
+            "runpy.run_path(script, run_name='__main__')\n"
+        )
+        return subprocess.run(
+            [sys.executable, "-I", "-c", wrapper, str(root / "scripts/session-start.py"), str(self.bindings)],
+            input=json.dumps({"session_id": "current", "source": "startup"}).encode(),
+            env=dict(self.env, CLAUDE_PLUGIN_DATA=str(self.data)), capture_output=True,
+        )
+
+    @unittest.skipIf(os.name == "nt", "the clock hook lists the bindings folder through a directory descriptor")
+    def test_budget_spent_on_live_bindings_resumes_at_the_next_folder(self):
+        record(self.bindings / "live.json", 1)
+        expired = [record(self.data / bucket / key("expired"))
+                   for bucket in ("prompt-sessions", "session-modes")]
+        stamp = self.data / stamp_name
+
+        first = self.slow_bindings_hook()
+        self.assertEqual((first.returncode, first.stderr), (0, b""))
+        self.assertIn(budget_note, context(first))
+        self.assertEqual(stamp.read_bytes(), b"budget:1\n")
+        for path in expired:
+            self.assertTrue(path.exists(), path)
+
+        second = self.slow_bindings_hook()
+        self.assertEqual((second.returncode, second.stderr), (0, b""))
+        self.assertIn(budget_note, context(second))
+        for path in expired:
+            self.assertFalse(path.exists(), path)
+        self.assertTrue((self.bindings / "live.json").exists())
+
+    def test_budget_is_respected_per_start(self):
+        expired = [record(self.data / "prompt-sessions" / key(str(number))) for number in range(50)]
+        cleanup = runpy.run_path(str(root / "scripts/session-start.py"))["cleanup_session_state"]
+        ticks = iter(number / 10 for number in range(10_000))
+        with patch.dict(os.environ, self.env, clear=True), \
+                patch.object(time, "monotonic", side_effect=lambda: next(ticks)):
+            note = cleanup(str(self.data))
+        removed = sum(not path.exists() for path in expired)
+        self.assertEqual(note, budget_note)
+        self.assertTrue(0 < removed <= 10, removed)
+        self.assertTrue((self.data / stamp_name).read_bytes().startswith(b"budget:"))
+
+    def test_profile_load_failure_is_signaled_once_a_day(self):
+        broken = self.state / "plugin"
+        script = broken / "skills" / "odd-flow" / "scripts" / "profile.py"
+        script.parent.mkdir(parents=True)
+        script.write_text("def broken(:\n")
+        expired = record(self.data / "prompt-sessions" / key("expired"))
+        stamp = self.data / stamp_name
+
+        first = self.hook(CLAUDE_PLUGIN_DATA=self.data, CLAUDE_PLUGIN_ROOT=broken)
+        self.assertEqual((first.returncode, first.stderr), (0, b""))
+        self.assertIn(load_error_note, context(first))
+        self.assertTrue(expired.exists())
+
+        if os.name == "nt":
+            # Windows cannot open the stamp without profile.py, so no stamp is written and every broken start signals.
+            self.assertFalse(stamp.exists())
+            again = self.hook(CLAUDE_PLUGIN_DATA=self.data, CLAUDE_PLUGIN_ROOT=broken)
+            self.assertEqual((again.returncode, again.stderr), (0, b""))
+            self.assertIn(load_error_note, context(again))
+            self.assertFalse(stamp.exists())
+            shutil.copyfile(root / "skills/odd-flow/scripts/profile.py", script)
+            repaired = self.hook(CLAUDE_PLUGIN_DATA=self.data, CLAUDE_PLUGIN_ROOT=broken)
+            self.assertEqual((repaired.returncode, repaired.stderr), (0, b""))
+            self.assertNotIn(load_error_note, context(repaired))
+            self.assertFalse(expired.exists())
+            self.assertEqual(stamp.read_bytes(), b"\n")
+            return
+
+        self.assertEqual(stamp.read_bytes(), b"load-error\n")
+        stamped = stamp.stat().st_mtime_ns
+
+        shutil.copyfile(root / "skills/odd-flow/scripts/profile.py", script)
+        second = self.hook(CLAUDE_PLUGIN_DATA=self.data, CLAUDE_PLUGIN_ROOT=broken)
+        self.assertEqual((second.returncode, second.stderr), (0, b""))
+        self.assertNotIn(load_error_note, context(second))
+        self.assertEqual((stamp.read_bytes(), stamp.stat().st_mtime_ns), (b"load-error\n", stamped))
+        self.assertTrue(expired.exists())
+
+        set_age(stamp, 2)
+        third = self.hook(CLAUDE_PLUGIN_DATA=self.data, CLAUDE_PLUGIN_ROOT=broken)
+        self.assertNotIn(load_error_note, context(third))
+        self.assertFalse(expired.exists())
+        self.assertEqual(stamp.read_bytes(), b"\n")
+
+    def test_prune_keeps_a_lazily_discovered_data_directory_open_while_scanning(self):
+        prune = runpy.run_path(str(root / "skills/odd-flow/scripts/profile.py"))["prune_session_state"]
+        expired = record(self.data / "prompt-sessions" / key("expired"))
+        closed_after_scan = []
+
+        def discover():
+            try:
+                yield str(self.data)
+            finally:
+                closed_after_scan.append(not expired.exists())
+
+        with patch.dict(os.environ, self.env, clear=True):
+            prune(discover(), time.time() - 30 * day)
+        self.assertEqual(closed_after_scan, [True])
 
     def test_unreadable_bindings_do_not_stop_record_cleanup(self):
         self.bindings.parent.mkdir(parents=True)

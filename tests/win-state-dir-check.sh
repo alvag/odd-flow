@@ -39,6 +39,8 @@ profile_script = root / "skills/odd-flow/scripts/profile.py"
 install_script = root / "skills/odd-flow/scripts/install_check.py"
 hook_script = root / "scripts/session-start.py"
 buckets = ("prompt-sessions", "session-modes")
+budget_note = ("odd-flow: session-state cleanup stopped at its time budget; "
+               "it resumes from the next folder on the next start.")
 nothing_removed = [f"removed 0 {kind} older than 30 days"
                    for kind in ("session binding(s)", "prompt-hook record(s)", "mode-notice record(s)")]
 
@@ -256,18 +258,24 @@ class WinStateDirCheck(unittest.TestCase):
         self.assert_gone(expired)
         self.assertEqual((self.data / stamp_name).read_bytes(), b"\n")
 
-    def test_exhausted_budget_leaves_the_stamp_stale(self):
+    def test_exhausted_budget_leaves_a_resume_cursor(self):
         expired = [record(self.data / "prompt-sessions" / key(name)) for name in ("first", "second")]
         stamp = record(self.data / stamp_name, 2)
-        before = stamp.stat().st_mtime_ns
 
         def clock():
             return 100.0 if all(path.exists() for path in expired) else 101.0
 
-        with patch.object(time, "monotonic", clock):
-            self.cleanup(self.data)
+        cleanup = runpy.run_path(str(hook_script))["cleanup_session_state"]
+        with patch.dict(os.environ, self.env, clear=True), patch.object(time, "monotonic", clock):
+            note = cleanup(str(self.data))
+        self.assertEqual(note, budget_note)
         self.assertEqual(sum(path.exists() for path in expired), 1)
-        self.assertEqual(stamp.stat().st_mtime_ns, before)
+        self.assertEqual(stamp.read_bytes(), b"budget:2\n")
+
+        with patch.dict(os.environ, self.env, clear=True):
+            self.assertIsNone(cleanup(str(self.data)))
+        self.assert_gone(expired)
+        self.assertEqual(stamp.read_bytes(), b"\n")
 
     def test_hard_linked_stamp_stops_cleanup(self):
         expired = record(self.data / "prompt-sessions" / key("old"))
@@ -647,7 +655,7 @@ class WinStateDirCheck(unittest.TestCase):
             list(module.discover_plugin_data_dirs())
         self.assertEqual(
             str(raised.exception),
-            f"{self.data.parent}: cannot discover plugin data: "
+            f"{self.data}: cannot discover plugin data: "
             "[Errno 5] cannot open relative state entry (NTSTATUS 0xC0000056)",
         )
         self.assert_present([target])

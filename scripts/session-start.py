@@ -34,6 +34,11 @@ CORE_BLOCKS = {
 PROFILE_SCRIPT = os.path.join(SKILL_DIR, "scripts", "profile.py")
 SECONDS_PER_DAY = 86400
 CLEANUP_BUDGET_SECONDS = 1
+BUDGET_STAMP = b"budget:"
+LOAD_ERROR_STAMP = b"load-error\n"
+BUDGET_NOTE = ("odd-flow: session-state cleanup stopped at its time budget; "
+               "it resumes from the next folder on the next start.")
+LOAD_ERROR_NOTE = "odd-flow: session-state cleanup skipped because profile.py failed to load."
 
 
 def read_payload():
@@ -103,7 +108,22 @@ def profile_state(env):
     return text or "odd-flow profile state unavailable (no output)."
 
 
+def resume_index(stamp_head):
+    try:
+        return int(stamp_head[len(BUDGET_STAMP):])
+    except ValueError:
+        return 0
+
+
+def completed_stamp(progress):
+    """Return (stamp bytes, context note) for a finished or budget-limited cleanup."""
+    if progress.get("exhausted"):
+        return f"budget:{progress['next_index']}\n".encode("ascii"), BUDGET_NOTE
+    return b"\n", None
+
+
 def cleanup_windows_session_state(data):
+    """Return a context note when the cleanup stopped at its budget or profile.py failed to load."""
     import ctypes
     from ctypes import wintypes
 
@@ -115,13 +135,18 @@ def cleanup_windows_session_state(data):
         ]
 
     deadline = time.monotonic() + CLEANUP_BUDGET_SECONDS
-    helpers = runpy.run_path(PROFILE_SCRIPT)
+    try:
+        helpers = runpy.run_path(PROFILE_SCRIPT)
+        prune = helpers["prune_session_state"]
+    except Exception:
+        # The stamp cannot be opened without profile.py's pinned open, so a failed load retries on the next start.
+        return LOAD_ERROR_NOTE
     data = os.path.abspath(data)
     parent, name = os.path.split(data)
     # Opening data as a part of its parent rejects a junction or symlink on data itself.
     with helpers["_open_state_dir"](Path(parent), name) as pinned:
         if pinned is None:
-            return
+            return None
         kernel32, directory, _ = pinned
         # GENERIC_READ | GENERIC_WRITE, share read and write, 3: FILE_OPEN_IF.
         with helpers["_windows_relative_handle"](kernel32, directory, "session-cleanup.stamp",
@@ -142,47 +167,72 @@ def cleanup_windows_session_state(data):
                 ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p,
             ]
             kernel32.WriteFile.restype = wintypes.BOOL
+            kernel32.ReadFile.argtypes = [
+                wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
+                ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p,
+            ]
+            kernel32.ReadFile.restype = wintypes.BOOL
+            kernel32.SetFilePointerEx.argtypes = [
+                wintypes.HANDLE, ctypes.c_longlong, ctypes.POINTER(ctypes.c_longlong), wintypes.DWORD,
+            ]
+            kernel32.SetFilePointerEx.restype = wintypes.BOOL
+            kernel32.SetEndOfFile.argtypes = [wintypes.HANDLE]
+            kernel32.SetEndOfFile.restype = wintypes.BOOL
             overlapped = Overlapped()
             # Claim the daily scan through the stamp without waiting for another hook:
             # 0x3 is LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, on byte 0.
             if not kernel32.LockFileEx(stamp, 0x3, 0, 1, 0, ctypes.byref(overlapped)):
-                return
+                return None
             try:
                 info = helpers["_windows_file_info"](kernel32, stamp)
                 # 0x0410: reparse point or directory.
                 if info.dwFileAttributes & 0x0410 or info.nNumberOfLinks != 1:
-                    return
+                    return None
                 now = time.time()
                 written = info.ftLastWriteTime
                 # FILETIME counts 100 ns intervals since 1601.
                 ticks = written.dwHighDateTime << 32 | written.dwLowDateTime
                 age = now - (ticks / 10_000_000 - 11_644_473_600)
-                if (info.nFileSizeHigh or info.nFileSizeLow) and 0 <= age < SECONDS_PER_DAY:
-                    return
-                helpers["prune_session_state"]([(Path(data), (kernel32, directory))],
-                                               now - 30 * SECONDS_PER_DAY, deadline=deadline)
-                if time.monotonic() < deadline:
-                    count = wintypes.DWORD()
-                    if not kernel32.WriteFile(stamp, b"\n", 1, ctypes.byref(count), None):
-                        raise ctypes.WinError(ctypes.get_last_error())
+                head_buffer = ctypes.create_string_buffer(64)
+                count = wintypes.DWORD()
+                if not kernel32.ReadFile(stamp, head_buffer, 64, ctypes.byref(count), None):
+                    raise ctypes.WinError(ctypes.get_last_error())
+                head = head_buffer.raw[:count.value]
+                resuming = head.startswith(BUDGET_STAMP)
+                if not resuming and (info.nFileSizeHigh or info.nFileSizeLow) and 0 <= age < SECONDS_PER_DAY:
+                    return None
+                progress = {}
+                prune([(Path(data), (kernel32, directory))], now - 30 * SECONDS_PER_DAY,
+                      deadline=deadline, start_index=resume_index(head) if resuming else 0,
+                      progress=progress)
+                content, note = completed_stamp(progress)
+                if not (kernel32.SetFilePointerEx(stamp, 0, None, 0) and kernel32.SetEndOfFile(stamp)
+                        and kernel32.WriteFile(stamp, content, len(content), ctypes.byref(count), None)):
+                    raise ctypes.WinError(ctypes.get_last_error())
+                return note
             finally:
                 kernel32.UnlockFileEx(stamp, 0, 1, 0, ctypes.byref(overlapped))
 
 
+def rewrite_stamp(stamp, content):
+    os.ftruncate(stamp, 0)
+    os.pwrite(stamp, content, 0)
+
+
 def cleanup_session_state(data):
+    """Return a context note when the cleanup stopped at its budget or profile.py failed to load."""
     if not data:
-        return
+        return None
     try:
         if os.name == "nt":
-            cleanup_windows_session_state(data)
-            return
+            return cleanup_windows_session_state(data)
         import fcntl
 
         deadline = time.monotonic() + CLEANUP_BUDGET_SECONDS
         # Path drops a trailing slash, which would make O_NOFOLLOW follow a linked data directory.
         directory = os.open(Path(data), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
-            stamp = os.open("session-cleanup.stamp", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW
+            stamp = os.open("session-cleanup.stamp", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW
                             | os.O_NONBLOCK, 0o600, dir_fd=directory)
             try:
                 # Claim the daily scan through the stamp without waiting for another hook.
@@ -190,22 +240,32 @@ def cleanup_session_state(data):
                 info = os.fstat(stamp)
                 now = time.time()
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                    return
-                if info.st_size and 0 <= now - info.st_mtime < SECONDS_PER_DAY:
-                    return
-                helpers = runpy.run_path(PROFILE_SCRIPT)
+                    return None
+                head = os.pread(stamp, 64, 0)
+                # A budget cursor means the last scan did not finish, so the daily throttle does not apply.
+                resuming = head.startswith(BUDGET_STAMP)
+                if not resuming and info.st_size and 0 <= now - info.st_mtime < SECONDS_PER_DAY:
+                    return None
+                try:
+                    prune = runpy.run_path(PROFILE_SCRIPT)["prune_session_state"]
+                except Exception:
+                    rewrite_stamp(stamp, LOAD_ERROR_STAMP)
+                    return LOAD_ERROR_NOTE
                 path = Path(data)
                 # An empty name keeps the path form, which prune rejects instead of scanning cwd or root.
                 target = (path, directory) if path.name else data
-                helpers["prune_session_state"]([target], now - 30 * SECONDS_PER_DAY, deadline=deadline)
-                if time.monotonic() < deadline:
-                    os.write(stamp, b"\n")
+                progress = {}
+                prune([target], now - 30 * SECONDS_PER_DAY, deadline=deadline,
+                      start_index=resume_index(head) if resuming else 0, progress=progress)
+                content, note = completed_stamp(progress)
+                rewrite_stamp(stamp, content)
+                return note
             finally:
                 os.close(stamp)
         finally:
             os.close(directory)
     except Exception:
-        pass  # Cleanup must not change the SessionStart response.
+        return None  # Cleanup must not change the SessionStart response.
 
 
 def update_session_state(session_id, mode):
@@ -215,13 +275,13 @@ def update_session_state(session_id, mode):
         sibling = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prompt-submit.py")
         helpers = runpy.run_path(sibling)
     except (OSError, ValueError):
-        return
+        return None
     try:
         marker = helpers["session_marker"](session_id, "session-modes")
         helpers["record_session_mode"](marker, mode)
     except (OSError, ValueError):
         pass  # A missing or unwritable marker must not suppress the core block.
-    cleanup_session_state(os.environ.get(helpers["DATA_VAR"]))
+    return cleanup_session_state(os.environ.get(helpers["DATA_VAR"]))
 
 
 def emit_context(context):
@@ -251,8 +311,13 @@ def main():
         f"Active odd-flow profile, resolved by `skills/odd-flow/scripts/profile.py show`:\n\n"
         f"```\n{profile_state(env)}\n```"
     )
+    try:
+        cleanup_note = update_session_state(session_id, mode)
+    except Exception:
+        cleanup_note = None  # Cleanup must not suppress the context.
+    if cleanup_note:
+        parts.append(cleanup_note)
     emit_context("\n\n".join(parts))
-    update_session_state(session_id, mode)
     return 0
 
 
