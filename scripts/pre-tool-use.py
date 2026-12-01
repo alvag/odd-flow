@@ -28,6 +28,8 @@ POWERSHELL_COMMAND_OPTION = re.compile(
 )
 POWERSHELL_FILE_OPTION = re.compile(r"-f(?:i(?:l(?:e)?)?)?(?:[:=].*)?", re.IGNORECASE | re.DOTALL)
 ORCA_BATCH_PROGRAMS = {"orca.cmd", "orca.bat"}
+# A batch suffix that an expansion or quote separates from the rest of its name, as in ${p%/}.cmd.
+SPLIT_BATCH_SUFFIX = re.compile(r"""(?:\$\w+|[})'"`])\.(?:cmd|bat)\b""")
 CMD_METACHARACTERS = '^%!"&|<>\r\n'
 POWERSHELL_UNICODE_DASHES = ("\u2013", "\u2014", "\u2015")
 POWERSHELL_VALUE_OPTIONS = {
@@ -330,7 +332,11 @@ def resolved_command_launch(words, raw, directory_changed, scan, location, *,
     windows_git_bash = posix and sys.platform == "win32" and not (CODEX or ANTIGRAVITY)
     if windows_git_bash and start < len(words):
         executable, dynamic = words[start]
-        if (program_basename(executable) in ORCA_BATCH_PROGRAMS or (dynamic and scan.mentions_orca_batch)):
+        # A nested shell can receive the batch name and its metacharacters as arguments.
+        wrapped = (scan.mentions_orca_batch and program in NESTED_SHELLS
+                   and any(char in word for word, _ in words[start + 1:] for char in CMD_METACHARACTERS))
+        if (program_basename(executable) in ORCA_BATCH_PROGRAMS or (dynamic and scan.mentions_orca_batch)
+                or wrapped):
             if any(char in raw for char in CMD_METACHARACTERS):
                 raise LaunchError('invoke orca directly instead of orca.cmd or orca.bat, or '
                                   'run the launch without cmd.exe metacharacters (^ % ! " & | < > or newlines)')
@@ -601,7 +607,9 @@ def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed
                 if redirected:
                     raise LaunchError("cannot parse the orchestration launch redirection")
                 yield current
-            stdin_pipe = value in {"|", "|&"}
+            # An output process substitution, >( ), feeds its commands like a pipe.
+            stdin_pipe = value in {"|", "|&"} or (
+                value == "(" and redirected and command[token.start() - 1] == ">")
             pipe_orchestration = bool(stdin_pipe and (pipe_orchestration or mentions_orchestration(segment, words)))
             words = []
             raw_words.clear()
@@ -1227,10 +1235,16 @@ def denial_reason(payload, *, read_launches=bash_launches):
             return None
         if tool == "PowerShell" or (CODEX and sys.platform == "win32"):
             read_launches = powershell_launches
+        git_bash = tool == "Bash" and sys.platform == "win32" and not (CODEX or ANTIGRAVITY)
+        if git_bash:
+            # Git Bash reads CR LF as LF, so a backslash before it continues the line.
+            command = command.replace("\r\n", "\n")
         command_text = command.casefold() if read_launches is powershell_launches else command
         orchestration_count = command_text.count("orchestration")
-        mentions_orca_batch = (tool == "Bash" and sys.platform == "win32" and not (CODEX or ANTIGRAVITY)
-                               and any(name in command.casefold() for name in ORCA_BATCH_PROGRAMS))
+        lowered = command.casefold()
+        mentions_orca_batch = git_bash and (
+            any(name in lowered for name in ORCA_BATCH_PROGRAMS)
+            or ("orca" in lowered and bool(SPLIT_BATCH_SUFFIX.search(lowered))))
         if not mentions_orca_batch and (not orchestration_count or names_only_decoys(command)):
             return None
         surface = None

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -eu
+unset CLAUDE_PLUGIN_DATA PLUGIN_DATA
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX") || exit 1
 trap 'rm -rf -- "$scratch"' EXIT
@@ -55,6 +56,8 @@ all_runtimes = (
     ("linux", {"runtime": "codex"}),
     ("linux", {"runtime": "antigravity"}),
 )
+linux_runtimes = tuple((reader, options) for reader, options in all_runtimes if reader == "linux")
+windows_runtimes = tuple(("win32", options) for options in powershell_runtimes)
 
 
 class LaunchGuardCheck(unittest.TestCase):
@@ -834,6 +837,7 @@ class LaunchGuardCheck(unittest.TestCase):
             "source .venv/bin/activate && orca orchestration check --json",
             "bash -lc 'echo hi'; orca orchestration check --json",
             "bash --version", "sh --help",
+            "orca skills get orchestration > >(tee /tmp/o.md)",
             f"{absolute} || bash -o noclobber",
             f"{absolute} || bash -O extglob",
             f"{absolute} || zsh -onoclobber",
@@ -1182,7 +1186,6 @@ class LaunchGuardCheck(unittest.TestCase):
                 self.deny(reader, continued, verb_hint, runtime="claude")
 
     def test_piped_skill_statement_stays_denied_137(self):
-        windows_runtimes = tuple(("win32", options) for options in powershell_runtimes)
         for tail, runtimes in (
             (" 2>&1 | pwsh -NoProfile -Command -", all_runtimes),
             (" 2>&1 | bash", all_runtimes),
@@ -1190,8 +1193,12 @@ class LaunchGuardCheck(unittest.TestCase):
             (" 2>/dev/null | bash", all_runtimes),
             (" < /dev/null | bash", all_runtimes),
             (" 1>&1 | sh", all_runtimes),
-            (" > >(bash)", windows_runtimes),
+            (" |& bash", all_runtimes),
+            (" > >(bash)", all_runtimes),
+            (" 2> >(bash)", all_runtimes),
             ("\n# run it\n| pwsh -NoProfile -Command -", windows_runtimes),
+            ("\n<# run it #>| pwsh -NoProfile -Command -", windows_runtimes),
+            ("\n<#\nrun it\n#> | pwsh -NoProfile -Command -", windows_runtimes),
         ):
             command = "orca skills get orchestration" + tail
             for reader, options in runtimes:
@@ -1211,6 +1218,9 @@ class LaunchGuardCheck(unittest.TestCase):
             r"cmd /c .\orca.cmd/ orchestration %v%",
             r"cmd /c stubbin\orca.cmd/orchestration/ %v%",
             r"cmd /c .\orca/x.cmd orchestration %v%",
+            "cmd /c orca.cmd/orchestration/ %v%",
+            "cmd /c orca.bat/orchestration/ %v%",
+            "cmd /c orca/orchestration/ %v%",
         )
         split_verbs = (
             "(Get-Item C:/x/worker^-start-orca/orchestration/y.md).Name",
@@ -1218,7 +1228,6 @@ class LaunchGuardCheck(unittest.TestCase):
         )
         non_ascii = "(Get-Item C:/x/orche\u017ftration/y.md).Name"
         bash_runtimes = tuple((reader, {"runtime": "claude"}) for reader in readers)
-        windows_runtimes = tuple(("win32", options) for options in powershell_runtimes)
         for commands, runtimes in (
             (cmd_lines, bash_runtimes + windows_runtimes),
             ((*split_verbs, non_ascii), windows_runtimes),
@@ -1287,6 +1296,100 @@ class LaunchGuardCheck(unittest.TestCase):
         self.deny("win32", "cat > /tmp/spec.md <<'EOF'\n# Task\nbash tests/run.sh\n"
                   "When done, report with orca orchestration send --to bot:x.\nEOF",
                   file_tool_hint, runtime="claude")
+
+    def test_git_bash_crlf_continuations_152(self):
+        continuation = "\\\r\n"
+        scope = f"orch{continuation}estration"
+        for command in (
+            f"echo orchestration\r\nor{continuation}ca {scope} worker-start --spec-file bad.md",
+            f"orca skills get orchestration; or{continuation}ca {scope} "
+            f"worker{continuation}-start --spec-file bad.md",
+        ):
+            with self.subTest(command=command):
+                self.deny("win32", command, "cannot read spec file", runtime="claude")
+        self.allow("win32", f"orca orchestration worker-start {continuation}--spec-file valid.md", runtime="claude")
+
+    def test_shell_in_output_process_substitution_is_denied_152(self):
+        self.deny("linux", "orca orchestration check > >(bash)", nested_hint)
+
+    def test_split_and_wrapped_batch_names_152(self):
+        for command in (
+            "p=/c/tools/orca/; ${p%/}.cmd %v%",
+            "p=/c/tools/orca.cmd/; bash -c '${p%/} %v%'",
+            "cmd /c /c/tools/orca.cmd/.. %v%",
+        ):
+            with self.subTest(command=command):
+                self.deny("win32", command, "invoke orca directly", runtime="claude")
+        for command in (
+            "cmd //c orca.cmd --help",
+            "bash tests/run.sh 2>&1 | grep orca.cmd",
+            '"$HOME/orca/ws/build.cmd" --target "release"',
+        ):
+            with self.subTest(command=command):
+                self.allow("win32", command, runtime="claude")
+
+    def test_input_process_substitution_is_not_a_pipe_152(self):
+        for command in ("orca orchestration check --json < <(bash gen.sh)",
+                        "orca orchestration check | diff - <(bash gen.sh)"):
+            with self.subTest(command=command):
+                self.allow("linux", command, runtime="claude")
+
+    def test_batch_mentions_in_plain_arguments_stay_allowed_152(self):
+        for command in ("git commit -m 'docs: explain orca.cmd shims | wrappers'",
+                        "grep -n 'orca.cmd|orca.bat' README.md",
+                        '"$HOME/build".cmd --target "release"'):
+            with self.subTest(command=command):
+                self.allow("win32", command, runtime="claude")
+
+    def test_linux_bash_keeps_backslash_cr_lf_unjoined_152(self):
+        self.allow("linux", "orca orchestration worker-\\\r\nstart --spec-file bad.md", runtime="claude")
+
+    def test_decoy_only_lines_allowed_on_linux_readers_153(self):
+        worker = "orca orchestration worker-start --spec-file bad.md"
+        for allowed in (
+            "orca skills get orchestration > /tmp/o.md 2>&1; wc -l /tmp/o.md; bash -c 'wc -l /tmp/o.md'",
+            "(cat /home/u/.agents/skills/orchestration/SKILL.md); sh -c 'ls'",
+        ):
+            for reader, options in linux_runtimes:
+                with self.subTest(allow=allowed, runtime=options["runtime"]):
+                    self.allow(reader, allowed, **options)
+                with self.subTest(deny=allowed, runtime=options["runtime"]):
+                    self.deny(reader, f"{allowed}; {worker}", nested_hint, **options)
+
+    def test_file_writing_lines_name_the_file_tool_on_linux_readers_153(self):
+        command = ("cat > /tmp/spec.md <<'EOF'\n# Task\nbash tests/run.sh\n"
+                   "When done, report with orca orchestration send --to bot:x.\nEOF")
+        for reader, options in linux_runtimes:
+            with self.subTest(runtime=options["runtime"]):
+                self.deny(reader, command, file_tool_hint, **options)
+
+    def test_evaluators_after_a_decoy_stay_denied_153(self):
+        for command, hint, runtimes in (
+            ('orca skills get orchestration > o.sh; eval "$(cat o.sh)"', nested_hint,
+             (*linux_runtimes, ("win32", {"runtime": "claude"}))),
+            ("orca skills get orchestration > o.ps1; Invoke-Expression (Get-Content o.ps1)", carrier_hint,
+             windows_runtimes),
+        ):
+            for reader, options in runtimes:
+                with self.subTest(command=command, runtime=options["runtime"]):
+                    self.deny(reader, command, hint, **options)
+
+    def test_prefixed_segments_stay_denied_153(self):
+        for segment in ("my-orchestration", "my-orca"):
+            with self.subTest(segment=segment):
+                for options in powershell_runtimes:
+                    self.deny("win32", f"(Get-Item C:/x/{segment}/orchestration/y.md).Name", plain_hint, **options)
+                for reader, options in linux_runtimes:
+                    self.deny(reader, f"cat /x/{segment}/orchestration/y.md; bash -c 'ls'", nested_hint,
+                              **options)
+
+    def test_skill_statement_redirections_stay_allowed_153(self):
+        for redirect in ("*> o.md", ">> o.md", "< /dev/null", "> 'skill notes.md'", '> "skill notes.md"',
+                         r"> out\o.md", "> $HOME/o.md"):
+            command = f"orca skills get orchestration {redirect}; bash -c 'wc -l o.md'"
+            for reader, options in all_runtimes:
+                with self.subTest(redirect=redirect, reader=reader, runtime=options["runtime"]):
+                    self.allow(reader, command, **options)
 
 
 unittest.main(verbosity=2)
