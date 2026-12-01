@@ -500,7 +500,7 @@ def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed
                    for location in command_locations(words, posix=True, raw_words=raw_words))
 
     def append_word(word, raw_word):
-        # Only a scope spelt contiguously can account for a raw occurrence.
+        # Only a scope spelt contiguously can account for a counted occurrence.
         if word[0] == "orchestration" and "orchestration" in raw_word:
             scope_positions.add(len(words))
         words.append(word)
@@ -1196,13 +1196,16 @@ def codex_spawn_prompt(tool_input):
     return None
 
 
+def join_split_words(text):
+    # Quotes, escapes and line continuations can split a word that the shell still joins, as in or\ca.
+    return text.replace("\\\n", "").translate(SHELL_QUOTING)
+
+
 def names_only_decoys(command):
     """Whether the line shows no launch verb, and no scope word or evaluator outside the decoys."""
     unmasked = command.casefold()
     masked = ORCHESTRATION_DECOY.sub("", command).casefold()
-    # Quotes, escapes and line continuations can split a word that the shell still joins, as in or\ca.
-    unmasked_joined, masked_joined = (text.replace("\\\n", "").translate(SHELL_QUOTING)
-                                      for text in (unmasked, masked))
+    unmasked_joined, masked_joined = (join_split_words(text) for text in (unmasked, masked))
     # A launch verb counts even inside a masked segment.
     return not any(verb in text for text in (unmasked, unmasked_joined) for verb in LAUNCHES) and not any(
         any(word in text for word in ("orchestration", "orca", *LAUNCHES))
@@ -1240,7 +1243,7 @@ def denial_reason(payload, *, read_launches=bash_launches):
             # Git Bash reads CR LF as LF, so a backslash before it continues the line.
             command = command.replace("\r\n", "\n")
         command_text = command.casefold() if read_launches is powershell_launches else command
-        orchestration_count = command_text.count("orchestration")
+        orchestration_count = join_split_words(command_text).count("orchestration")
         lowered = command.casefold()
         mentions_orca_batch = git_bash and (
             any(name in lowered for name in ORCA_BATCH_PROGRAMS)
