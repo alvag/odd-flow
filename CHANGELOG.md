@@ -25,7 +25,7 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Changed
 
-- The "Still yours" summary in `docs/permission-prompts.md` now matches the "Goes to the person" list in `skills/odd-flow/references/escalation.md` and links to it. `tests/escalation-check.sh` pins the Decide step's clause about commands that reach outside the worker's worktree and temp scratch, and the escalation line in the full-delegation core block. `skills/odd-flow/references/delegation.md` notes that Claude Code auto mode can deny a writer's edit to a path added to its surface by mail, so launch a new writer with the path in its spec (#151).
+- The "Still yours" bullet in `docs/permission-prompts.md` links to the "Goes to the person" list in `skills/odd-flow/references/escalation.md`. `tests/escalation-check.sh` pins the Decide step's clause about commands that reach outside the worker's worktree and temp scratch, and the escalation line in the full-delegation core block. `skills/odd-flow/references/delegation.md` notes that Claude Code auto mode can deny a writer's edit to a path added to its surface by mail, so launch a new writer with the path in its spec (#151).
 - The bundled Claude worker settings allow the Orca lifecycle commands `orca orchestration send`, `check`, `ask`, `reply` and `task-update`, ask before `git push`, and set no permission mode.
 
 - The Antigravity docs now record that a hook `auto_approve` or `permissionOverrides` does not reliably skip Auto mode's prompt for `orca orchestration` commands re-run outside the macOS sandbox, so the user allow rule remains the fix (#85).
@@ -97,6 +97,7 @@ separately; see the [compatibility table](docs/compatibility.md).
 - Orca dispatch passes a short pointer to the full brief for Codex workers on every platform. On Windows, Orca can lose the Enter keystroke after typing a long brief into Codex, leaving the task as an unsent draft. Claude and Antigravity workers still get the full brief.
 - The Orca dispatch guide now calls for checking the Codex screen before sending the task because the hook review menu can appear after the readiness wait succeeds. Open a fresh pane if the wait still reports the menu after the user's choice and the screen shows the Codex prompt.
 - `tests/install-check.sh` builds the expected checkout path with symlinks resolved, so checkouts under `/tmp`, `/var` or `$TMPDIR` on macOS pass (#144). The new `tests/run-skip-check.sh` tests `tests/run.sh`. The Windows-only suites `tests/win-cp1252-output-check.sh` and `tests/win-state-dir-check.sh`, and `tests/version-check-paths-check.sh` without Python, exit 77 so `tests/run.sh` reports them as skipped (#146).
+- `tests/surface-check.sh` and `tests/antigravity-windows-guard-check.sh` unset `CLAUDE_PLUGIN_DATA` and `PLUGIN_DATA`, so a direct run no longer passes them to `python3`, and the new `tests/direct-entrypoint-env-check.sh` runs both suites and `tests/launch-guard-check.sh` directly with both variables set and fails if either reaches `python3` (#168, #180). `tests/plugin-data-env-check.sh` fails unless its fake suite passes (#168). `tests/profile-check.sh` falls back to `sha256sum` and fails when neither `shasum` nor `sha256sum` exists (#156).
 
 ## [0.5.0] - 2026-11-26
 
