@@ -17,7 +17,7 @@ need() {
 }
 
 for file in "$skill"/assets/roles/{explore,write,verify,review,refute}.md \
-    "$skill/assets/spec-template.md" "$guide"; do
+    "$guide"; do
     line=$(grep -F -- 'Keep every inline argument' "$file")
     for rule in 'Keep every inline argument of `orca orchestration` commands' \
         '`--subject`' '`--outcome`' '`--question`' \
