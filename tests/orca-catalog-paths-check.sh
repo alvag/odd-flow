@@ -8,6 +8,10 @@ if ! toplevel=$(git -C "$root" rev-parse --show-toplevel 2>/dev/null) ||
     echo "SKIP Orca catalog path checks (no git history in this checkout)"
     exit 77
 fi
+if [[ "$(git -C "$root" rev-parse --is-shallow-repository 2>/dev/null || true)" == "true" ]]; then
+    echo "SKIP Orca catalog path checks (shallow git clone)"
+    exit 77
+fi
 
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
@@ -23,7 +27,7 @@ import sys
 root, scratch = map(Path, sys.argv[1:])
 offline_bin = scratch / "bin"
 offline_bin.mkdir()
-for tool in ("bash", "git", "python3"):
+for tool in ("bash", "dirname", "git", "mktemp", "python3", "rm"):
     (offline_bin / tool).symlink_to(shutil.which(tool))
 offline_env = dict(os.environ, PATH=str(offline_bin))
 orca = shutil.which("orca")
@@ -67,6 +71,18 @@ def check(case, expected, message="", *, with_orca=False):
     if case == "unreleased":
         (repo / "orca-plugin" / "README.md").write_text("Unreleased edit\n", encoding="utf-8")
         commit(repo, "Edit the plugin without releasing")
+    elif case == "uncommitted-plugin-edit":
+        (repo / "orca-plugin" / "README.md").write_text("Uncommitted edit\n", encoding="utf-8")
+    elif case == "untracked-plugin-file":
+        (repo / "orca-plugin" / "untracked-note.txt").write_text("Untracked\n", encoding="utf-8")
+    elif case == "uncommitted-lower-version":
+        older, newer = "0.9.0", "0.10.0"
+        release["commit"] = set_version(repo, newer)
+        release["version"] = newer
+        path = repo / manifest_path
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        manifest["version"] = older
+        path.write_text(json.dumps(manifest), encoding="utf-8")
     elif case in ("bump", "lower", "bump-and-edit"):
         older, newer = "0.9.0", "0.10.0"
         release_version, head_version = (newer, older) if case == "lower" else (older, newer)
@@ -126,6 +142,13 @@ def check(case, expected, message="", *, with_orca=False):
         git(repo, "checkout", "--quiet", "--detach", "HEAD^")
     elif case == "release-version-mismatch":
         release["version"] = "0.0.0" if version != "0.0.0" else "0.0.1"
+    elif case in ("ordered-releases", "out-of-order-releases", "out-of-order-prerelease"):
+        older, newer = ("0.3.0-beta.1", "0.3.0") if case == "out-of-order-prerelease" else ("0.9.0", "0.10.0")
+        older_release = dict(release, commit=set_version(repo, older), version=older)
+        newer_release = dict(release, commit=set_version(repo, newer), version=newer)
+        plugin["releases"] = (
+            [newer_release, older_release] if case == "ordered-releases" else [older_release, newer_release]
+        )
     elif case == "duplicate-version":
         plugin["releases"].append(release)
     elif case == "wrong-shape":
@@ -172,6 +195,9 @@ def check(case, expected, message="", *, with_orca=False):
 
 
 check("unreleased", "note", "docs/compatibility.md")
+check("uncommitted-plugin-edit", "note", "docs/compatibility.md")
+check("untracked-plugin-file", "note", "docs/compatibility.md")
+check("uncommitted-lower-version", "fail", "is lower than")
 check("bump", "note", "docs/compatibility.md")
 check("lower", "fail", "is lower than")
 check("prerelease", "pass")
@@ -192,6 +218,9 @@ check("shallow-all-commits-present", "pass")
 check("non-commit", "fail", "is not a commit")
 check("non-ancestor", "fail", "is not an ancestor of HEAD")
 check("release-version-mismatch", "fail", "does not match")
+check("ordered-releases", "pass")
+check("out-of-order-releases", "fail", "newest first")
+check("out-of-order-prerelease", "fail", "newest first")
 check("duplicate-version", "fail", "release versions must be non-empty and unique")
 check("duplicate-precedence", "fail", "release versions must be non-empty and unique")
 check("wrong-shape", "fail", "expected catalogVersion 2")
@@ -202,5 +231,49 @@ if orca is None:
     print("SKIP wrong-hash (orca not on PATH)")
 else:
     check("wrong-hash", "fail", "newest release differs from Orca release-entry output", with_orca=True)
+
+
+def check_suite_skip(name, target_dir, script_rel, expected_code, expected_text):
+    global failures
+    result = subprocess.run(
+        ("bash", target_dir / script_rel),
+        capture_output=True, text=True,
+        env=dict(offline_env, ODD_FLOW_CATALOG_SKIP_PROBE="1"),
+    )
+    if (result.returncode == expected_code and expected_text in result.stdout
+            and not result.stderr):
+        print(f"PASS {name}")
+    else:
+        failures += 1
+        print(f"FAIL {name}: expected exit {expected_code} with {expected_text!r}; "
+              f"got exit {result.returncode}, stdout={result.stdout!r}, stderr={result.stderr!r}",
+              file=sys.stderr)
+
+
+if not os.environ.get("ODD_FLOW_CATALOG_SKIP_PROBE"):
+    nogit = scratch / "no-git-copy"
+    (nogit / "tests").mkdir(parents=True)
+    shutil.copy2(root / "orca-catalog.json", nogit / "orca-catalog.json")
+    shutil.copytree(root / "orca-plugin", nogit / "orca-plugin")
+    shutil.copy2(root / "tests/orca-catalog-check.sh", nogit / "tests/orca-catalog-check.sh")
+    shutil.copy2(root / "tests/orca-catalog-paths-check.sh", nogit / "tests/orca-catalog-paths-check.sh")
+    check_suite_skip(
+        "no-git-catalog-check", nogit, "tests/orca-catalog-check.sh",
+        0, "SKIP Orca catalog history checks (no git history in this checkout)",
+    )
+    check_suite_skip(
+        "no-git-paths-check", nogit, "tests/orca-catalog-paths-check.sh",
+        77, "SKIP Orca catalog path checks (no git history in this checkout)",
+    )
+
+    shallow_suite = scratch / "shallow-suite-clone"
+    git(root, "-c", "advice.detachedHead=false", "clone", "--quiet", "--depth=1",
+        "--", root.as_uri(), shallow_suite)
+    shutil.copy2(root / "tests/orca-catalog-paths-check.sh", shallow_suite / "tests/orca-catalog-paths-check.sh")
+    check_suite_skip(
+        "shallow-paths-check", shallow_suite, "tests/orca-catalog-paths-check.sh",
+        77, "SKIP Orca catalog path checks (shallow git clone)",
+    )
+
 sys.exit(bool(failures))
 PY
