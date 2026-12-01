@@ -257,4 +257,23 @@ label='S4 parent worker-start by task ID still needs no spec'
 invoke Bash command '$ORCA orchestration worker-start --environment local --task task_x --terminal term_x --json'
 expect silent
 
+label='F1 a missing heading behind an unclosed fence names the opening line'
+printf '%s\n' "$writer" '' '```ts' 'const a = 1;' '    ```' '' "$heading" 'src/main.py' >"$T/unclosed fence.md"
+python3 -I "$CLI" check "$native_t/unclosed fence.md" >"$T/out" 2>"$T/err"
+code=$?
+unclosed_fence() {
+  [[ "$code" == 2 && ! -s "$T/out" ]] &&
+    grep -F "missing $heading; add one repo-relative path or narrow glob per line" "$T/err" |
+      grep -F 'fence opened on line 3 is still open' |
+      grep -Fq 'at most three spaces'
+}
+expect unclosed_fence
+
+label='F2 a fence closed with three spaces of indent keeps the following surface'
+printf '%s\n' "$writer" '' '```ts' 'const a = 1;' '   ```' '' "$heading" 'src/main.py' >"$T/closed fence.md"
+python3 -I "$CLI" check "$native_t/closed fence.md" >"$T/out" 2>"$T/err"
+code=$?
+closed_fence() { [[ "$code" == 0 && ! -s "$T/err" && "$(tr -d '\r' <"$T/out")" == src/main.py ]]; }
+expect closed_fence
+
 [ "$fail" -eq 0 ]

@@ -835,7 +835,11 @@ export function createWorker({
       waitingState = undefined
       postWindow = undefined
       if (!next) return
-      orca.panels.post('state', next)
+      try {
+        orca.panels.post('state', next)
+      } catch {
+        logDiagnostic(() => 'Could not post the odd-flow panel state.')
+      }
       postWindow = setTimeout(flushState, PANEL_POST_INTERVAL_MS)
     }
 
