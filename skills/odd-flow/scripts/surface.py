@@ -34,7 +34,7 @@ AGENT_CONFIG_PATTERNS = (
 AGENT_CONFIG = re.compile(rf"(?:\A|/)(?:{'|'.join(AGENT_CONFIG_PATTERNS)})")
 # Customization root folder names matched by AGENT_CONFIG_PATTERNS; keep both in sync.
 AGENT_CONFIG_ROOTS = frozenset({".claude", ".codex", ".agents", ".agent", "_agents", "_agent"})
-SNAPSHOT_VERSION = 1
+SNAPSHOT_VERSION = 2
 SNAPSHOT_TYPES = frozenset({"file", "symlink", "other"})
 HEX_SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 
@@ -200,8 +200,9 @@ def scan_agent_config(root):
     return records
 
 
-def snapshot(root, out_file):
-    """Write a JSON snapshot of protected paths under root to out_file and return its sha256."""
+def snapshot(spec_file, root, out_file):
+    """Write a JSON snapshot of protected paths and granted surfaces under root to out_file and return its sha256."""
+    granted = sorted(granted_agent_config_files(spec_file, root))
     records = scan_agent_config(root)
     payload = (
         json.dumps(
@@ -211,6 +212,7 @@ def snapshot(root, out_file):
                     {"name": name, "type": kind, "sha256": digest}
                     for name, (kind, digest) in sorted(records.items())
                 ],
+                "granted": granted,
             },
             sort_keys=True,
             indent=2,
@@ -249,10 +251,11 @@ def read_snapshot(snapshot_file, digest):
         raise SurfaceError(f"malformed snapshot file {str(snapshot_file)!r}: {exc}") from exc
     if (
         not isinstance(data, dict)
-        or set(data.keys()) != {"version", "entries"}
+        or set(data.keys()) != {"version", "entries", "granted"}
         or type(data["version"]) is not int
         or data["version"] != SNAPSHOT_VERSION
         or not isinstance(data["entries"], list)
+        or not isinstance(data["granted"], list)
     ):
         raise SurfaceError(f"malformed snapshot structure in {str(snapshot_file)!r}")
     records = {}
@@ -269,7 +272,12 @@ def read_snapshot(snapshot_file, digest):
         ):
             raise SurfaceError(f"malformed snapshot entry in {str(snapshot_file)!r}")
         records[item["name"]] = (item["type"], item["sha256"])
-    return records
+    granted = set()
+    for item in data["granted"]:
+        if not isinstance(item, str) or not item or item in granted:
+            raise SurfaceError(f"malformed snapshot grant in {str(snapshot_file)!r}")
+        granted.add(item)
+    return records, {item.casefold() for item in granted}
 
 
 def granted_agent_config_files(spec_file, root):
@@ -289,10 +297,9 @@ def granted_agent_config_files(spec_file, root):
     return granted
 
 
-def agent_config_changes(spec_file, snapshot_file, digest, root):
+def agent_config_changes(snapshot_file, digest, root):
     """Return sorted protected paths created, changed or deleted since snapshot unless granted."""
-    before = read_snapshot(snapshot_file, digest)
-    granted = granted_agent_config_files(spec_file, root)
+    before, granted = read_snapshot(snapshot_file, digest)
     after = scan_agent_config(root)
     return [
         name
@@ -310,10 +317,10 @@ def main():
     check_parser = subparsers.add_parser("check")
     check_parser.add_argument("spec_file")
     snapshot_parser = subparsers.add_parser("snapshot")
+    snapshot_parser.add_argument("spec_file")
     snapshot_parser.add_argument("root")
     snapshot_parser.add_argument("out_file")
     agent_config_parser = subparsers.add_parser("agent-config")
-    agent_config_parser.add_argument("spec_file")
     agent_config_parser.add_argument("snapshot_file")
     agent_config_parser.add_argument("digest")
     agent_config_parser.add_argument("root")
@@ -322,9 +329,9 @@ def main():
         if args.command == "check":
             print("\n".join(check(read_spec(args.spec_file))))
         elif args.command == "snapshot":
-            print(snapshot(args.root, args.out_file))
+            print(snapshot(args.spec_file, args.root, args.out_file))
         else:
-            flagged = agent_config_changes(args.spec_file, args.snapshot_file, args.digest, args.root)
+            flagged = agent_config_changes(args.snapshot_file, args.digest, args.root)
             if flagged:
                 print("\n".join(flagged))
                 sys.exit(1)

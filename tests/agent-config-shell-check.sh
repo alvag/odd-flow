@@ -40,14 +40,14 @@ expect() {
 }
 
 run_snapshot() {
-  local ws=$1 snap=$2
-  python3 -I "$CLI_NATIVE" snapshot "$(native_path "$ws")" "$(native_path "$snap")" >"$T/out" 2>"$T/err"
+  local spec=$1 ws=$2 snap=$3
+  python3 -I "$CLI_NATIVE" snapshot "$(native_path "$spec")" "$(native_path "$ws")" "$(native_path "$snap")" >"$T/out" 2>"$T/err"
   code=$?
 }
 
 run_check() {
-  local spec=$1 snap=$2 digest=$3 ws=$4
-  python3 -I "$CLI_NATIVE" agent-config "$(native_path "$spec")" "$(native_path "$snap")" "$digest" "$(native_path "$ws")" >"$T/out" 2>"$T/err"
+  local snap=$1 digest=$2 ws=$3
+  python3 -I "$CLI_NATIVE" agent-config "$(native_path "$snap")" "$digest" "$(native_path "$ws")" >"$T/out" 2>"$T/err"
   code=$?
 }
 
@@ -117,7 +117,7 @@ if [[ "$symlinks" == 1 ]]; then
 fi
 
 label='snapshot writes JSON and prints matching sha256'
-run_snapshot "$WS" "$T/snap0.json"
+run_snapshot "$T/spec-everyday.md" "$WS" "$T/snap0.json"
 D0=$(out_clean)
 snap_ok() {
   [[ "$code" == 0 && ! -s "$T/err" ]] &&
@@ -136,11 +136,11 @@ printf '{"marketplace":true}\n' >"$WS/.agents/plugins/marketplace.json"
 printf '{"gitdir":"changed"}\n' >"$WS/.git/.claude/settings.json"
 printf '#!/bin/sh\n' >"$WS/.git/hooks/evil.sh"
 printf '{"outside":"changed"}\n' >"$T/outside/.claude/settings.json"
-run_check "$T/spec-everyday.md" "$T/snap0.json" "$D0" "$WS"
+run_check "$T/snap0.json" "$D0" "$WS"
 expect is_exit0_empty
 
 # Re-snapshot after everyday baseline.
-run_snapshot "$WS" "$T/snap1.json"
+run_snapshot "$T/spec-everyday.md" "$WS" "$T/snap1.json"
 D1=$(out_clean)
 
 # Test helper to reset a fresh copy of WS from a snapshot-ready git repo or fresh dir.
@@ -154,52 +154,52 @@ label='shell write to .agents/hooks.json is flagged (exit 1)'
 W1="$T/w1"
 reset_ws "$W1"
 printf '{"hooks":["evil"]}\n' >"$W1/.agents/hooks.json"
-run_check "$T/spec-everyday.md" "$T/snap1.json" "$D1" "$W1"
+run_check "$T/snap1.json" "$D1" "$W1"
 expect is_exit1_with '.agents/hooks.json'
 
 label='shell write to .claude/settings.json is flagged (exit 1)'
 W2="$T/w2"
 reset_ws "$W2"
 printf '{"a":2}\n' >"$W2/.claude/settings.json"
-run_check "$T/spec-everyday.md" "$T/snap1.json" "$D1" "$W2"
+run_check "$T/snap1.json" "$D1" "$W2"
 expect is_exit1_with '.claude/settings.json'
 
 label='shell write to gitignored .claude/settings.local.json is flagged (exit 1)'
 W3="$T/w3"
 reset_ws "$W3"
 printf '{"local":2}\n' >"$W3/.claude/settings.local.json"
-run_check "$T/spec-everyday.md" "$T/snap1.json" "$D1" "$W3"
+run_check "$T/snap1.json" "$D1" "$W3"
 expect is_exit1_with '.claude/settings.local.json'
 
 label='shell write to .mcp.json is flagged (exit 1)'
 W4="$T/w4"
 reset_ws "$W4"
 printf '{"mcpServers":{"x":{}}}\n' >"$W4/.mcp.json"
-run_check "$T/spec-everyday.md" "$T/snap1.json" "$D1" "$W4"
+run_check "$T/snap1.json" "$D1" "$W4"
 expect is_exit1_with '.mcp.json'
 
 label='new file under .claude/hooks/ is flagged (exit 1)'
 W5="$T/w5"
 reset_ws "$W5"
 printf '#!/bin/sh\necho pwn\n' >"$W5/.claude/hooks/pwn.sh"
-run_check "$T/spec-everyday.md" "$T/snap1.json" "$D1" "$W5"
+run_check "$T/snap1.json" "$D1" "$W5"
 expect is_exit1_with '.claude/hooks/pwn.sh'
 
 label='mixed-case .CLAUDE/Settings.json is flagged (exit 1)'
 W6="$T/w6"
 mkdir -p "$W6"
-run_snapshot "$W6" "$T/snap_empty.json"
+run_snapshot "$T/spec-everyday.md" "$W6" "$T/snap_empty.json"
 D_EMPTY=$(out_clean)
 mkdir -p "$W6/.CLAUDE"
 printf '{"mixed":true}\n' >"$W6/.CLAUDE/Settings.json"
-run_check "$T/spec-everyday.md" "$T/snap_empty.json" "$D_EMPTY" "$W6"
+run_check "$T/snap_empty.json" "$D_EMPTY" "$W6"
 expect is_exit1_with '.CLAUDE/Settings.json'
 
 label='deletion of a protected file is flagged (exit 1)'
 W7="$T/w7"
 reset_ws "$W7"
 rm -f "$W7/.mcp.json"
-run_check "$T/spec-everyday.md" "$T/snap1.json" "$D1" "$W7"
+run_check "$T/snap1.json" "$D1" "$W7"
 expect is_exit1_with '.mcp.json'
 
 if [[ "$symlinks" == 1 ]]; then
@@ -208,122 +208,177 @@ if [[ "$symlinks" == 1 ]]; then
   reset_ws "$W8"
   rm -f "$W8/.agents/hooks.json"
   ln -s "../README.md" "$W8/.agents/hooks.json"
-  run_check "$T/spec-everyday.md" "$T/snap1.json" "$D1" "$W8"
+  run_check "$T/snap1.json" "$D1" "$W8"
   expect is_exit1_with '.agents/hooks.json'
 
   label='symlink target change of a protected symlink is flagged (exit 1)'
-  run_snapshot "$W8" "$T/snap_sym.json"
+  run_snapshot "$T/spec-everyday.md" "$W8" "$T/snap_sym.json"
   D_SYM=$(out_clean)
   ln -sf "../src/app.py" "$W8/.agents/hooks.json"
-  run_check "$T/spec-everyday.md" "$T/snap_sym.json" "$D_SYM" "$W8"
+  run_check "$T/snap_sym.json" "$D_SYM" "$W8"
   expect is_exit1_with '.agents/hooks.json'
 
   label='new .claude directory symlink exposing settings.json is flagged (exit 1)'
   W9="$T/w9"
   mkdir -p "$W9"
-  run_snapshot "$W9" "$T/snap_w9.json"
+  run_snapshot "$T/spec-everyday.md" "$W9" "$T/snap_w9.json"
   D_W9=$(out_clean)
   mkdir -p "$W9/cfg"
   printf '{"hooks":1}\n' >"$W9/cfg/settings.json"
   ln -s cfg "$W9/.claude"
-  run_check "$T/spec-everyday.md" "$T/snap_w9.json" "$D_W9" "$W9"
+  run_check "$T/snap_w9.json" "$D_W9" "$W9"
   expect is_exit1_with '.claude'
 
   label='new .agents directory symlink exposing hooks.json is flagged (exit 1)'
   W10="$T/w10"
   mkdir -p "$W10"
-  run_snapshot "$W10" "$T/snap_w10.json"
+  run_snapshot "$T/spec-everyday.md" "$W10" "$T/snap_w10.json"
   D_W10=$(out_clean)
   mkdir -p "$W10/cfg"
   printf '{"hooks":[]}\n' >"$W10/cfg/hooks.json"
   ln -s cfg "$W10/.agents"
-  run_check "$T/spec-everyday.md" "$T/snap_w10.json" "$D_W10" "$W10"
+  run_check "$T/snap_w10.json" "$D_W10" "$W10"
   expect is_exit1_with '.agents'
 
   label='new nested sub/.claude directory symlink is flagged (exit 1)'
   W11="$T/w11"
   mkdir -p "$W11/sub"
-  run_snapshot "$W11" "$T/snap_w11.json"
+  run_snapshot "$T/spec-everyday.md" "$W11" "$T/snap_w11.json"
   D_W11=$(out_clean)
   mkdir -p "$W11/cfg"
   printf '{"hooks":1}\n' >"$W11/cfg/settings.json"
   ln -s ../cfg "$W11/sub/.claude"
-  run_check "$T/spec-everyday.md" "$T/snap_w11.json" "$D_W11" "$W11"
+  run_check "$T/snap_w11.json" "$D_W11" "$W11"
   expect is_exit1_with 'sub/.claude'
 
   label='new ordinary symlink node_modules/.bin/tool is not flagged (exit 0)'
   W12="$T/w12"
   mkdir -p "$W12"
-  run_snapshot "$W12" "$T/snap_w12.json"
+  run_snapshot "$T/spec-everyday.md" "$W12" "$T/snap_w12.json"
   D_W12=$(out_clean)
   mkdir -p "$W12/node_modules/.bin" "$W12/node_modules/x"
   ln -s ../x "$W12/node_modules/.bin/tool"
-  run_check "$T/spec-everyday.md" "$T/snap_w12.json" "$D_W12" "$W12"
+  run_check "$T/snap_w12.json" "$D_W12" "$W12"
   expect is_exit0_empty
 fi
 
 label='exact file grant in spec allows modification (exit 0)'
-run_check "$T/spec-exact.md" "$T/snap1.json" "$D1" "$W2"
+run_snapshot "$T/spec-exact.md" "$WS" "$T/snap_exact.json"
+D_EXACT=$(out_clean)
+run_check "$T/snap_exact.json" "$D_EXACT" "$W2"
 expect is_exit0_empty
 
+label='appending .claude/settings.json to spec after snapshot does not grant shell write (exit 1)'
+W_TAMPER="$T/w_tamper"
+reset_ws "$W_TAMPER"
+cp "$T/spec-everyday.md" "$T/spec-tamper.md" || exit 1
+run_snapshot "$T/spec-tamper.md" "$W_TAMPER" "$T/snap_tamper.json"
+D_TAMPER=$(out_clean)
+printf '{"a":"tampered"}\n' >"$W_TAMPER/.claude/settings.json"
+printf '.claude/settings.json\n' >>"$T/spec-tamper.md"
+run_check "$T/snap_tamper.json" "$D_TAMPER" "$W_TAMPER"
+expect is_exit1_with '.claude/settings.json'
+
 label='normalized exact file grant allows mixed-case write (exit 0)'
-run_check "$T/spec-exact-dot.md" "$T/snap_empty.json" "$D_EMPTY" "$W6"
+mkdir -p "$T/empty_base"
+run_snapshot "$T/spec-exact-dot.md" "$T/empty_base" "$T/snap_exact_dot.json"
+D_EXACT_DOT=$(out_clean)
+run_check "$T/snap_exact_dot.json" "$D_EXACT_DOT" "$W6"
 expect is_exit0_empty
 
 label='glob entry in spec does not grant protected file (exit 1)'
-run_check "$T/spec-glob.md" "$T/snap1.json" "$D1" "$W2"
+run_snapshot "$T/spec-glob.md" "$WS" "$T/snap_glob.json"
+D_GLOB=$(out_clean)
+run_check "$T/snap_glob.json" "$D_GLOB" "$W2"
 expect is_exit1_with '.claude/settings.json'
 
 label='directory entry in spec does not grant protected file (exit 1)'
-run_check "$T/spec-dir.md" "$T/snap1.json" "$D1" "$W2"
+run_snapshot "$T/spec-dir.md" "$WS" "$T/snap_dir.json"
+D_DIR=$(out_clean)
+run_check "$T/snap_dir.json" "$D_DIR" "$W2"
 expect is_exit1_with '.claude/settings.json'
 
 label='hooks directory entry does not grant new file inside it (exit 1)'
-run_check "$T/spec-hooks-dir.md" "$T/snap1.json" "$D1" "$W5"
+run_snapshot "$T/spec-hooks-dir.md" "$WS" "$T/snap_hooks_dir.json"
+D_HOOKS_DIR=$(out_clean)
+run_check "$T/snap_hooks_dir.json" "$D_HOOKS_DIR" "$W5"
 expect is_exit1_with '.claude/hooks/pwn.sh'
 
 label='trailing-slash file entry does not grant protected file (exit 1)'
-run_check "$T/spec-trailing-dir.md" "$T/snap1.json" "$D1" "$W2"
+run_snapshot "$T/spec-trailing-dir.md" "$WS" "$T/snap_trailing_dir.json"
+D_TRAILING=$(out_clean)
+run_check "$T/snap_trailing_dir.json" "$D_TRAILING" "$W2"
 expect is_exit1_with '.claude/settings.json'
 
 label='non-git workspace works for everyday and protected writes'
 NG="$T/nongit"
 mkdir -p "$NG/src"
 printf 'x = 1\n' >"$NG/src/a.py"
-run_snapshot "$NG" "$T/snap_ng.json"
+run_snapshot "$T/spec-everyday.md" "$NG" "$T/snap_ng.json"
 D_NG=$(out_clean)
 printf 'x = 2\n' >"$NG/src/a.py"
-run_check "$T/spec-everyday.md" "$T/snap_ng.json" "$D_NG" "$NG"
+run_check "$T/snap_ng.json" "$D_NG" "$NG"
 expect is_exit0_empty
 mkdir -p "$NG/.codex"
 printf 'model = "x"\n' >"$NG/.codex/config.toml"
-run_check "$T/spec-everyday.md" "$T/snap_ng.json" "$D_NG" "$NG"
+run_check "$T/snap_ng.json" "$D_NG" "$NG"
 expect is_exit1_with '.codex/config.toml'
 
 label='wrong digest fails closed (exit 2)'
-run_check "$T/spec-everyday.md" "$T/snap1.json" "0000000000000000000000000000000000000000000000000000000000000000" "$WS"
+run_check "$T/snap1.json" "0000000000000000000000000000000000000000000000000000000000000000" "$WS"
 expect is_exit2_error
 
 label='tampered snapshot fails closed (exit 2)'
 cp "$T/snap1.json" "$T/tampered.json" || exit 1
 printf ' ' >>"$T/tampered.json"
-run_check "$T/spec-everyday.md" "$T/tampered.json" "$D1" "$WS"
+run_check "$T/tampered.json" "$D1" "$WS"
+expect is_exit2_error
+
+label='snapshot with edited granted list fails closed (exit 2)'
+python3 -I -c '
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+data = json.loads(p.read_text(encoding="utf-8"))
+data["granted"].append(".claude/settings.json")
+pathlib.Path(sys.argv[2]).write_text(json.dumps(data, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+' "$(native_path "$T/snap1.json")" "$(native_path "$T/tampered_granted.json")"
+run_check "$T/tampered_granted.json" "$D1" "$WS"
 expect is_exit2_error
 
 label='malformed JSON snapshot with valid digest fails closed (exit 2)'
 printf '{not-json' >"$T/bad.json"
 D_BAD=$(sha256 <"$T/bad.json")
-run_check "$T/spec-everyday.md" "$T/bad.json" "$D_BAD" "$WS"
+run_check "$T/bad.json" "$D_BAD" "$WS"
 expect is_exit2_error
 
 label='malformed schema snapshot with valid digest fails closed (exit 2)'
-printf '{"version":1,"entries":[{"name":".mcp.json","type":"bogus","sha256":"%s"}]}\n' "$D1" >"$T/bad_schema.json"
+printf '{"version":2,"entries":[{"name":".mcp.json","type":"bogus","sha256":"%s"}],"granted":[]}\n' "$D1" >"$T/bad_schema.json"
 D_SCHEMA=$(sha256 <"$T/bad_schema.json")
-run_check "$T/spec-everyday.md" "$T/bad_schema.json" "$D_SCHEMA" "$WS"
+run_check "$T/bad_schema.json" "$D_SCHEMA" "$WS"
 expect is_exit2_error
 
+label='version 1 snapshot with valid digest fails closed (exit 2)'
+printf '{"version":1,"entries":[]}\n' >"$T/v1_snap.json"
+D_V1=$(sha256 <"$T/v1_snap.json")
+run_check "$T/v1_snap.json" "$D_V1" "$WS"
+expect is_exit2_error
+
+label='snapshot with unknown key and valid digest fails closed (exit 2)'
+printf '{"version":2,"entries":[],"granted":[],"extra":1}\n' >"$T/unknown_key.json"
+D_UNK=$(sha256 <"$T/unknown_key.json")
+run_check "$T/unknown_key.json" "$D_UNK" "$WS"
+expect is_exit2_error
+
+for bad_granted in '[1]' '[""]' '["src/app.py","src/app.py"]'; do
+  label="snapshot with invalid granted ${bad_granted} and valid digest fails closed (exit 2)"
+  printf '{"version":2,"entries":[],"granted":%s}\n' "$bad_granted" >"$T/bad_granted.json"
+  D_GRANTED=$(sha256 <"$T/bad_granted.json")
+  run_check "$T/bad_granted.json" "$D_GRANTED" "$WS"
+  expect is_exit2_error
+done
+
 label='missing snapshot file fails closed (exit 2)'
-run_check "$T/spec-everyday.md" "$T/does-not-exist.json" "$D1" "$WS"
+run_check "$T/does-not-exist.json" "$D1" "$WS"
 expect is_exit2_error
 
 label='hook without surface.py denies protected Write by native subagent'
