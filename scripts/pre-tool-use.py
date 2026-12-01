@@ -73,7 +73,7 @@ ORCHESTRATION_DECOY = re.compile(
 SHELL_QUOTING = str.maketrans("", "", "'\"`\\^$")
 NESTED_LAUNCH_ARG = re.compile(r"(?<![\w-])(?:orca|task-create|worker-start|--spec(?:-file)?)(?![\w-])",
                                re.IGNORECASE)
-SPEC_FLAGS = {"--spec", "--spec-file", "--task"}
+SPEC_FLAGS = {"--spec", "--spec-file", "--task", "--retry-of"}
 VALUE_FLAGS = {
     "--agent", "--base-branch", "--comment", "--deps", "--display-name", "--effort",
     "--environment", "--for", "--from", "--item", "--model", "--name", "--on", "--on-client",
@@ -883,7 +883,7 @@ def launch_spec(verb, args):
             if selected is not None or not value:
                 raise LaunchError(f"cannot parse {verb} arguments: expected exactly one non-empty spec or task option")
             selected = key, value, dynamic
-    if selected is None or (selected[0] == "--task" and verb != "worker-start"):
+    if selected is None or (selected[0] in {"--task", "--retry-of"} and verb != "worker-start"):
         raise LaunchError(f"cannot parse {verb} arguments: expected a spec file or inline spec")
     return selected
 
@@ -2897,7 +2897,7 @@ def denial_reason(payload, *, read_launches=bash_launches):
                     if selected is None:
                         continue
                     key, value, dynamic = selected
-                    if key == "--task":
+                    if key in {"--task", "--retry-of"}:
                         continue
                     source = "inline spec"
                     if surface is None:

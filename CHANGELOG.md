@@ -47,6 +47,8 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Fixed
 
+- The launch guard (`scripts/pre-tool-use.py`) now accepts `orca orchestration worker-start --retry-of` across Claude Code (Bash and PowerShell), Codex, and Antigravity using the same verb, exclusivity, non-empty, and dynamic-value rules as `--task`, while keeping `task-create --retry-of` denied (#206).
+
 - The writer action guard (`scripts/pre-tool-use.py`) now scans POSIX heredocs up to their closing delimiter lines (skipping quoted bodies while keeping command-substitution scans in unquoted bodies, respecting `<<-` tab stripping and ordered multiple heredocs, and failing closed on unclosed heredocs), allows non-reading secret-name mentions (`echo`/`printf` arguments, `--exclude`/`--include`-style option values, `git check-ignore`) and `/Users/Shared`, allows non-destructive `git checkout -b`, `git switch -c`, and `git restore --staged` without `--worktree`/`-W`, extracts `## Verification` commands inside code fences, single `-`/`*` bullets, or single backtick pairs, and documents the fail-closed parse rule in `skills/odd-flow/references/guards.md` (#208).
 
 - `tests/orca-catalog-check.sh` now reads both `orca-catalog.json` and `orca-plugin/` from the working tree (comparing working-tree, staged, and untracked plugin changes against the newest release commit) and requires releases to be listed newest first by SemVer precedence (equal-precedence build-metadata variants remain rejected as duplicates). `tests/orca-catalog-paths-check.sh` now skips with exit 77 in shallow clones, and `orca-plugin/README.md` notes `orca plugin catalog list --json` for finding the catalog ID (#43).
