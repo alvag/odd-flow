@@ -1054,13 +1054,15 @@ def worker_edit_denial(targets, payload, granted):
     return None
 
 
-def conflict_resolution_allowed(path):
-    """Allow a parent edit only for an unmerged file of an active Git operation."""
+def conflict_resolution_allowed(path, root=None):
+    """Allow a parent edit only for an unmerged non-agent-config file of an active Git operation."""
     import subprocess
 
     try:
         normalized = Path(os.path.normpath(path if path.is_absolute() else os.path.abspath(path)))
         if path.is_symlink() or normalized.is_symlink():
+            return False
+        if root is not None and any(agent_config_name(candidate, root) for candidate in agent_config_paths(path, root)):
             return False
         resolved = path.resolve()
         if resolved.is_dir():
@@ -1076,6 +1078,10 @@ def conflict_resolution_allowed(path):
         if len(lines) != 2 or not lines[0] or not lines[1]:
             return False
         toplevel = Path(lines[0]).resolve()
+        if toplevel != root and any(
+            agent_config_name(candidate, toplevel) for candidate in agent_config_paths(path, toplevel)
+        ):
+            return False
         git_dir = Path(lines[1])
         if not (
             any((git_dir / name).is_file() for name in GIT_OPERATION_FILES)
@@ -1125,7 +1131,7 @@ def parent_edit_decision(payload, field):
     except Exception:
         return "deny", f"Could not verify the edit target {target!r}. {delegate}"
     if decision == "deny":
-        if conflict_resolution_allowed(target_path):
+        if conflict_resolution_allowed(target_path, root):
             return None, None
         return decision, f"Parent edit denied for {target!r}. {delegate}"
     if decision == "ask":
@@ -1220,7 +1226,7 @@ def codex_patch_denial(payload):
             for path in edit_paths(target_path):
                 decision = path_decision(workspace_spelling(path, root), root, temp_roots)
                 if decision == "deny":
-                    if conflict_resolution_allowed(target_path):
+                    if conflict_resolution_allowed(target_path, root):
                         continue
                     return f"Parent edit denied for {target!r}. {delegate}"
                 if decision == "ask":
@@ -1393,7 +1399,7 @@ def antigravity_edit_decision(payload, args):
     except Exception:
         return "deny", f"Could not verify the edit target {target!r} or delegation mode. {delegate}"
     if "deny" in decisions:
-        if not conflict_resolution_allowed(target_path):
+        if not conflict_resolution_allowed(target_path, root):
             return "deny", f"Parent edit denied for {target!r}. {delegate}"
     if "ask" in decisions:
         return "force_ask", external_edit_reason(target)

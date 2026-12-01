@@ -69,16 +69,24 @@ def init_repo(path):
 def setup_conflict_pair(repo, *, rebase=False):
     init_repo(repo)
     (repo / "sub").mkdir()
+    (repo / ".claude").mkdir()
+    (repo / ".codex").mkdir()
     (repo / "conflict.txt").write_text("base\n", encoding="utf-8")
     (repo / "clean.txt").write_text("clean\n", encoding="utf-8")
     (repo / "sub/other.txt").write_text("other\n", encoding="utf-8")
+    (repo / ".claude/settings.json").write_text('{"base":true}\n', encoding="utf-8")
+    (repo / ".codex/hooks.json").write_text('{"base":true}\n', encoding="utf-8")
     git(repo, "add", ".")
     git(repo, "commit", "-q", "-m", "base")
     git(repo, "checkout", "-q", "-b", "side")
     (repo / "conflict.txt").write_text("side\n", encoding="utf-8")
+    (repo / ".claude/settings.json").write_text('{"side":true}\n', encoding="utf-8")
+    (repo / ".codex/hooks.json").write_text('{"side":true}\n', encoding="utf-8")
     git(repo, "commit", "-q", "-am", "side")
     git(repo, "checkout", "-q", "main")
     (repo / "conflict.txt").write_text("ours\n", encoding="utf-8")
+    (repo / ".claude/settings.json").write_text('{"ours":true}\n', encoding="utf-8")
+    (repo / ".codex/hooks.json").write_text('{"ours":true}\n', encoding="utf-8")
     git(repo, "commit", "-q", "-am", "ours")
     if rebase:
         git(repo, "checkout", "-q", "side")
@@ -371,40 +379,7 @@ for tool in ("Edit", "Write"):
             "deny",
         )
 
-def check_claude_not_allowed(label, tool, target, cwd, extra_env=None):
-    global failed
-    field = "notebook_path" if tool == "NotebookEdit" else "file_path"
-    actual = run_hook(
-        {
-            "tool_name": tool,
-            "tool_input": {field: target},
-            "session_id": "parent",
-            "cwd": str(cwd),
-            "agent_id": "",
-        },
-        extra_env=extra_env,
-    )
-    try:
-        assert actual.returncode == 0 and not actual.stderr
-        assert actual.stdout, "expected deny or ask, got silence/allow"
-        output = json.loads(actual.stdout)["hookSpecificOutput"]
-        assert output["hookEventName"] == "PreToolUse"
-        assert output["permissionDecision"] in ("deny", "ask"), output
-    except (AssertionError, ValueError, KeyError) as exc:
-        failed += 1
-        print(f"FAIL {label}: expected deny or ask, got {actual!r} ({exc})")
-    else:
-        print(f"PASS {label}")
-
-
 check_claude("claude Edit: conflicting git stash pop", "Edit", "conflict.txt", stash_repo, "deny")
-check_claude_not_allowed(
-    "claude Edit: GIT_DIR and GIT_WORK_TREE pointing at merging repo not allowed",
-    "Edit",
-    "conflict.txt",
-    markers_repo,
-    extra_env={"GIT_DIR": str(merge_repo / ".git"), "GIT_WORK_TREE": str(merge_repo)},
-)
 check_claude(
     "claude Edit: GIT_DIR pointing at merging repo with clean worktree denied",
     "Edit",
@@ -412,6 +387,23 @@ check_claude(
     markers_repo,
     "deny",
     extra_env={"GIT_DIR": str(merge_repo / ".git"), "GIT_WORK_TREE": str(markers_repo)},
+)
+
+# Agent hook and settings files stay denied even when unmerged
+for cfg in (".claude/settings.json", ".codex/hooks.json"):
+    check_claude(f"claude Edit: unmerged {cfg} during merge denied", "Edit", cfg, merge_repo, "deny")
+    check_claude(f"claude Edit: unmerged {cfg} during rebase denied", "Edit", cfg, rebase_repo, "deny")
+check_codex(
+    "codex apply_patch: unmerged .claude/settings.json during merge denied",
+    '*** Update File: .claude/settings.json\n@@\n-{"ours":true}\n+{"resolved":true}',
+    merge_repo,
+    denied_target=".claude/settings.json",
+)
+check_antigravity(
+    "antigravity write_file: unmerged .codex/hooks.json during merge denied",
+    ".codex/hooks.json",
+    merge_repo,
+    denied=True,
 )
 
 # Git failing cases (shim exits non-zero, shim sleeps past 2s timeout)
