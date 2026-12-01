@@ -49,6 +49,8 @@ grep -qF 'Apply step 1 of [Reducing findings](#reducing-findings).' <<< "$dual" 
 grep -qF 'A candidate-caused `BLOCKER` or `CRITICAL` is corroborated if both reviewers report the same defect at the same location.' <<< "$dual" &&
     grep -qF 'Corroborated findings skip `refute`.' <<< "$dual" ||
     fail 'S6: findings on the same defect and location from both reviewers skip refute'
+grep -qE '^1\. If a correction is needed, ' <<< "$dual" ||
+    fail 'S7: two clean reviews launch no correction or re-check'
 grep -qE 'At most two correction rounds; .*escalate.* to the user' <<< "$dual" ||
     fail 'S7: at most two correction rounds, then escalate survivors'
 grep -qF 'When the spec selects a variant, it replaces the lens assignment; `Mode: re-check` also replaces the review duties and return schema.' < <(head -n 1 "$prompt") ||

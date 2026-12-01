@@ -14,7 +14,7 @@ The file-tool and literal-path rules of [Launch one worker](orca-dispatch.md#lau
 
 ## Hooks need review menu
 
-New Codex sessions can show `Hooks need review` after any install, reinstall or `.git/` change, even with identical hooks.
+New Codex sessions can show `Hooks need review` after an install, or a reinstall that changes the installed bundle (which includes the checkout's `.git/`), even with identical hooks.
 
 The wait in terminal step 3 exits 1 with `"blockedReason": "agent-hooks-review-prompt"`. Read the menu with `ORCA terminal read --terminal <handle> --screen` and relay it and its options to the user unchanged. Only the user decides what to select, unless they already chose for this install. Expect `1. Review hooks`, `2. Trust all and continue` and `3. Continue without trusting (hooks won't run)`.
 
@@ -37,6 +37,6 @@ If `worker-start` reports `turn_start_unobserved` and the screen shows the brief
 
 - `scripts/codex-worker.sh` pins `--sandbox workspace-write`, even in untrusted folders or with a configured read-only sandbox. On Windows, `scripts/codex-worker.ps1` passes `--approve-for-me` instead because the workspace-write sandbox cannot reach Orca's named pipe.
 - On Windows, Codex's automatic review, not the user, decides every escalation the worker requests, not just `orca` commands. An approved escalation runs outside the sandbox and can write outside the edit surfaces or the [workspace](delegation.md#files-outside-the-workspace) with no prior surface check; the check after the report still applies.
-- On macOS and Linux, escalations follow the person's Codex approval mode. With "Approve for me" a model approves them, even outside writes, pushes and destructive commands: the sandbox is a first line, not a hard boundary. `approval_policy = "never"` in the person's config removes escalations. Execpolicy allow rules in the person's rules files run commands outside the sandbox even under `never`.
+- On macOS and Linux, escalations follow the person's Codex approval mode. With "Approve for me" a model can approve them, even outside writes, pushes and destructive commands: the sandbox is a first line, not a hard boundary. `approval_policy = "never"` in the person's config removes escalations. Execpolicy allow rules in the person's rules files run commands outside the sandbox even under `never`.
 - Both launchers pass `-c sandbox_workspace_write.network_access=true`, disable the Engram plugin, and disable the `engram` MCP server only if Codex finds it in the effective config. Neither launcher changes the user's config.
 - On Windows, Orca terminals run PowerShell, so the resolved `terminal_command` (and the Codex `split_command`) is `powershell -NoProfile -ExecutionPolicy Bypass -File '<skill-dir>\scripts\codex-worker.ps1' '<model>' '<effort>'`, quoted by PowerShell single-quote rules. `-ExecutionPolicy Bypass` applies only to that process; a policy set by Group Policy still wins.

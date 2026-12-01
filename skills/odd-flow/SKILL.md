@@ -47,7 +47,7 @@ Load a reference only when its step starts.
 | A guard denies or blocks a launch or edit | `references/guards.md` |
 | Task classified large | `references/tracking.md` |
 | Risk line names an item, or the user asks for review | `references/review.md` |
-| About to commit or amend | `references/commit.md` |
+| About to commit, amend or propose a commit | `references/commit.md` |
 | A worker waits on a prompt or asks a question, or something might need the person | `references/escalation.md` |
 | Profile or mode command, unknown profile, resolve error | `references/profiles.md` |
 | Past work, resume, compaction, large-task memory mirror | `references/memory.md` |

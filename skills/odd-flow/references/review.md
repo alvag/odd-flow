@@ -40,7 +40,7 @@ Pin the change as in [Candidate](#candidate). Launch both reviewers concurrently
 
 Merge the reports. Apply step 1 of [Reducing findings](#reducing-findings). A candidate-caused `BLOCKER` or `CRITICAL` is corroborated if both reviewers report the same defect at the same location. Corroborated findings skip `refute`. Send single-source blocking findings to one `refute` batch and apply step 2 of Reducing findings to that batch, including its outcome rules and its limit on parent-run `refute`. The dual steps below replace only steps 3 and 4 (correction and validation).
 
-1. Correction round 1 is the ordinary bounded correction, with the active mode's writer route and line bound. Then launch both reviewers as new workers in `Mode: re-check` with only the corrected finding rows and the correction diff. They return `verified | corroborated | regression` for each corrected ID and add no findings.
+1. If a correction is needed, round 1 is the ordinary bounded correction, with the active mode's writer route and line bound. Then launch both reviewers as new workers in `Mode: re-check` with only the corrected finding rows and the correction diff. They return `verified | corroborated | regression` for each corrected ID and add no findings.
 2. A missing or `unavailable` re-check result escalates to the user. `corroborated` or `regression` allows one more bounded correction and scoped re-check. At most two correction rounds; escalate survivors to the user.
 3. Finally validate once with a `verify` worker scoped to the original specs plus the corrected findings. Escalate a regression or unfixed finding.
 

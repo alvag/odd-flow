@@ -1,6 +1,6 @@
 # Committing
 
-Only the parent commits (Hard Rule 5).
+Load before creating, amending or proposing a commit. Only the parent commits (Hard Rule 5).
 
 ## Precedence
 
@@ -13,7 +13,7 @@ Only the parent commits (Hard Rule 5).
 1. Run `git diff --staged`. If empty, show `git status`, ask which paths to stage, and stage exactly those. Never run `git add -A`, `git add .` or `git commit -a` on your own, and never add files to existing staging.
 2. Scope: a ticket the user named, else the first match of `[A-Z][A-Z0-9]+-\d+` in `git branch --show-current`. None found: ask once whether to add one; otherwise omit the scope.
 3. Compose the message (format below).
-4. Show the staged files and message and commit only after approval. If the user already approved this commit ("commit directly"), show the summary and commit without asking again.
+4. Show the staged files and the proposed message, and ask for confirmation. Commit only after approval. If the user already approved this commit ("commit directly"), show the summary and commit without asking again.
 5. Write the message with the file tool to a scratch file outside the worktree, then run `git commit -F <file>`. Never pass a multi-line message through a heredoc or here-string: some agent shells and Orca terminals hang on them. Verify with `git log -1 --format='%h %s'` and `git status --porcelain`, and report the hash.
 
 ## Message format

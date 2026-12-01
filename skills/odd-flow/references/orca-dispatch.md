@@ -8,7 +8,7 @@ Resolve the Orca executable as the installed `orchestration` skill says (`ORCA_C
 
 1. Resolve the role:
    `python3 <skill-dir>/scripts/profile.py resolve <role> --json`
-   Use its `flags` exactly and print its `notice`. On a non-zero exit, stop and report the error; do not launch with guessed flags.
+   Use its `flags` exactly and print its `notice`. On a non-zero exit, stop and report the error; do not launch with guessed flags. A profile entry counts as the user naming the model, so its model and effort are allowed.
    For a `codex` agent, load [orca-codex.md](orca-codex.md) before building the spec; when the worker or this session is Antigravity, [orca-antigravity.md](orca-antigravity.md).
 2. Build the full spec from `assets/spec-template.md` and `assets/roles/<role>.md` and write it with the file tool, never heredocs, to a scratch file outside the worktree (for example `$TMPDIR/odd-flow/<session>/<task-id>.md`). Codex workers also need a [pointer spec](orca-codex.md#pointer-spec).
    Pass `--spec-file` the resolved literal path, quoted if needed, not a variable (such as `$SPEC`), command substitution, or glob. In Claude Code, a guard denial means the launch did not run: fix the spec or path and retry; do not bypass the guard, which checks the declaration at launch, not later edits.
@@ -19,7 +19,7 @@ Resolve the Orca executable as the installed `orchestration` skill says (`ORCA_C
    On a non-zero exit, report the error and do not launch. Load [orca-recovery.md](orca-recovery.md) on that exit, an `orphan_leaf`, an unusable reply or a Windows parent. Report any `title_error` but continue.
    Before `task-create`, compare the returned `agent`, `model` and `effort` with the same fields in the resolve JSON from step 1 (`null` means the profile does not set that field). On a mismatch, close the returned handle, if any, with `ORCA terminal close --terminal <handle>` and report the mismatch without launching.
    - A returned `handle` (Claude, Codex and Antigravity; split pane or tab): use it for terminal steps 1, 3 and 4 below and skip step 2.
-   - Only when `handle` is `null`: start by the `launch` field of the resolve result. A profile entry counts as the user naming the model, so its model and effort are allowed.
+   - Only when `handle` is `null`: start by the `launch` field of the resolve result.
    - `worker-start`:
      `ORCA orchestration worker-start --environment local --spec-file <file> --task-title "<T# role: short title>" --worktree current <flags>`
      For a dependent unit, create the Task up front with terminal step 1. Once it can launch, use `--task <taskId>` instead of `--spec-file` and `--task-title`.
@@ -31,7 +31,7 @@ Resolve the Orca executable as the installed `orchestration` skill says (`ORCA_C
      3. `ORCA terminal wait --terminal <handle> --for tui-idle --timeout-ms 60000 --json`.
         A trust or hooks prompt blocks the wait without failing the step: keep the terminal open, do not run step 4 yet, and relay it unchanged; only the user decides. On `"blockedReason": "agent-hooks-review-prompt"`, follow the [hooks menu steps](orca-codex.md#hooks-need-review-menu); on `"agent-trust-workspace"`, the [workspace trust steps](orca-antigravity.md#workspace-trust-prompt).
      4. `ORCA orchestration worker-start --environment local --task <taskId> --terminal <handle> --json`, without `flags`.
-     If a step fails, close what you opened (`ORCA terminal close --terminal <handle>`) and report the error with any `taskId`. The task stays unassigned for a retry with `worker-start --task`; never fall back to `worker-start --agent codex`.
+     If a step fails (an [unsent Codex draft](orca-codex.md#unsent-draft) gets its one Enter first), close what you opened (`ORCA terminal close --terminal <handle>`) and report the error with any `taskId`. The task stays unassigned for a retry with `worker-start --task`; never fall back to `worker-start --agent codex`.
 4. End the turn. Orca wakes you; never poll.
 
 ## Several workers
@@ -52,6 +52,8 @@ For every `ORCA orchestration send` and `ORCA orchestration reply` message body,
 - On every wake, after the message and any checks above, run `ORCA orchestration task-list --environment local --ready --brief` and start this request's ready Tasks. Orca marks a dependent ready on success alone: start it only after every dependency's report passes those checks.
 
 ## Without Orca
+
+The startup `orca:` line of `profile.py show` and `orca_terminal` in the resolve JSON show whether the session runs in an Orca terminal; outside one it cannot start workers (`worker-start` fails with `no_active_sender_terminal`).
 
 Missing Orca never stops ODD. Use the fallback without asking when `orca_terminal` is null, the `orca` executable is missing, `ORCA status --json` fails, or a start fails with `no_active_sender_terminal` or at readiness:
 

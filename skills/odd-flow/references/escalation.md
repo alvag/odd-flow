@@ -4,7 +4,7 @@ The main session settles operational matters; the person decides what [Goes to t
 
 ## The main session settles
 
-- [Worker permission prompts](#worker-permission-prompts) for commands within the worker's spec, worktree and own temp scratch.
+- [Worker permission prompts](#worker-permission-prompts) for commands that fit the worker's spec and stay in the worker's worktree or its own temp scratch.
 - Tooling hiccups and retries, within the [correction bounds](delegation.md#correction-bounds).
 - Which checks run, as odd-flow's rules say ([delegation.md](delegation.md), [review.md](review.md)).
 - A worker question the spec or the user's instructions answer.
