@@ -1328,6 +1328,22 @@ class LaunchGuardCheck(unittest.TestCase):
             with self.subTest(command=command):
                 self.allow("win32", command, runtime="claude")
 
+    def test_input_process_substitution_is_not_a_pipe_152(self):
+        for command in ("orca orchestration check --json < <(bash gen.sh)",
+                        "orca orchestration check | diff - <(bash gen.sh)"):
+            with self.subTest(command=command):
+                self.allow("linux", command, runtime="claude")
+
+    def test_batch_mentions_in_plain_arguments_stay_allowed_152(self):
+        for command in ("git commit -m 'docs: explain orca.cmd shims | wrappers'",
+                        "grep -n 'orca.cmd|orca.bat' README.md",
+                        '"$HOME/build".cmd --target "release"'):
+            with self.subTest(command=command):
+                self.allow("win32", command, runtime="claude")
+
+    def test_linux_bash_keeps_backslash_cr_lf_unjoined_152(self):
+        self.allow("linux", "orca orchestration worker-\\\r\nstart --spec-file bad.md", runtime="claude")
+
     def test_decoy_only_lines_allowed_on_linux_readers_153(self):
         worker = "orca orchestration worker-start --spec-file bad.md"
         for allowed in (
