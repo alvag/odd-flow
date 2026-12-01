@@ -5,9 +5,10 @@ import glob
 import importlib.util
 import json
 import os
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import sys
+import time
 
 CODEX = sys.argv[1:] == ["--runtime", "codex"]
 ANTIGRAVITY = sys.argv[1:] == ["--runtime", "antigravity"]
@@ -123,6 +124,8 @@ PATCH_WHITESPACE = " \t\n\r\v\f\x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u200
 GIT_ENV_OVERRIDES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")
 GIT_OPERATION_FILES = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD")
 GIT_OPERATION_DIRS = ("rebase-merge", "rebase-apply")
+CONFLICT_CHECK_BUDGET_SECONDS = 3.0
+UNMERGED_RECORD_HEADER = re.compile(r"[0-7]+ [0-9a-fA-F]+ [123]\Z")
 
 
 class LaunchError(ValueError):
@@ -900,21 +903,43 @@ def load_prompt_hook():
     return module
 
 
-def workspace_root(cwd, workspace_paths=()):
+def stripped_git_env():
+    return {key: value for key, value in os.environ.items() if key not in GIT_ENV_OVERRIDES}
+
+
+def run_git(args, *, cwd, env, timeout):
     import subprocess
 
-    git = subprocess.run(
-        ["git", "-C", str(cwd), "rev-parse", "--show-toplevel"],
-        capture_output=True, timeout=2, check=False,
+    return subprocess.run(
+        ["git", "-C", str(cwd), "-c", "core.fsmonitor=false", *args],
+        env=env, capture_output=True, timeout=timeout, check=False,
     )
+
+
+def workspace_root(cwd, workspace_paths=()):
+    git = run_git(["rev-parse", "--show-toplevel"], cwd=cwd, env=stripped_git_env(), timeout=2)
     if git.returncode == 0:
-        return Path(git.stdout.decode("utf-8").rstrip("\r\n")).resolve()
+        toplevel = git.stdout.decode("utf-8").rstrip("\r\n")
+        if toplevel:
+            return Path(toplevel).resolve()
     if workspace_paths:
         resolved_cwd = cwd.resolve()
         roots = [Path(path).resolve() for path in workspace_paths]
         return next((root for root in roots if workspace_spelling(resolved_cwd, root).is_relative_to(root)), roots[0])
     fallback = None if CODEX or ANTIGRAVITY else os.environ.get("CLAUDE_PROJECT_DIR")
     return Path(fallback or cwd).resolve()
+
+
+def env_workspace_root(cwd):
+    """Return the Git top level from inherited GIT_* overrides when any is non-empty, else None."""
+    if not any(os.environ.get(key) for key in GIT_ENV_OVERRIDES):
+        return None
+    git = run_git(["rev-parse", "--show-toplevel"], cwd=cwd, env=None, timeout=2)
+    if git.returncode == 0:
+        toplevel = git.stdout.decode("utf-8").rstrip("\r\n")
+        if toplevel:
+            return Path(toplevel).resolve()
+    return None
 
 
 def workspace_spelling(target, root):
@@ -939,6 +964,13 @@ def path_decision(target, root, temp_roots):
     if any(target.is_relative_to(temp_root) for temp_root in temp_roots):
         return None
     return "ask"
+
+
+def target_decision(path, root, temp_roots, env_root=None):
+    """Classify a resolved path against the stripped root, adding any env_root denial."""
+    if env_root is not None and path_decision(workspace_spelling(path, env_root), env_root, temp_roots) == "deny":
+        return "deny"
+    return path_decision(workspace_spelling(path, root), root, temp_roots)
 
 
 def system_temp_roots():
@@ -1041,11 +1073,14 @@ def worker_edit_denial(targets, payload, granted):
     try:
         cwd, workspaces = edit_location(payload)
         root = workspace_root(cwd, workspaces)
+        env_root = env_workspace_root(cwd)
+        roots = [root] if env_root is None or env_root == root else [root, env_root]
         for target in targets:
-            for path in agent_config_paths(edit_target(cwd, target), root):
-                name = agent_config_name(path, root)
-                if name and agent_config_key(path, root) not in granted:
-                    return agent_config_reason(name)
+            for check_root in roots:
+                for path in agent_config_paths(edit_target(cwd, target), check_root):
+                    name = agent_config_name(path, check_root)
+                    if name and agent_config_key(path, root) not in granted:
+                        return agent_config_reason(name)
     except Exception:
         # Without verified paths, deny only a target spelled like a protected file.
         for target in targets:
@@ -1054,47 +1089,171 @@ def worker_edit_denial(targets, payload, granted):
     return None
 
 
-def conflict_resolution_allowed(path, root=None):
-    """Allow a parent edit only for an unmerged non-agent-config file of an active Git operation."""
+def parent_edit_reason(target, unavailable=False):
+    delegate = "Full delegation sends workspace changes to a bounded writer."
+    suffix = " (conflict check unavailable)" if unavailable else ""
+    return f"Parent edit denied for {target!r}. {delegate}{suffix}"
+
+
+def conflict_check_state(budget=CONFLICT_CHECK_BUDGET_SECONDS):
+    return {
+        "deadline": time.monotonic() + budget,
+        "rev": {},
+        "toplevels": {},
+        "unmerged": {},
+        "unavailable": False,
+    }
+
+
+def run_conflict_git(args, *, cwd, env, state):
     import subprocess
 
+    remaining = state["deadline"] - time.monotonic()
+    if remaining <= 0:
+        state["unavailable"] = True
+        return None
+    try:
+        return run_git(args, cwd=cwd, env=env, timeout=remaining)
+    except (OSError, subprocess.TimeoutExpired):
+        state["unavailable"] = True
+        return None
+
+
+def cached_toplevel_for(parent, toplevels, git_env):
+    if git_env.get("GIT_CEILING_DIRECTORIES") or not parent.is_dir():
+        return None
+    try:
+        parent_dev = parent.stat().st_dev
+    except OSError:
+        return None
+    for toplevel in sorted(toplevels, key=lambda p: len(p.parts), reverse=True):
+        if not parent.is_relative_to(toplevel):
+            continue
+        try:
+            if toplevel.stat().st_dev != parent_dev:
+                continue
+        except OSError:
+            continue
+        cur = parent
+        nested = False
+        while cur != toplevel:
+            if cur.name == ".git" or os.path.lexists(cur / ".git"):
+                nested = True
+                break
+            cur = cur.parent
+        if not nested:
+            return toplevels[toplevel]
+    return None
+
+
+def parse_unmerged_paths(stdout, toplevel):
+    raw = stdout.decode("utf-8")
+    if not raw:
+        return frozenset()
+    if not raw.endswith("\0"):
+        raise ValueError("unterminated ls-files output")
+    pure_path = PureWindowsPath if os.name == "nt" else PurePosixPath
+    paths = set()
+    for record in raw[:-1].split("\0"):
+        header, sep, relpath = record.partition("\t")
+        if not sep or not relpath or not UNMERGED_RECORD_HEADER.fullmatch(header):
+            raise ValueError("unexpected ls-files record")
+        pure = pure_path(relpath)
+        if relpath.startswith(("/", "\\")) or pure.is_absolute() or ".." in pure.parts:
+            raise ValueError("unexpected ls-files path")
+        paths.add(toplevel / relpath)
+    return frozenset(paths)
+
+
+def conflict_resolution_allowed(path, root=None, env_root=None, *, state=None):
+    """Allow a parent edit only for an unmerged non-agent-config file of an active Git operation."""
+    if state is None:
+        state = conflict_check_state()
+    state["unavailable"] = False
     try:
         normalized = Path(os.path.normpath(path if path.is_absolute() else os.path.abspath(path)))
         if path.is_symlink() or normalized.is_symlink():
             return False
-        if root is not None and any(agent_config_name(candidate, root) for candidate in agent_config_paths(path, root)):
+        check_roots = [r for r in dict.fromkeys((root, env_root)) if r is not None]
+        if any(
+            agent_config_name(candidate, check_root)
+            for check_root in check_roots
+            for candidate in agent_config_paths(path, check_root)
+        ):
             return False
         resolved = path.resolve()
         if resolved.is_dir():
             return False
-        git_env = {key: value for key, value in os.environ.items() if key not in GIT_ENV_OVERRIDES}
-        rev = subprocess.run(
-            ["git", "-C", str(resolved.parent), "rev-parse", "--show-toplevel", "--absolute-git-dir"],
-            env=git_env, capture_output=True, timeout=2, check=False,
-        )
-        if rev.returncode != 0:
-            return False
-        lines = rev.stdout.decode("utf-8").splitlines()
-        if len(lines) != 2 or not lines[0] or not lines[1]:
-            return False
-        toplevel = Path(lines[0]).resolve()
-        if toplevel != root and any(
+        git_env = stripped_git_env()
+        parent = resolved.parent
+        if parent in state["rev"]:
+            repo = state["rev"][parent]
+            if repo is None:
+                return False
+            if repo is False:
+                state["unavailable"] = True
+                return False
+        else:
+            repo = cached_toplevel_for(parent, state["toplevels"], git_env)
+            if repo is not None:
+                state["rev"][parent] = repo
+            else:
+                rev = run_conflict_git(
+                    ["rev-parse", "--show-toplevel", "--absolute-git-dir"],
+                    cwd=parent, env=git_env, state=state,
+                )
+                if rev is None:
+                    state["rev"][parent] = False
+                    return False
+                if rev.returncode != 0:
+                    state["rev"][parent] = None
+                    return False
+                try:
+                    lines = rev.stdout.decode("utf-8").splitlines()
+                except UnicodeDecodeError:
+                    state["rev"][parent] = False
+                    state["unavailable"] = True
+                    return False
+                if len(lines) != 2 or not lines[0] or not lines[1]:
+                    state["rev"][parent] = False
+                    state["unavailable"] = True
+                    return False
+                toplevel = Path(lines[0]).resolve()
+                git_dir = Path(lines[1])
+                repo = (toplevel, git_dir)
+                state["rev"][parent] = repo
+                state["toplevels"][toplevel] = repo
+
+        toplevel, git_dir = repo
+        if toplevel not in check_roots and any(
             agent_config_name(candidate, toplevel) for candidate in agent_config_paths(path, toplevel)
         ):
             return False
-        git_dir = Path(lines[1])
-        if not (
-            any((git_dir / name).is_file() for name in GIT_OPERATION_FILES)
-            or any((git_dir / name).is_dir() for name in GIT_OPERATION_DIRS)
-        ):
+
+        unmerged_entry = state["unmerged"].get(repo)
+        if unmerged_entry is None:
+            if not (
+                any((git_dir / name).is_file() for name in GIT_OPERATION_FILES)
+                or any((git_dir / name).is_dir() for name in GIT_OPERATION_DIRS)
+            ):
+                unmerged_entry = (False, frozenset(), False)
+            else:
+                ls = run_conflict_git(["ls-files", "-u", "-z"], cwd=toplevel, env=git_env, state=state)
+                if ls is None or ls.returncode != 0:
+                    unmerged_entry = (False, frozenset(), True)
+                else:
+                    try:
+                        unmerged_entry = (True, parse_unmerged_paths(ls.stdout, toplevel), False)
+                    except ValueError:
+                        unmerged_entry = (False, frozenset(), True)
+            state["unmerged"][repo] = unmerged_entry
+
+        active, unmerged, unavailable = unmerged_entry
+        if unavailable:
+            state["unavailable"] = True
             return False
-        diff = subprocess.run(
-            ["git", "-C", str(toplevel), "diff", "--name-only", "--diff-filter=U", "-z"],
-            env=git_env, capture_output=True, timeout=2, check=False,
-        )
-        if diff.returncode != 0:
+        if not active:
             return False
-        unmerged = {toplevel / entry for entry in diff.stdout.decode("utf-8").split("\0") if entry}
         lexical = lexical_spelling(normalized, toplevel)
         canonical = workspace_spelling(resolved, toplevel)
         return lexical == canonical and canonical in unmerged
@@ -1127,13 +1286,15 @@ def parent_edit_decision(payload, field):
         target_path = edit_target(cwd, target)
         resolved = target_path.resolve()
         root = workspace_root(cwd)
-        decision = path_decision(workspace_spelling(resolved, root), root, system_temp_roots())
+        env_root = env_workspace_root(cwd)
+        decision = target_decision(resolved, root, system_temp_roots(), env_root)
     except Exception:
         return "deny", f"Could not verify the edit target {target!r}. {delegate}"
     if decision == "deny":
-        if conflict_resolution_allowed(target_path, root):
+        conflict_state = conflict_check_state()
+        if conflict_resolution_allowed(target_path, root, env_root, state=conflict_state):
             return None, None
-        return decision, f"Parent edit denied for {target!r}. {delegate}"
+        return decision, parent_edit_reason(target, conflict_state["unavailable"])
     if decision == "ask":
         return decision, external_edit_reason(target)
     return None, None
@@ -1220,15 +1381,17 @@ def codex_patch_denial(payload):
         if not cwd.is_absolute() or not cwd.is_dir():
             raise ValueError("missing local working directory")
         root = workspace_root(cwd)
+        env_root = env_workspace_root(cwd)
         temp_roots = system_temp_roots()
+        conflict_state = conflict_check_state()
         for target in targets:
             target_path = edit_target(cwd, target)
             for path in edit_paths(target_path):
-                decision = path_decision(workspace_spelling(path, root), root, temp_roots)
+                decision = target_decision(path, root, temp_roots, env_root)
                 if decision == "deny":
-                    if conflict_resolution_allowed(target_path, root):
+                    if conflict_resolution_allowed(target_path, root, env_root, state=conflict_state):
                         continue
-                    return f"Parent edit denied for {target!r}. {delegate}"
+                    return parent_edit_reason(target, conflict_state["unavailable"])
                 if decision == "ask":
                     return external_edit_reason(target)
     except Exception:
@@ -1394,13 +1557,15 @@ def antigravity_edit_decision(payload, args):
         target_path = edit_target(cwd, target)
         paths = edit_paths(target_path)
         root = workspace_root(cwd, workspaces)
+        env_root = env_workspace_root(cwd)
         temp_roots = system_temp_roots()
-        decisions = [path_decision(workspace_spelling(path, root), root, temp_roots) for path in paths]
+        decisions = [target_decision(path, root, temp_roots, env_root) for path in paths]
     except Exception:
         return "deny", f"Could not verify the edit target {target!r} or delegation mode. {delegate}"
     if "deny" in decisions:
-        if not conflict_resolution_allowed(target_path, root):
-            return "deny", f"Parent edit denied for {target!r}. {delegate}"
+        conflict_state = conflict_check_state()
+        if not conflict_resolution_allowed(target_path, root, env_root, state=conflict_state):
+            return "deny", parent_edit_reason(target, conflict_state["unavailable"])
     if "ask" in decisions:
         return "force_ask", external_edit_reason(target)
     return None, None
