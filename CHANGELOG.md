@@ -11,7 +11,9 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Added
 
-- Workers and native subagents can no longer edit agent hook and settings files of Claude Code, Codex or Antigravity through the guarded edit tools, in either mode. A worker may edit one only when its first prompt names that exact file under `## Allowed edit surfaces`; native subagents get no exception, and `Bash` and `run_command` writes are not covered. See [Allowed edit surfaces](skills/odd-flow/references/delegation.md#allowed-edit-surfaces).
+- `skills/odd-flow/scripts/surface.py` adds `snapshot` and `agent-config` subcommands (sharing `AGENT_CONFIG` with `scripts/pre-tool-use.py`) so the parent can capture protected agent-config state outside the workspace before launching a writer and reject post-run shell writes (`Bash`, `run_command`), deletions, or symlink swaps to ungranted protected paths.
+
+- Workers and native subagents can no longer edit agent hook and settings files of Claude Code, Codex or Antigravity through the guarded edit tools, in either mode. A worker may edit one only when its first prompt names that exact file under `## Allowed edit surfaces`; native subagents get no exception, and the parent's post-run `surface.py agent-config` check catches `Bash` and `run_command` writes. See [Allowed edit surfaces](skills/odd-flow/references/delegation.md#allowed-edit-surfaces).
 
 - `skills/odd-flow/references/escalation.md` sets what the main session settles itself and what goes to the person. The main session answers worker permission prompts with Orca's `orchestration approve` and `deny`, never with pane keystrokes; approval needs the Orca setting "Let coordinators approve worker permission prompts". Verified with a Claude Code worker on macOS only.
 

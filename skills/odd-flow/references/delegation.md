@@ -1,6 +1,6 @@
 # Delegation triggers
 
-Who writes, and the writer triggers, are the active mode file's rule. The triggers below hold in both modes; each is mandatory only when its condition truly holds, with the reason recorded in one line before launching.
+Who writes follows the active mode file. These triggers hold in both modes and are mandatory only when their condition truly holds; record the reason in one line before launching.
 
 | Trigger | Condition | Role |
 |---|---|---|
@@ -15,7 +15,7 @@ A trigger names a role, not a runtime; it never stops the work because Orca is m
 
 - A unit is one independent behavior with its code, tests and docs together. Never split one behavior into test, docs and code workers.
 - A delivery that depends on another is not independent: run them in order.
-- Each writer prompt names the existing helpers it must reuse for shared state and the invariants they keep.
+- Name the existing helpers and invariants each writer must reuse.
 
 ## Allowed edit surfaces
 
@@ -28,11 +28,11 @@ Every `write` launch carries `## Allowed edit surfaces`:
 - pre-existing untracked targets listed explicitly; directories for new files only when the task needs them;
 - nothing wider than the task.
 
-A writer that needs another path returns it with a reason. Add it yourself when it serves the authorized objective; ask the user only for new scope, another repository or a destructive operation. Parallel writers in one worktree must have disjoint surfaces; units that need the same file run in order or in separate worktrees. In Claude Code auto mode, a path mailed to a running writer can still be denied; launch a new writer whose spec lists it.
+When a writer returns a needed path with a reason, add it if it serves the objective; ask the user only for new scope, another repo or destructive work. Parallel writers in one worktree need disjoint surfaces; otherwise run in order or separate worktrees. In Claude Code auto mode, mailed paths can still fail; launch a new writer listing it.
 
-A hook checks the surface at [supported writer launches](guards.md#writer-launch-admission) in either mode, not what the writer later edits. Where no supported hook runs, the rule is prompt-only; check a spec with `python3 -I skills/odd-flow/scripts/surface.py check <spec-file>` from the plugin root. After each writer returns, compare `git diff --name-only` (or, without Git, the [shadow status](no-git-folders.md#shadow-snapshots)) against its surface and reject out-of-surface edits.
+A hook checks the surface at [supported writer launches](guards.md#writer-launch-admission) in either mode, not what the writer later edits. Where no supported hook runs, the rule is prompt-only; check a spec with `python3 -I skills/odd-flow/scripts/surface.py check <spec-file>` from the plugin root. Before each writer launches, run `surface.py snapshot <root> <out-file>` outside the workspace and keep its printed digest; after it returns, run `surface.py agent-config <spec-file> <snapshot-file> <digest> <root>` alongside comparing `git diff --name-only` (or [shadow status](no-git-folders.md#shadow-snapshots)) against its surface, and reject the writer if either flags edits.
 
-The edit tools deny workers and native subagents the [agent hook and settings files](guards.md#worker-agent-config-guard), in either mode. A writer may write one only when its first prompt names that exact file under `## Allowed edit surfaces` (not a glob, directory or root); name it only when the person's request covers that change. Native subagents get no exception. `Bash` and `run_command` writes are not covered.
+The edit tools deny workers and native subagents the [agent hook and settings files](guards.md#worker-agent-config-guard), in either mode. A writer may write one only when its first prompt names that exact file under `## Allowed edit surfaces` (not a glob, directory or root); name it only when the person's request covers that change. Native subagents get no exception. Post-run `snapshot` and `agent-config` cover `Bash` and `run_command` writes.
 
 ## Files outside the workspace
 
