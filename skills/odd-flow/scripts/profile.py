@@ -1274,11 +1274,19 @@ def _list_state_files(fd, folder, label, cutoff, errors, deadline, *, remove=Fal
                 yield path
 
 
-def _scan_session_state(data_dirs, cutoff, *, remove, errors=None, deadline=None):
+def _scan_session_state(data_dirs, cutoff, *, remove, errors=None, deadline=None,
+                        start_index=0, progress=None):
     result = {key: [] for key in ("session_bindings", "prompt_sessions", "session_modes")}
     bindings_found = False
-    for key, base, parts, label, parent in _state_folders(data_dirs):
+    folders = list(_state_folders(data_dirs))
+    if progress is not None:
+        progress.update(exhausted=False, next_index=0)
+    for offset in range(len(folders)):
+        index = (start_index + offset) % len(folders)
+        key, base, parts, label, parent = folders[index]
         if deadline is not None and time.monotonic() >= deadline:
+            if progress is not None:
+                progress.update(exhausted=True, next_index=index)
             break
         folder = base.joinpath(*parts)
         try:
@@ -1302,6 +1310,11 @@ def _scan_session_state(data_dirs, cutoff, *, remove, errors=None, deadline=None
             if errors is None:
                 raise
             errors.append(exc)
+        # A folder that stops at the deadline is passed over so a later start reaches the next ones.
+        if deadline is not None and time.monotonic() >= deadline:
+            if progress is not None:
+                progress.update(exhausted=True, next_index=(index + 1) % len(folders))
+            break
     return result, bindings_found
 
 
@@ -1310,12 +1323,17 @@ def list_session_state(data_dirs, *, cutoff=None):
     return _scan_session_state(data_dirs, cutoff, remove=False)[0]
 
 
-def prune_session_state(data_dirs, cutoff, *, errors=None, deadline=None):
-    """Return removed counts, optionally collecting failures or stopping at a monotonic deadline."""
+def prune_session_state(data_dirs, cutoff, *, errors=None, deadline=None, start_index=0, progress=None):
+    """Return removed counts, optionally collecting failures or stopping at a monotonic deadline.
+
+    The scan begins at folder start_index and wraps around. A progress dict receives `exhausted`
+    and the `next_index` to resume from.
+    """
     if errors is None:
         errors = []
     removed, bindings_found = _scan_session_state(
         data_dirs, cutoff, remove=True, errors=errors, deadline=deadline,
+        start_index=start_index, progress=progress,
     )
     counts = {key: len(paths) for key, paths in removed.items()}
     if not bindings_found:
