@@ -237,7 +237,7 @@ ARGS="list"; out=$(run CLAUDE_CODE_SESSION_ID=s1); ec=$?
 expect "invalid json rejected" "invalid JSON" "$out" 2 $ec
 
 # --- unreadable state must fail explicitly, never degrade to none/organic ---
-prune_zero=$'removed 0 session binding(s) older than 30 days\nremoved 0 prompt-hook record(s) older than 30 days\nremoved 0 mode-notice record(s) older than 30 days'
+prune_zero=$'removed 0 session binding(s) older than 30 days\nremoved 0 prompt-hook record(s) older than 30 days\nremoved 0 mode-notice record(s) older than 30 days\nremoved 0 worker record(s) older than 30 days'
 permission_probe() {
   python3 -I - "$T" "$1" <<'PY'
 import sys
@@ -377,9 +377,9 @@ if (( search_restricted )); then
   expected_two="odd-flow: $data/odd-flow-two: cannot discover plugin data: [Errno 13] Permission denied: '$data/odd-flow-two'"
   expected="$expected_one"$'\n'"$expected_two"
   [[ "$out" == *"$expected_two"$'\n'"$expected_one"* ]] && expected="$expected_two"$'\n'"$expected_one"
-  expect "prune reports a non-searchable Claude data root once" "$prune_zero"$'\n'"$expected" "$out" 2 $ec exact
+  expect "prune reports one error per entry in a non-searchable Claude data root" "$prune_zero"$'\n'"$expected" "$out" 2 $ec exact
 else
-  skip_permissions 400 "prune ignores non-searchable data roots without matching entries" "prune reports a non-searchable Claude data root once"
+  skip_permissions 400 "prune ignores non-searchable data roots without matching entries" "prune reports one error per entry in a non-searchable Claude data root"
 fi
 
 # prune: unreadable home, unreadable sessions dir, read-only sessions dir with an expired binding
@@ -517,7 +517,7 @@ sessions_path=$(native_path "$SF/sessions")
 sessions_errno=$(python3 -I -c 'import errno, sys; print(OSError(errno.ENOTDIR, "Not a directory", sys.argv[1]), end="")' "$sessions_path")
 expect "sessions as file: prune keeps full path in errno" "$prune_zero"$'\n'"odd-flow: $sessions_path: cannot read session bindings: $sessions_errno" "$out" 2 $ec exact
 
-python3 -I - "$P" "$T" "$read_restricted" "$write_restricted" <<'PY'
+python3 -I - "$P" "$T" "$read_restricted" "$write_restricted" "$search_restricted" <<'PY'
 import atexit
 import errno
 import hashlib
@@ -531,7 +531,7 @@ import tempfile
 import time
 from pathlib import Path
 
-script, scratch, read_restricted, write_restricted = sys.argv[1:]
+script, scratch, read_restricted, write_restricted, search_restricted = sys.argv[1:]
 root = Path(scratch) / "session-state"
 if sys.platform == "win32":
     temp = Path(os.environ["TEMP"])
@@ -550,6 +550,9 @@ env = {
 now = time.time()
 old_key = hashlib.sha256(b"old session").hexdigest()
 new_key = hashlib.sha256(b"new session").hexdigest()
+orphan_old_key = hashlib.sha256(b"orphan old session").hexdigest()
+orphan_young_key = hashlib.sha256(b"orphan young session").hexdigest()
+worker_buckets = ("worker-surfaces", "worker-roles", "worker-action-grants", "writer-launches")
 recent_by_default = now - 15 * 86400
 expired_by_default = now - 60 * 86400
 removed, kept = [], []
@@ -600,6 +603,16 @@ for data_dir in data_dirs:
         file(data_dir / record_bucket / old_key, recent_by_default, removed)
         file(data_dir / record_bucket / new_key, now, kept)
 
+for wb in worker_buckets:
+    file(data_dirs[0] / wb / orphan_old_key, recent_by_default, removed)
+    file(data_dirs[0] / wb / new_key, expired_by_default, kept)
+    file(data_dirs[0] / wb / orphan_young_key, now, kept)
+file(data_dirs[0] / "worker-roles" / old_key, recent_by_default, removed)
+file(data_dirs[0] / "worker-roles" / "notes", expired_by_default, kept)
+worker_link = data_dirs[0] / "worker-roles" / ("3" * 64)
+if symlink("prune preserves a symlinked worker record", worker_link, file(outside / "worker-target", expired_by_default, kept)):
+    kept.append(worker_link)
+
 target = file(outside / "prompt-sessions" / old_key, expired_by_default, kept)
 symlink("prune ignores a symlinked plugin data directory", claude_data / "odd-flow-symlink", outside, directory=True)
 file(claude_data / "unrelated/prompt-sessions" / old_key, expired_by_default, kept)
@@ -621,16 +634,21 @@ assert lines[0] == "no session bindings", lines
 assert lines[1:] == [
     "removed 5 prompt-hook record(s) older than 7 days",
     "removed 5 mode-notice record(s) older than 7 days",
+    "removed 5 worker record(s) older than 7 days",
 ], lines
 
 # Both Claude config paths may refer to the same directory.
 file(data_dirs[1] / "prompt-sessions" / old_key, expired_by_default, [])
 file(data_dirs[1] / "session-modes" / old_key, recent_by_default, kept)
+file(data_dirs[1] / "worker-roles" / orphan_old_key, expired_by_default, [])
+file(data_dirs[1] / "worker-roles" / new_key, expired_by_default, kept)
+file(data_dirs[1] / "writer-launches" / orphan_young_key, recent_by_default, kept)
 default_lines = prune(CLAUDE_CONFIG_DIR=str(home / ".claude"))
 assert default_lines == [
     "no session bindings",
     "removed 1 prompt-hook record(s) older than 30 days",
     "removed 0 mode-notice record(s) older than 30 days",
+    "removed 1 worker record(s) older than 30 days",
 ], default_lines
 assert all(path.exists() for path in kept)
 
@@ -652,7 +670,7 @@ only_default_claude = list(helpers["discover_plugin_data_dirs"]())
 assert len(only_default_claude) == 4 and set(only_default_claude) == set(data_dirs[1:]), only_default_claude
 listed = helpers["list_session_state"](discovered)
 assert {key: len(value) for key, value in listed.items()} == {
-    "session_bindings": 2, "prompt_sessions": 5, "session_modes": 6,
+    "session_bindings": 2, "prompt_sessions": 5, "session_modes": 6, "worker_records": 10,
 }, listed
 assert old_binding.exists() and all(path.exists() for path in kept)
 no_runtimes = str(root / "no-runtimes")
@@ -723,10 +741,54 @@ assert result.stdout.splitlines() == [
     "removed 1 session binding(s) older than 30 days",
     "removed 1 prompt-hook record(s) older than 30 days",
     "removed 1 mode-notice record(s) older than 30 days",
+    "removed 0 worker record(s) older than 30 days",
 ], result
 assert sorted(result.stderr.splitlines()) == sorted(errors), result
 assert not [path for path in expired if path.exists()]
 assert broken.is_file() and (write_restricted != "1" or stuck.is_file())
+
+# If checking the sibling prompt-sessions folder fails for any reason other than "not found",
+# worker records must survive (never prune on doubt).
+doubt_worker = file(broken.parent / "worker-roles" / orphan_old_key, expired_by_default, [])
+doubt_result = subprocess.run([sys.executable, "-I", script, "prune"], env=env,
+                              capture_output=True, text=True)
+assert doubt_result.returncode == 2, doubt_result
+assert doubt_worker.is_file(), doubt_worker
+if read_restricted == "1":
+    unreadable_prompt_dir = data_dirs[0] / "prompt-sessions"
+    unreadable_worker = file(data_dirs[0] / "worker-roles" / orphan_old_key, expired_by_default, [])
+    try:
+        unreadable_prompt_dir.chmod(0o000)
+        unreadable_result = subprocess.run([sys.executable, "-I", script, "prune"], env=env,
+                                           capture_output=True, text=True)
+    finally:
+        unreadable_prompt_dir.chmod(0o700)
+    assert unreadable_result.returncode == 2, unreadable_result
+    assert unreadable_worker.is_file(), unreadable_worker
+
+# A symlinked prompt-sessions folder must keep old worker records in that data dir.
+linked_worker = file(linked_bucket / "worker-roles" / old_key, expired_by_default, [])
+if (linked_bucket / "prompt-sessions").is_symlink():
+    linked_result = subprocess.run([sys.executable, "-I", script, "prune"], env=env,
+                                   capture_output=True, text=True)
+    assert linked_worker.is_file(), linked_result
+
+# A non-searchable prompt-sessions folder keeps old worker records and reports each inspect error once.
+if search_restricted == "1":
+    held_key = hashlib.sha256(b"held session").hexdigest()
+    held_prompt = file(data_dirs[0] / "prompt-sessions" / held_key, now, [])
+    held_worker = file(data_dirs[0] / "worker-roles" / held_key, expired_by_default, [])
+    try:
+        held_prompt.parent.chmod(0o600)
+        held_result = subprocess.run([sys.executable, "-I", script, "prune"], env=env,
+                                     capture_output=True, text=True)
+    finally:
+        held_prompt.parent.chmod(0o700)
+    assert held_result.returncode == 2, held_result
+    assert held_worker.is_file(), held_worker
+    inspect_lines = [line for line in held_result.stderr.splitlines()
+                     if f"{held_prompt}: cannot inspect prompt-hook record:" in line]
+    assert len(inspect_lines) == 1, held_result.stderr
 PY
 fixture_status=$?
 if [[ "$fixture_status" == 0 ]]; then

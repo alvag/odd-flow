@@ -42,7 +42,8 @@ buckets = ("prompt-sessions", "session-modes")
 budget_note = ("odd-flow: session-state cleanup stopped at its time budget; "
                "it resumes from the next folder on the next start.")
 nothing_removed = [f"removed 0 {kind} older than 30 days"
-                   for kind in ("session binding(s)", "prompt-hook record(s)", "mode-notice record(s)")]
+                   for kind in ("session binding(s)", "prompt-hook record(s)",
+                                "mode-notice record(s)", "worker record(s)")]
 
 
 def key(name):
@@ -202,12 +203,14 @@ class WinStateDirCheck(unittest.TestCase):
     def test_install_check_counts_and_prune_removes_old_records(self):
         old, new = self.seed()
         self.assertEqual(self.counts(),
-                         {"session_bindings": 2, "prompt_sessions": 4, "session_modes": 4})
+                         {"session_bindings": 2, "prompt_sessions": 4,
+                          "session_modes": 4, "worker_records": 0})
         lines, _ = self.prune()
         self.assertEqual(lines, [
             "removed 1 session binding(s) older than 30 days",
             "removed 2 prompt-hook record(s) older than 30 days",
             "removed 2 mode-notice record(s) older than 30 days",
+            "removed 0 worker record(s) older than 30 days",
         ])
         self.assert_gone(old)
         self.assert_present(new)
@@ -321,12 +324,14 @@ class WinStateDirCheck(unittest.TestCase):
         for bucket in buckets:
             junction(self.agy / bucket, self.outside / "buckets" / bucket)
         self.assertEqual(self.counts(),
-                         {"session_bindings": 0, "prompt_sessions": 0, "session_modes": 0})
+                         {"session_bindings": 0, "prompt_sessions": 0,
+                          "session_modes": 0, "worker_records": 0})
         lines, _ = self.prune()
         self.assertEqual(lines, [
             "no session bindings",
             "removed 0 prompt-hook record(s) older than 30 days",
             "removed 0 mode-notice record(s) older than 30 days",
+            "removed 0 worker record(s) older than 30 days",
         ])
         self.cleanup(self.agy)
         self.assert_present(outside)
@@ -414,7 +419,8 @@ class WinStateDirCheck(unittest.TestCase):
             print("SKIP symlink checks (creating symlinks needs Developer Mode or elevation)")
             self.skipTest("symlinks are not permitted")
         self.assertEqual(self.counts(),
-                         {"session_bindings": 0, "prompt_sessions": 0, "session_modes": 0})
+                         {"session_bindings": 0, "prompt_sessions": 0,
+                          "session_modes": 0, "worker_records": 0})
         self.prune()
         self.assertTrue(link.is_symlink() and bucket_link.is_symlink())
         self.assert_present([target, bucket_target])
@@ -660,6 +666,76 @@ class WinStateDirCheck(unittest.TestCase):
         )
         self.assert_present([target])
 
+    def test_discovery_bounds_errors_per_root(self):
+        data_root = self.data.parent
+        names = [f"odd-flow-{index:02d}" for index in range(10)]
+        extra_names = (
+            "odd-flow-z0",
+            "odd-flow-z1",
+            "odd-flow-z2",
+            "odd-flow-z3",
+            "odd-flow-z4",
+            "odd-flow-z5",
+        )
+        for name in (*names, *extra_names):
+            (data_root / name).mkdir(parents=True)
+        status_by_name = {
+            **dict.fromkeys(names, 0xC0000022),  # STATUS_ACCESS_DENIED -> WinError(5) (EACCES)
+            "odd-flow-z0": 0xC0000043,  # STATUS_SHARING_VIOLATION -> WinError(32) (EACCES)
+            "odd-flow-z1": 0xC0000056,  # STATUS_DELETE_PENDING -> unmapped EIO
+            "odd-flow-z2": 0xC000000D,  # STATUS_INVALID_PARAMETER -> unmapped EIO
+            "odd-flow-z3": 0xC000000E,  # STATUS_NO_SUCH_DEVICE -> unmapped EIO
+            "odd-flow-z4": 0xC0000010,  # STATUS_INVALID_DEVICE_REQUEST -> unmapped EIO
+            "odd-flow-z5": 0xC0000023,  # STATUS_BUFFER_TOO_SMALL -> suppressed at 10-report cap
+        }
+        module = self.module()
+        real_entries = module._windows_directory_entries
+        real_relative = module._windows_relative_handle
+
+        def sorted_entries(kernel32, handle):
+            return sorted(real_entries(kernel32, handle), key=lambda item: item[0])
+
+        @contextmanager
+        def failing_relative(kernel32, parent, name, access, share):
+            real_create = kernel32._nt_create_file
+            if access == 0x80 and name in status_by_name:
+                status = status_by_name[name]
+                kernel32._nt_create_file = lambda *args, code=status: code
+            try:
+                with real_relative(kernel32, parent, name, access, share) as handle:
+                    yield handle
+            finally:
+                kernel32._nt_create_file = real_create
+
+        def win_message(name, win_code):
+            entry_path = data_root / name
+            win_err = ctypes.WinError(win_code)
+            detail = OSError(win_err.errno, win_err.strerror, str(entry_path))
+            return f"{entry_path}: cannot discover plugin data: {detail}"
+
+        def nt_message(name, status):
+            entry_path = data_root / name
+            return (
+                f"{entry_path}: cannot discover plugin data: "
+                f"[Errno {errno.EIO}] cannot open relative state entry (NTSTATUS 0x{status:08X})"
+            )
+
+        errors = []
+        with patch.dict(os.environ, self.env, clear=True), \
+                patch.object(module, "_windows_directory_entries", sorted_entries), \
+                patch.object(module, "_windows_relative_handle", failing_relative):
+            found = list(module.discover_plugin_data_dirs(errors=errors))
+        self.assertEqual(found, [])
+        self.assertEqual([str(error) for error in errors], [
+            *(win_message(name, 5) for name in names[:5]),
+            win_message("odd-flow-z0", 32),
+            nt_message("odd-flow-z1", 0xC0000056),
+            nt_message("odd-flow-z2", 0xC000000D),
+            nt_message("odd-flow-z3", 0xC000000E),
+            nt_message("odd-flow-z4", 0xC0000010),
+            f"{data_root}: cannot discover plugin data: 6 more error(s) suppressed",
+        ])
+
     def test_ordinary_eio_during_pinned_remove_keeps_the_path(self):
         target = record(self.bindings / "old.json")
         module = self.module()
@@ -740,6 +816,7 @@ runpy.run_path(script, run_name="__main__")
             "removed 0 session binding(s) older than 30 days",
             "removed 0 prompt-hook record(s) older than 30 days",
             "removed 0 mode-notice record(s) older than 30 days",
+            "removed 0 worker record(s) older than 30 days",
         ])
         errors = result.stderr.decode().splitlines()
         self.assertEqual(len(errors), len(old), errors)
@@ -795,6 +872,71 @@ runpy.run_path(script, run_name="__main__")
             f"odd-flow: {self.bindings}: cannot read session bindings: "
             f"[Errno 20] Not a directory: {str(self.bindings)!r}",
         ])
+
+    def test_worker_records_prune_only_when_orphaned(self):
+        worker_buckets = ("worker-surfaces", "worker-roles", "worker-action-grants", "writer-launches")
+        orphans = [record(self.data / wb / key("orphan-old")) for wb in worker_buckets]
+        young = record(self.data / "worker-roles" / key("orphan-young"), 0.5)
+        active_prompt = record(self.data / "prompt-sessions" / key("active"), 0.5)
+        active_workers = [record(self.data / wb / key("active")) for wb in worker_buckets]
+        notes = record(self.data / "worker-roles" / "notes")
+        self.assertEqual(self.counts(), {
+            "session_bindings": 0, "prompt_sessions": 1, "session_modes": 0, "worker_records": 9,
+        })
+        lines, _ = self.prune()
+        self.assertEqual(lines, [
+            "no session bindings",
+            "removed 0 prompt-hook record(s) older than 30 days",
+            "removed 0 mode-notice record(s) older than 30 days",
+            "removed 4 worker record(s) older than 30 days",
+        ])
+        self.assert_gone(orphans)
+        self.assert_present([young, active_prompt, *active_workers, notes])
+
+        # Removing an expired prompt-sessions record makes its worker records orphaned in the same pass.
+        cascade_prompt = record(self.data / "prompt-sessions" / key("cascade"))
+        cascade_worker = record(self.data / "worker-roles" / key("cascade"))
+        lines, _ = self.prune()
+        self.assertEqual(lines, [
+            "no session bindings",
+            "removed 1 prompt-hook record(s) older than 30 days",
+            "removed 0 mode-notice record(s) older than 30 days",
+            "removed 1 worker record(s) older than 30 days",
+        ])
+        self.assert_gone([cascade_prompt, cascade_worker])
+
+        # Failing to inspect the sibling prompt-sessions record keeps the worker record.
+        doubt_worker = record(self.data / "worker-roles" / key("doubt"))
+        module = self.module()
+        with self.delete_pending(module, lambda access: access == 0x80):
+            code, lines, errors = self.prune_in_process(module)
+        self.assertEqual((code, lines), (2, [
+            "removed 0 session binding(s) older than 30 days",
+            "removed 0 prompt-hook record(s) older than 30 days",
+            "removed 0 mode-notice record(s) older than 30 days",
+            "removed 0 worker record(s) older than 30 days",
+        ]))
+        self.assertTrue(errors and "cannot inspect prompt-hook record" in errors[0], errors)
+        self.assert_present([doubt_worker, active_prompt, *active_workers])
+
+    def test_junction_prompt_sessions_keeps_worker_records(self):
+        outside = self.outside / "linked-prompts"
+        outside.mkdir(parents=True, exist_ok=True)
+        (outside / key("linked")).write_bytes(b"worker")
+        self.data.mkdir(parents=True, exist_ok=True)
+        junction(self.data / "prompt-sessions", outside)
+        worker_buckets = ("worker-surfaces", "worker-roles", "worker-action-grants", "writer-launches")
+        workers = [record(self.data / wb / key("linked")) for wb in worker_buckets]
+        lines, _ = self.prune()
+        self.assertEqual(lines, [
+            "no session bindings",
+            "removed 0 prompt-hook record(s) older than 30 days",
+            "removed 0 mode-notice record(s) older than 30 days",
+            "removed 0 worker record(s) older than 30 days",
+        ])
+        self.assert_present(workers)
+        self.cleanup(self.data)
+        self.assert_present(workers)
 
 
 unittest.main(verbosity=2)

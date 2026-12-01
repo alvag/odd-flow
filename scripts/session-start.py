@@ -206,17 +206,24 @@ def cleanup_windows_session_state(data):
                       deadline=deadline, start_index=resume_index(head) if resuming else 0,
                       progress=progress)
                 content, note = completed_stamp(progress)
-                if not (kernel32.SetFilePointerEx(stamp, 0, None, 0) and kernel32.SetEndOfFile(stamp)
-                        and kernel32.WriteFile(stamp, content, len(content), ctypes.byref(count), None)):
-                    raise ctypes.WinError(ctypes.get_last_error())
+                bytes_written = wintypes.DWORD()
+                try:
+                    if (kernel32.SetFilePointerEx(stamp, 0, None, 0)
+                            and kernel32.WriteFile(stamp, content, len(content), ctypes.byref(bytes_written), None)
+                            and bytes_written.value == len(content)):
+                        kernel32.SetEndOfFile(stamp)
+                except OSError:
+                    pass  # Keep the context note even if the stamp cannot be rewritten.
                 return note
             finally:
                 kernel32.UnlockFileEx(stamp, 0, 1, 0, ctypes.byref(overlapped))
 
 
 def rewrite_stamp(stamp, content):
-    os.ftruncate(stamp, 0)
-    os.pwrite(stamp, content, 0)
+    written = os.pwrite(stamp, content, 0)
+    if written != len(content):
+        raise OSError(f"short write on session-cleanup.stamp: {written} of {len(content)} bytes")
+    os.ftruncate(stamp, len(content))
 
 
 def cleanup_session_state(data):
@@ -249,7 +256,10 @@ def cleanup_session_state(data):
                 try:
                     prune = runpy.run_path(PROFILE_SCRIPT)["prune_session_state"]
                 except Exception:
-                    rewrite_stamp(stamp, LOAD_ERROR_STAMP)
+                    try:
+                        rewrite_stamp(stamp, LOAD_ERROR_STAMP)
+                    except OSError:
+                        pass  # Keep the load-error note even if the stamp cannot be rewritten.
                     return LOAD_ERROR_NOTE
                 path = Path(data)
                 # An empty name keeps the path form, which prune rejects instead of scanning cwd or root.
@@ -258,7 +268,10 @@ def cleanup_session_state(data):
                 prune([target], now - 30 * SECONDS_PER_DAY, deadline=deadline,
                       start_index=resume_index(head) if resuming else 0, progress=progress)
                 content, note = completed_stamp(progress)
-                rewrite_stamp(stamp, content)
+                try:
+                    rewrite_stamp(stamp, content)
+                except OSError:
+                    pass  # Keep the context note even if the stamp cannot be rewritten.
                 return note
             finally:
                 os.close(stamp)

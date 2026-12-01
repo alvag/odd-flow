@@ -40,7 +40,10 @@ class DiscoveryErrorsCheck(unittest.TestCase):
 
         def lstat(path, *args, dir_fd=None, **kwargs):
             if dir_fd is not None and path in failures:
-                raise OSError(failures[path], os.strerror(failures[path]))
+                failure = failures[path]
+                if isinstance(failure, BaseException):
+                    raise failure
+                raise OSError(failure, os.strerror(failure))
             return real_lstat(path, *args, dir_fd=dir_fd, **kwargs)
 
         def listdir(path="."):
@@ -81,6 +84,70 @@ class DiscoveryErrorsCheck(unittest.TestCase):
             *(self.message(name) for name in names[:5]),
             self.message("odd-flow-zz", errno.EIO),
             f"{self.data}: cannot discover plugin data: 15 more error(s) suppressed",
+        ])
+
+    def test_distinct_errors_are_capped_at_ten_per_root(self):
+        codes = (
+            errno.EACCES,
+            errno.EIO,
+            errno.EPERM,
+            errno.EBADF,
+            errno.EBUSY,
+            errno.EINVAL,
+            errno.ELOOP,
+            errno.EMFILE,
+            errno.ENFILE,
+            errno.ENAMETOOLONG,
+            errno.EROFS,
+            errno.EFAULT,
+        )
+        failures = {f"odd-flow-{index:02d}": code for index, code in enumerate(codes)}
+        _, messages = self.discover(failures)
+        self.assertEqual(messages, [
+            *(self.message(name, code) for name, code in list(failures.items())[:10]),
+            f"{self.data}: cannot discover plugin data: 2 more error(s) suppressed",
+        ])
+
+    def test_distinct_winerror_after_same_errno_flood_is_not_suppressed(self):
+        def access_denied(winerror):
+            exc = OSError(errno.EACCES, os.strerror(errno.EACCES))
+            exc.winerror = winerror
+            return exc
+
+        names = [f"odd-flow-{index:02d}" for index in range(10)]
+        failures = {
+            **{name: access_denied(5) for name in names},
+            "odd-flow-zz": access_denied(32),
+        }
+        _, messages = self.discover(failures)
+        self.assertEqual(messages, [
+            *(self.message(name, errno.EACCES) for name in names[:5]),
+            self.message("odd-flow-zz", errno.EACCES),
+            f"{self.data}: cannot discover plugin data: 5 more error(s) suppressed",
+        ])
+
+    def test_distinct_ntstatus_and_type_after_same_errno_flood_are_not_suppressed(self):
+        unmapped_type = self.module["_UnmappedNtStatusError"]
+
+        def unmapped(status):
+            exc = unmapped_type(errno.EIO, f"cannot open relative state entry (NTSTATUS 0x{status:08X})")
+            exc.ntstatus = status
+            return exc
+
+        names = [f"odd-flow-{index:02d}" for index in range(10)]
+        later_unmapped = unmapped(0xC000000D)
+        failures = {
+            **{name: unmapped(0xC0000056) for name in names},
+            "odd-flow-zy": later_unmapped,
+            "odd-flow-zz": errno.EIO,
+        }
+        _, messages = self.discover(failures)
+        first_detail = str(unmapped(0xC0000056))
+        self.assertEqual(messages, [
+            *(f"{self.data / name}: cannot discover plugin data: {first_detail}" for name in names[:5]),
+            f"{self.data / 'odd-flow-zy'}: cannot discover plugin data: {later_unmapped}",
+            self.message("odd-flow-zz", errno.EIO),
+            f"{self.data}: cannot discover plugin data: 5 more error(s) suppressed",
         ])
 
     def test_without_an_error_list_the_first_failure_raises_naming_the_entry(self):
