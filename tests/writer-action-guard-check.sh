@@ -369,6 +369,17 @@ check_bash("allow", "compound grant: cd src && npm install", "cd src && npm inst
 check_bash("deny", "part of compound grant alone: npm ci", "npm ci", compound_writer)
 check_bash("deny", "part of compound grant alone: npm install", "npm install", compound_writer)
 
+dry_run_writers = {
+    "claude": worker("w-dryrun-claude", surfaces=("src/app.py",), verification=("npm install --dry-run",)),
+    "codex": worker("w-dryrun-codex", surfaces=("src/app.py",), verification=("npm install --dry-run",), runtime="codex"),
+    "antigravity": worker(
+        "w-dryrun-agy", surfaces=("src/app.py",), verification=("npm install --dry-run",),
+        runtime="antigravity", prefix="You are working inside Orca, a multi-agent IDE.\n",
+    ),
+}
+check_all_runtimes("deny", "newline split bypasses dry-run grant", "npm install\n--dry-run", dry_run_writers)
+check_all_runtimes("allow", "exact dry-run grant stays allowed", "npm install --dry-run", dry_run_writers)
+
 for label, cmd in (
     ("git status", "git status"),
     ("cat src/app.py", "cat src/app.py"),

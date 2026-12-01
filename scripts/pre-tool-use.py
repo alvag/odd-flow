@@ -2401,7 +2401,7 @@ def writer_action_denial(payload, command, *, powershell):
             granted_commands, granted_files = set(), set()
         else:
             granted_commands, granted_files = prompt_hook.worker_action_grants(session_id)
-        if " ".join(command.split()) in granted_commands:
+        if "\n" not in command and "\r" not in command and re.sub(r"[ \t]+", " ", command.strip(" \t")) in granted_commands:
             return None
         cwd, workspaces = edit_location(payload)
         try:
