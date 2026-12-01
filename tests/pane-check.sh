@@ -322,7 +322,8 @@ list_call=$'\nargv:\nterminal\nlist\n--include-visual-layouts\n--json'
 baseline_call=$'\nterminal\nlist\n--worktree\ncurrent\n--limit\n1000\n--json'
 settings="$ROOT/skills/odd-flow/scripts/claude-worker-settings.json"
 # Windows: pwd -P keeps the case the path was typed with; pane.py resolves the case on disk.
-[[ -z "$windows" ]] || settings=$(python3 -I -c 'import sys; from pathlib import Path; sys.stdout.buffer.write(str(Path(sys.argv[1]).resolve()).encode())' "$(cygpath -w "$settings")")
+disk_case_path() { python3 -I -c 'import sys; from pathlib import Path; sys.stdout.buffer.write(str(Path(sys.argv[1]).resolve()).encode())' "$(cygpath -w "$1")"; }
+[[ -z "$windows" ]] || settings=$(disk_case_path "$settings")
 claude_command="claude --settings '${settings//\'/\'\\\'\'}'"
 tab_call=$'\nterminal\ncreate\n--worktree\ncurrent\n--title\nT1 verify: example\n--command\n'"$claude_command"$'\n--json'
 right_call=$'\nterminal\nsplit\n--terminal\nterm_parent\n--direction\nvertical\n--command\n'"$claude_command"$'\n--json'
@@ -333,6 +334,15 @@ layout "$(leaf term_parent "$(printf '\342\217\260')")"
 out=$(open_pane --role verify --cols 160); ec=$?
 expect "UTF-8 terminal layout opens a pane" 0 "$ec" \
   '"placement": "split-right", "handle": "term_new"' "$list_call$right_call$title_call"
+
+if [[ -n "$windows" ]]; then
+  swapped_root=$(python3 -I -c 'import sys; sys.stdout.write(sys.argv[1].swapcase())' "$(cygpath -m "$ROOT")")
+  swapped_settings=$(disk_case_path "$swapped_root/skills/odd-flow/scripts/claude-worker-settings.json")
+  layout "$p"
+  out=$(P="$swapped_root/skills/odd-flow/scripts/pane.py" open_pane --role verify --cols 160); ec=$?
+  expect "a case-swapped checkout path yields the settings path in its on-disk case" 0 "$ec" \
+    '"placement": "split-right", "handle": "term_new"' "$list_call${right_call//"$settings"/"$swapped_settings"}$title_call"
+fi
 
 layout "$p"
 out=$(fail_title=1 open_pane --role verify --cols 160); ec=$?
@@ -897,7 +907,6 @@ fi
 
 # Two launches for the same parent: the second waits on the pane lock and runs once the first times out.
 layout "$p"
-started=$SECONDS
 : >"$T/argv"; : >"$T/argv.samples"
 : >"$T/argv.lists"
 env -i HOME="$T" PATH="$PATH" TMPDIR="$T" ODD_FLOW_HOME="$T" ORCA_CLI_COMMAND="$orca_cli" ORCA_LOG="$T/argv" \
@@ -910,6 +919,7 @@ for ((i = 0; i < poll_iterations; i++)); do
   grep -qx 'hung list entered' "$T/argv.lists" && break
   sleep 0.01
 done
+started=$SECONDS
 second_ec=99
 second_out='hung list did not start in time'
 if (( i < poll_iterations )); then
