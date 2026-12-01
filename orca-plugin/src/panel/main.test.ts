@@ -244,7 +244,7 @@ test('keeps the last state on screen when a request is rate limited', async () =
 
   assert.equal(states, 2)
   assert.match(root.innerHTML, /Runner/)
-  assert.ok(!/Too many requests/.test(root.innerHTML))
+  assert.ok(!/Too many requests/.test(root.innerHTML), 'rate limit error must not replace the last state')
   handle.dispose()
 })
 
@@ -280,14 +280,14 @@ test('replaces the last state with the error when a later refresh fails for anot
 
   assert.equal(states, 2)
   assert.match(root.innerHTML, /Host is unavailable/)
-  assert.ok(!/Runner/.test(root.innerHTML))
+  assert.ok(!/Runner/.test(root.innerHTML), 'last state should be cleared by the error')
   handle.dispose()
 })
 
 test('sends use, sessionMode, and clear requests, disables controls while saving, and shows feedback', async () => {
   const base = baseState()
   const baseOdd = base.agents[0].odd
-  assert.ok(baseOdd && typeof baseOdd === 'object')
+  assert.ok(baseOdd && typeof baseOdd === 'object', 'base agent odd status should be an object')
   const changed: State = {
     ...base,
     agents: [
@@ -330,7 +330,7 @@ test('sends use, sessionMode, and clear requests, disables controls while saving
   finish()
   await handle.settled()
   assert.match(root.innerHTML, /Profile switched\./)
-  assert.ok(!/<select[^>]*disabled/.test(root.innerHTML))
+  assert.ok(!/<select[^>]*disabled/.test(root.innerHTML), 'select should be enabled after saving')
 
   root.dispatch('click', fakeTarget({ action: 'sessionMode', row: 'one:codex:sid', mode: 'organic' }))
   await handle.settled()
@@ -427,7 +427,7 @@ test('A1: defers full redraw while a panel control has focus and applies on blur
     push(state())
 
     assert.equal(root.writes, writesBeforeRefresh, 'redraw must be deferred while control has focus')
-    assert.ok(!/Updated/.test(root.innerHTML))
+    assert.ok(!/Updated/.test(root.innerHTML), 'focused redraw must not show the update')
 
     // Blur the control -> deferred redraw applies and preserves <details open>
     fakeDoc.activeElement = null
@@ -567,7 +567,7 @@ test('S15: follows the session that most recently became working, supports pin/u
   await handle.settled()
 
   assert.match(root.innerHTML, /class="session-title">Session One<\/strong>/)
-  assert.ok(!/class="session-title">Session Two<\/strong>/.test(root.innerHTML))
+  assert.ok(!/class="session-title">Session Two<\/strong>/.test(root.innerHTML), 'Session Two must not be shown')
 
   // Switching another session to working follows it
   push(twoSessionState({ oneState: 'waiting', twoState: 'working', twoAt: 3_000 }))
@@ -607,7 +607,7 @@ test('S15: follows the session that most recently became working, supports pin/u
   })
   push(twoSessionState({ dropTwo: true }))
   assert.match(root.innerHTML, /class="session-title">Session One<\/strong>/)
-  assert.ok(!/data-action="selectSession"/.test(root.innerHTML))
+  assert.ok(!/data-action="selectSession"/.test(root.innerHTML), 'session selector should be hidden with one session')
 
   handle.dispose()
 })

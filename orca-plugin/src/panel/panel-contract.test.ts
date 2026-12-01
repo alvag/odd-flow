@@ -64,8 +64,8 @@ test('contract: escapes every State string', () => {
   assert.ok(b3.includes('odderr' + E), 'b3 missing odderr')
   assert.ok(b1.includes('data-row="t' + E + ':claude:s' + E + '"'), 'data-row attr')
   assert.ok(b1.includes('<option value="p' + E + '" selected>'), 'option attr')
-  assert.ok(c.includes('err' + E))
-  assert.ok(d.includes('se' + E) && d.includes('pe' + E))
+  assert.ok(c.includes('err' + E), 'c missing err')
+  assert.ok(d.includes('se' + E) && d.includes('pe' + E), 'd missing se or pe')
 })
 
 class TimeEl {
@@ -139,7 +139,7 @@ test('contract: mutations payloads, disabled while saving, feedback', async () =
   checkDisabled()
   release({ state: base() } as MutationResult); await p.settled()
   assert.match(root.innerHTML, /Mode switched\./)
-  assert.ok(!/Profile switched/.test(root.innerHTML))
+  assert.ok(!/Profile switched/.test(root.innerHTML), 'profile feedback should be replaced')
   root.fire('click', tgt({ action: 'clear', row }))
   release({ error: 'nope <x>' } as MutationResult); await p.settled()
   assert.match(root.innerHTML, /class="error-text" data-tone="danger">nope &lt;x&gt;</)
@@ -216,7 +216,7 @@ test('contract: session header badges, tooltips, refresh icon', () => {
   for (const s of ['done', 'waiting']) {
     const out = render(st(s), ui())
     assert.match(out, /<div class="row-inline"><span class="bd badge-neutral">claude<\/span><span class="bd badge-neutral">waiting for you<\/span><span class="mu"[^>]*>2m<\/span><\/div>/)
-    assert.ok(!/badge-success/.test(out)); assert.ok(!/class="callout"/.test(out))
+    assert.ok(!/badge-success/.test(out), 'done and waiting must not show a success badge'); assert.ok(!/class="callout"/.test(out), 'done and waiting must not show a callout')
   }
   const b = render(st('blocked'), ui())
   assert.match(b, /class="callout" role="alert"/); assert.match(b, /badge-warning">needs you</)
@@ -225,17 +225,17 @@ test('contract: session header badges, tooltips, refresh icon', () => {
   assert.match(o, /<button[^>]*data-action="clear"[^>]*title="[^"]+"/)
   assert.match(o, /<select[^>]*data-action="use"[^>]*title="[^"]+"/)
   assert.match(o, /role="group" aria-label="Mode" title="[^"]+"/)
-  assert.ok(!/The default profile and its mode apply again|drops the session mode override|A mode switch reaches/.test(o))
+  assert.ok(!/The default profile and its mode apply again|drops the session mode override|A mode switch reaches/.test(o), 'help text must not render inline')
   assert.match(o, /<button type="button" class="btn-refresh" data-action="refresh" aria-label="Refresh" title="Refresh"><svg/)
-  assert.ok(!/>Refresh</.test(o.replace(/aria-label="Refresh" title="Refresh"/, '')))
+  assert.ok(!/>Refresh</.test(o.replace(/aria-label="Refresh" title="Refresh"/, '')), 'refresh button must not show a text label')
 })
 
 test('contract: section errors stay in their section; workspace error keeps workers', () => {
   const s = evil(); delete (s as { workerCheckError?: string }).workerCheckError
   const out = render(s, ui({ selectedSession: 't' + P }))
   const wi = out.indexOf('<h4><span>Workers'), fi = out.indexOf('<h4>Feature tasks')
-  assert.ok(out.indexOf('we' + E) > wi && wi > 0)
-  assert.ok(out.indexOf('fe' + E) < wi && out.indexOf('ge' + E) < wi && out.indexOf('ge' + E) > fi)
+  assert.ok(out.indexOf('we' + E) > wi && wi > 0, 'workers error should be inside the Workers section')
+  assert.ok(out.indexOf('fe' + E) < wi && out.indexOf('ge' + E) < wi && out.indexOf('ge' + E) > fi, 'feature and git errors should be in their own sections')
   const d = (s.dashboards as Record<string, { errors: Record<string, string> }>)['t' + P]
   d.errors = { workspace: 'Workspace path unavailable' }
   const o2 = render(s, ui({ selectedSession: 't' + P }))

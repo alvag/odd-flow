@@ -84,7 +84,7 @@ test('renders loading, state request failure messages, and icon-only refresh but
   const loading = render(null, ui())
   assert.match(loading, /Loading workspace state…/)
   assert.match(loading, /<button[^>]*class="btn-refresh"[^>]*aria-label="Refresh"[^>]*title="Refresh"[^>]*><svg/)
-  assert.ok(!/>Refresh<\/button>/.test(loading))
+  assert.ok(!/>Refresh<\/button>/.test(loading), 'refresh button must not show a text label')
 
   const failed = render(null, ui({ error: 'worker offline' }))
   assert.match(failed, /Could not load workspace state: worker offline/)
@@ -142,7 +142,7 @@ test('renders focused agents, collapsed source line, empty state, and per-row/sc
   const htmlOne = render(state, ui({ selectedSession: 'one' }))
   const htmlTwo = render(state, ui({ selectedSession: 'two' }))
   const htmlThree = render(state, ui({ selectedSession: 'three' }))
-  assert.ok(!/settings\/profile\.py/.test(htmlOne))
+  assert.ok(!/settings\/profile\.py/.test(htmlOne), 'settings profile.py path must not be shown')
   assert.match(htmlOne, /No installed profile\.py.*profileScript/)
   assert.match(htmlOne, /list failed: boom/)
   assert.match(htmlThree, /show failed: boom/)
@@ -165,8 +165,8 @@ test('shows the upgrade instructions without disabling Mode or Reset to defaults
   )
   assert.match(html, new RegExp(upgrade.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
   assert.match(html, /<select[^>]*disabled/)
-  assert.ok(!/data-action="sessionMode"[^>]*disabled/.test(html))
-  assert.ok(!/data-action="clear"[^>]*disabled/.test(html))
+  assert.ok(!/data-action="sessionMode"[^>]*disabled/.test(html), 'mode buttons should stay enabled')
+  assert.ok(!/data-action="clear"[^>]*disabled/.test(html), 'reset button should stay enabled')
 })
 
 test('renders worker fallback rows without controls and hides them when dashboards succeed', () => {
@@ -191,8 +191,8 @@ test('renders worker fallback rows without controls and hides them when dashboar
     ui()
   )
   assert.match(workerOnly, /T5 verify: panel session switching — claude — working/)
-  assert.ok(!/<select/.test(workerOnly))
-  assert.ok(!/Reset to defaults/.test(workerOnly))
+  assert.ok(!/<select/.test(workerOnly), 'worker-only view must not show a select')
+  assert.ok(!/Reset to defaults/.test(workerOnly), 'worker-only view must not show the reset button')
 
   const workerCheckError = 'Could not check dispatched workers: Orca executable not found.'
   const withError = render(
@@ -216,12 +216,12 @@ test('renders worker fallback rows without controls and hides them when dashboar
   )
   assert.match(withError, /Could not check dispatched workers: Orca executable not found\./)
   assert.match(withError, /First — claude — working/)
-  assert.ok(!/<select/.test(withError))
+  assert.ok(!/<select/.test(withError), 'failed worker check view must not show a select')
 })
 
 test('renders the attention callout only when needed', () => {
   const clean = render(dashboardFixture(), ui())
-  assert.ok(!/class="callout"/.test(clean))
+  assert.ok(!/class="callout"/.test(clean), 'clean state must not show a callout')
 
   const alerted = render(
     dashboardFixture(
@@ -252,19 +252,19 @@ test('shows the session state badges (waiting/done -> waiting for you, blocked -
   assert.match(waitingHtml, /2 more roles/)
   assert.match(waitingHtml, /Default profile/)
   assert.match(waitingHtml, /class="seg-btn active"[^>]*data-mode="organic"/)
-  assert.ok(!/class="seg-btn active"[^>]*data-mode="full-delegation"/.test(waitingHtml))
+  assert.ok(!/class="seg-btn active"[^>]*data-mode="full-delegation"/.test(waitingHtml), 'full-delegation button must not be active')
   assert.match(waitingHtml, /<select[^>]*title="Applies to the next worker launch"/)
   assert.match(waitingHtml, /class="seg"[^>]*title="Reaches the agent on its next prompt"/)
   assert.match(waitingHtml, /data-action="clear"[^>]*title="Removes this session&#39;s profile and mode choice"/)
   assert.match(waitingHtml, /Reset to defaults/)
-  assert.ok(!/The default profile and its mode apply again/.test(waitingHtml))
-  assert.ok(!/drops the session mode override/.test(waitingHtml))
-  assert.ok(!/A mode switch reaches the agent on its next prompt/.test(waitingHtml))
+  assert.ok(!/The default profile and its mode apply again/.test(waitingHtml), 'profile help text must not render inline')
+  assert.ok(!/drops the session mode override/.test(waitingHtml), 'reset help text must not render inline')
+  assert.ok(!/A mode switch reaches the agent on its next prompt/.test(waitingHtml), 'mode help text must not render inline')
   assert.match(waitingHtml, /Profile switched\./)
 
   const doneHtml = render(dashboardFixture({}, 'done'), ui())
   assert.match(doneHtml, /badge-neutral[^>]*>waiting for you</)
-  assert.ok(!/badge-success[^>]*>done</.test(doneHtml))
+  assert.ok(!/badge-success[^>]*>done</.test(doneHtml), 'done state must not show a success done badge')
 
   const blockedHtml = render(dashboardFixture({}, 'blocked'), ui())
   assert.match(blockedHtml, /badge-warning[^>]*>needs you</)
@@ -337,9 +337,9 @@ test('renders current work without a feature document and git-only fallback', ()
 
   const gitOnly = render(dashboardFixture({ git }), ui())
   assert.match(gitOnly, /feat\/dashboard · 2 changed files · abc1234/)
-  assert.ok(!/Feature tasks/.test(gitOnly))
-  assert.ok(!/Current work/.test(gitOnly))
-  assert.ok(!/Workers/.test(gitOnly))
+  assert.ok(!/Feature tasks/.test(gitOnly), 'git-only view must not show Feature tasks')
+  assert.ok(!/Current work/.test(gitOnly), 'git-only view must not show Current work')
+  assert.ok(!/Workers/.test(gitOnly), 'git-only view must not show Workers')
 })
 
 test('renders two-line worker rows, badge tones, and folded finished workers', () => {
@@ -440,22 +440,22 @@ test('escapes untrusted strings from State before inserting into HTML', () => {
     }),
     ui({ error: null })
   )
-  assert.ok(!/<img src=x/.test(html))
+  assert.ok(!/<img src=x/.test(html), 'raw img tag must be escaped')
   assert.match(html, /&lt;img src=x onerror=&quot;alert\(1\)&quot;&gt;/)
 })
 
 test('A3: renders a selected disabled option when session profile is missing from profiles list', () => {
   const state = dashboardFixture()
   const odd = state.agents[0].odd
-  assert.ok(odd && typeof odd === 'object')
+  assert.ok(odd && typeof odd === 'object', 'agent odd status should be an object')
   odd.profile = 'missing<profile>'
   const html = render(state, ui())
   assert.match(
     html,
     /<option value="missing&lt;profile&gt;" selected disabled>missing&lt;profile&gt; \(not found\)<\/option>/
   )
-  assert.ok(!/<option value=""[^>]*selected/.test(html))
-  assert.ok(!/<option value="team"[^>]*selected/.test(html))
+  assert.ok(!/<option value=""[^>]*selected/.test(html), 'empty profile option must not be selected')
+  assert.ok(!/<option value="team"[^>]*selected/.test(html), 'team option must not be selected')
 })
 
 function multiSessionState(): State {
@@ -594,12 +594,12 @@ test('S15: renders only the chosen session content while keeping attention for a
   assert.match(html, /Feature Gamma/)
   assert.match(html, /Worker Gamma/)
 
-  assert.ok(!/class="session-title">Alpha<\/strong>/.test(html))
-  assert.ok(!/class="session-title">Beta<\/strong>/.test(html))
-  assert.ok(!/Feature Alpha/.test(html))
-  assert.ok(!/Feature Beta/.test(html))
-  assert.ok(!/Worker Alpha/.test(html))
-  assert.ok(!/class="t">Worker Beta</.test(html))
+  assert.ok(!/class="session-title">Alpha<\/strong>/.test(html), 'Alpha session title must be hidden')
+  assert.ok(!/class="session-title">Beta<\/strong>/.test(html), 'Beta session title must be hidden')
+  assert.ok(!/Feature Alpha/.test(html), 'Alpha feature must be hidden')
+  assert.ok(!/Feature Beta/.test(html), 'Beta feature must be hidden')
+  assert.ok(!/Worker Alpha/.test(html), 'Alpha worker must be hidden')
+  assert.ok(!/class="t">Worker Beta</.test(html), 'Beta worker must be hidden')
 
   assert.match(html, /class="callout"/)
   assert.match(html, /Alpha: Session one blocked/)

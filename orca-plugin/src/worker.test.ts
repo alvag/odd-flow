@@ -156,7 +156,7 @@ test('on Windows gives child processes the Roaming APPDATA from home unless APPD
     })
     try {
       await worker.request('state')
-      assert.ok(envs.length > 0)
+      assert.ok(envs.length > 0, 'at least one CLI environment should be captured')
       for (const seen of envs) assert.deepEqual(seen, { ODD_FLOW_HOME: '/keep', APPDATA: appData })
     } finally {
       await worker.deactivate()
@@ -517,7 +517,7 @@ test('reads the real profile.py JSON for each kind without writing to the isolat
     agent('pi'), agent('claude', null)
   ], { env: { ...keys, PATH: process.env.PATH, ODD_FLOW_HOME: home }, run: main.runPython })
   const { profiles, agents } = await worker.request('state')
-  assert.ok(profiles && typeof profiles === 'object')
+  assert.ok(profiles && typeof profiles === 'object', 'profiles should be an object')
   assert.equal(profiles.default, 'base')
   assert.deepEqual(agents.map(({ odd }) => odd && typeof odd === 'object'
     ? [odd.profile, odd.source, odd.session_key, odd.mode, odd.orca_terminal] : odd), [
@@ -600,7 +600,7 @@ test('preserves nonzero exits, invalid JSON and bounded timeouts in list and row
     const { profiles, agents } = await worker.request('state')
     assert.match(String(profiles), expected)
     for (const row of agents) assert.match(String(row.odd), expected)
-    if (filename === 'sleep.py') assert.ok(Date.now() - started < 8000)
+    if (filename === 'sleep.py') assert.ok(Date.now() - started < 8000, 'a slow profile script should settle within 8 seconds')
     await worker.deactivate()
   }
 })
@@ -682,7 +682,7 @@ test('runs each matching mutation with isolated argv and session env, then retur
     const result = request === 'use' ? await worker.request('use', { ...input, profile: 'test' })
       : request === 'sessionMode' ? await worker.request('sessionMode', { ...input, mode: 'full-delegation' })
       : await worker.request('clear', input)
-    assert.ok(result.state)
+    assert.ok(result.state, 'mutation result should include state')
     assert.equal(worker.host.callsOf('statusBar.update').length, beforeRefresh + 1)
     assert.deepEqual(result.state.agents.map(({ odd }) => odd), agents.map(() => ({ ...show, source: command })))
     assert.deepEqual(calls.map(({ argv }) => argv[2]),
@@ -790,7 +790,7 @@ for (const [name, result, expected] of [
         const state = await native.request('state')
         assert.match(state.workerCheckError ?? '', expected)
         assert.equal(state.agents.length, 1)
-        assert.ok(Date.now() - start < 8000)
+        assert.ok(Date.now() - start < 8000, 'state request should settle within 8 seconds')
       } finally {
         await native.deactivate()
       }
@@ -831,25 +831,25 @@ test('use, session-mode, and clear change only session files with the real profi
   })
   const target = { agent: 'codex', sessionId: 'codex' } as const
   const use = await worker.request('use', { ...target, profile: 'bound' })
-  assert.ok(use.state)
+  assert.ok(use.state, 'use result should include state')
   const bound = use.state.agents[0].odd
-  assert.ok(bound && typeof bound === 'object')
+  assert.ok(bound && typeof bound === 'object', 'agent odd status after use should be an object')
   assert.deepEqual([bound.profile, bound.source, bound.mode], ['bound', 'session (CODEX_THREAD_ID)', 'full-delegation'])
   const mode = await worker.request('sessionMode', { ...target, mode: 'organic' })
-  assert.ok(mode.state)
+  assert.ok(mode.state, 'sessionMode result should include state')
   const overridden = mode.state.agents[0].odd
-  assert.ok(overridden && typeof overridden === 'object')
+  assert.ok(overridden && typeof overridden === 'object', 'agent odd status after the mode override should be an object')
   assert.deepEqual([overridden.mode, overridden.mode_source], ['organic', 'session (CODEX_THREAD_ID)'])
   assert.deepEqual(await readdir(join(home, 'sessions')), ['codex.json'])
   const rebound = await worker.request('use', { ...target, profile: 'bound' })
-  assert.ok(rebound.state)
+  assert.ok(rebound.state, 'second use result should include state')
   const reset = rebound.state.agents[0].odd
-  assert.ok(reset && typeof reset === 'object')
+  assert.ok(reset && typeof reset === 'object', 'agent odd status after the second use should be an object')
   assert.deepEqual([reset.mode, reset.mode_source], ['full-delegation', 'profile bound'])
   const clear = await worker.request('clear', target)
-  assert.ok(clear.state)
+  assert.ok(clear.state, 'clear result should include state')
   const cleared = clear.state.agents[0].odd
-  assert.ok(cleared && typeof cleared === 'object')
+  assert.ok(cleared && typeof cleared === 'object', 'agent odd status after clear should be an object')
   assert.deepEqual([cleared.profile, cleared.source, cleared.mode], ['base', 'file default', 'organic'])
   assert.deepEqual(await readdir(join(home, 'sessions')), [])
   assert.deepEqual((await readdir(home)).sort(), ['profiles.json', 'sessions'])
@@ -869,7 +869,7 @@ test('binds a listed profile whose name looks like an option', async (t) => {
     const result = await worker.request('use', { agent: 'claude', sessionId: 'sid', profile })
     assert.equal(result.error, undefined)
     const odd = result.state?.agents[0].odd
-    assert.ok(odd && typeof odd === 'object')
+    assert.ok(odd && typeof odd === 'object', 'agent odd status should be an object')
     assert.deepEqual([odd.profile, odd.source], [profile, 'session (CLAUDE_CODE_SESSION_ID)'])
   }
   await worker.deactivate()
@@ -1494,7 +1494,7 @@ test('Command diagnostics omit private data from subprocess errors and output', 
     })
     assert.equal(fixture.worker.logs.length, 4)
     for (const line of fixture.worker.logs) {
-      for (const value of [sessionId, envValue, 'CLI output:', 'profile.py output:']) assert.ok(!line.includes(value))
+      for (const value of [sessionId, envValue, 'CLI output:', 'profile.py output:']) assert.ok(!line.includes(value), 'log line must not contain private diagnostic data')
     }
   } finally {
     await fixture.worker.deactivate()
@@ -1551,7 +1551,7 @@ test('Toggle mode flips a sole coordinator using the mutation path, and panel mu
     const result = await fixture.worker.request('sessionMode', {
       agent: 'codex', sessionId: 'codex', mode: 'full-delegation'
     })
-    assert.ok(result.state)
+    assert.ok(result.state, 'sessionMode result should include state')
     assert.equal(fixture.status()?.text, 'odd: test · full-delegation')
     assert.deepEqual(mutations, ['full-delegation', 'organic', 'full-delegation'].map((mode) => ({
       argv: ['-I', currentScript, 'session-mode', mode],
@@ -1609,7 +1609,7 @@ test('Toggle mode opens the panel for no or several coordinators, workers, or un
     try {
       assert.equal(await fixture.worker.command(toggleCommand), 'Opened the ODD Flow panel.')
       assert.deepEqual(pluginCalls, [pluginListArgv, openArgv()])
-      assert.ok(python.every((cmd) => cmd === 'list' || cmd === 'show'))
+      assert.ok(python.every((cmd) => cmd === 'list' || cmd === 'show'), 'only list and show should reach profile.py')
       if (unavailable) assert.deepEqual(python, [])
       assert.deepEqual(fixture.worker.logs, [
         `${toggleCommand} started`, `${toggleCommand} ended: success; opened panel (${reason}); keySource=detected; key=local.odd-flow-profiles`
@@ -1726,8 +1726,8 @@ test('a hostile pluginKey cannot forge log lines', async () => {
     try {
       await fixture.worker.command(openCommand)
       assert.equal(fixture.worker.logs.length, 2)
-      assert.ok(fixture.worker.logs[1].includes('key=[redacted]'))
-      for (const line of fixture.worker.logs) assert.ok(!/[\p{Cc}\p{Zl}\p{Zp}]/u.test(line))
+      assert.ok(fixture.worker.logs[1].includes('key=[redacted]'), 'log should redact the plugin key')
+      for (const line of fixture.worker.logs) assert.ok(!/[\p{Cc}\p{Zl}\p{Zp}]/u.test(line), 'log line must not contain control or line separator characters')
     } finally {
       await fixture.worker.deactivate()
     }
@@ -1863,7 +1863,7 @@ test('keeps other sections when one source fails', async (t) => {
   const { worker } = await dashboardFixture(await temp(t), { failGit: true, matchWorkspace: false })
   try {
     const { dashboards } = await worker.request('state')
-    assert.ok(dashboards?.codex.errors.git)
+    assert.ok(dashboards?.codex.errors.git, 'git error should be reported')
     assert.equal(dashboards?.codex.errors.workspace, undefined)
     assert.equal(dashboards?.codex.git, null)
     assert.equal(dashboards?.codex.current?.objective, 'Build dashboard')
@@ -1892,7 +1892,7 @@ test('hides tasks and git when the workspace path is unknown', async () => {
   const { worker, calls } = await dashboardFixture(null)
   try {
     const { dashboards } = await worker.request('state')
-    assert.ok(dashboards?.codex.errors.workspace)
+    assert.ok(dashboards?.codex.errors.workspace, 'workspace error should be reported')
     assert.equal(dashboards?.codex.feature, null)
     assert.equal(dashboards?.codex.current, null)
     assert.equal(dashboards?.codex.git, null)
@@ -2078,7 +2078,7 @@ test('names the failing command and reason in dashboard workers error without pr
     assert.equal(/[\r\n]/.test(err), false)
     assert.equal(err.includes('task_deadbeef'), false)
     assert.equal(err.includes(sessionUuid), false)
-    assert.ok(err.length <= 220)
+    assert.ok(err.length <= 220, 'workers error should be at most 220 characters')
   } finally {
     await worker.deactivate()
   }
@@ -2610,8 +2610,8 @@ test('bounds the attention tooltip in UTF-16 without splitting a surrogate pair'
     const status = fixture.status()
     assert.equal(status?.text, 'odd: ⚠ needs you')
     const tooltip = status?.tooltip ?? ''
-    assert.ok(tooltip.length <= 256 && tooltip.endsWith('…'))
-    assert.ok(!/[\uD800-\uDFFF]/u.test(tooltip))
+    assert.ok(tooltip.length <= 256 && tooltip.endsWith('…'), 'tooltip should fit 256 characters and end with an ellipsis')
+    assert.ok(!/[\uD800-\uDFFF]/u.test(tooltip), 'tooltip must not contain a lone surrogate')
   } finally {
     await fixture.worker.deactivate()
   }
@@ -2670,7 +2670,7 @@ test('keeps script and panel warnings in the needs-you tooltip', async () => {
     await fixture.tick()
     assert.equal(fixture.status()?.text, 'odd: ⚠ needs you')
     assert.match(fixture.status()?.tooltip ?? '', /^This session is blocked\n[^\n]*profileScript/)
-    assert.ok(typeof await fixture.worker.command(openCommand) === 'object')
+    assert.ok(typeof await fixture.worker.command(openCommand) === 'object', 'open command should return an object')
     assert.equal(fixture.status()?.text, 'odd: ⚠ needs you')
     assert.match(fixture.status()?.tooltip ?? '', /^This session is blocked\n[^\n]*profileScript[^\n]*\nCould not open the ODD Flow panel:/)
   } finally {
