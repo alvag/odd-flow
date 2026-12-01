@@ -2,6 +2,7 @@
 # Codex runtime binding of the hook scripts.
 set -u
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd) || exit 1
+. "$root/tests/sha256.sh"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX") || exit 1
 trap 'rm -rf -- "$tmp"' EXIT
 fail=0
@@ -18,7 +19,7 @@ cat > "$HOME/.config/odd-flow/profiles.json" <<'EOF'
 {"default":"org","profiles":{"org":{"verify":{"agent":"claude"}},"fd":{"write":{"agent":"codex"}}},"workflow":{"fd":{"orchestratorMode":"full-delegation"}}}
 EOF
 CLAUDE_CODE_SESSION_ID=s1 python3 -I "$root/skills/odd-flow/scripts/profile.py" use fd >/dev/null
-sha() { printf %s "$1" | shasum -a 256 | cut -c1-64; }
+sha() { printf %s "$1" | sha256; }
 out=$(echo '{"session_id":"c2","source":"startup"}' | CLAUDE_CODE_SESSION_ID=s1 PLUGIN_ROOT="$root" CLAUDE_PLUGIN_ROOT=/nonexistent python3 -I "$root/scripts/session-start.py" --runtime codex)
 check "codex ignores inherited Claude session" '[[ "$out" == *"profile: org (file default); session key: CODEX_THREAD_ID; agent: codex"* ]]'
 out=$(echo '{"session_id":"c2","prompt":"# Role: verify"}' | CLAUDE_CODE_SESSION_ID=s1 PLUGIN_ROOT="$root" PLUGIN_DATA="$tmp/pd" CLAUDE_PLUGIN_DATA="$tmp/cpd" python3 -I "$root/scripts/prompt-submit.py" --runtime codex)

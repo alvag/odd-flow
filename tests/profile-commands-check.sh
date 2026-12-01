@@ -2,6 +2,7 @@
 # Behavioral checks for profile.py discover, save and default, against an isolated
 # ODD_FLOW_HOME, a fake Orca CLI and a fake Codex models cache.
 set -u
+. "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/sha256.sh"
 P="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/skills/odd-flow/scripts/profile.py"
 T=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX") || exit 1
 trap 'rm -rf -- "$T"' EXIT
@@ -15,7 +16,7 @@ refute() { # name, unexpected substring, actual
   else fail=$((fail+1)); echo "FAIL $1"; echo "  did not want: $2"; echo "  got: $3"; fi
 }
 same() { # name, file, expected sha
-  local got; got=$(shasum "$2" 2>/dev/null | cut -d' ' -f1)
+  local got; got=$(sha256 2>/dev/null <"$2")
   if [[ "$got" == "$3" ]]; then pass=$((pass+1)); echo "PASS $1"; else fail=$((fail+1)); echo "FAIL $1"; echo "  file changed: $2"; fi
 }
 
@@ -56,7 +57,7 @@ expect "save --yes: writes the profile" "profile 'fast' saved" "$out" 0 $ec
 out=$(run ODD_PROFILE=fast python3 -I "$P" resolve explore --json); ec=$?
 expect "save --yes: resolve uses the saved values" '"--model", "gpt-a", "--effort", "low"' "$out" 0 $ec
 
-sha=$(shasum "$T/home/profiles.json" | cut -d' ' -f1)
+sha=$(sha256 <"$T/home/profiles.json")
 out=$(run python3 -I "$P" save fast --roles-file "$T/roles.json" --yes); ec=$?
 expect "save: existing profile needs --replace" "already exists" "$out" 2 $ec
 same "save: refused overwrite leaves the file unchanged" "$T/home/profiles.json" "$sha"
@@ -66,7 +67,7 @@ out=$(run python3 -I "$P" save fast --roles-file "$T/roles2.json" --replace --ye
 expect "save --replace --yes: replaces the profile" "profile 'fast' saved" "$out" 0 $ec
 
 printf '%s' '{"writer": {"agent": "codex"}}' >"$T/bad.json"
-sha=$(shasum "$T/home/profiles.json" | cut -d' ' -f1)
+sha=$(sha256 <"$T/home/profiles.json")
 out=$(run python3 -I "$P" save other --roles-file "$T/bad.json" --yes); ec=$?
 expect "save: invalid roles are rejected" "unknown role" "$out" 2 $ec
 same "save: rejected roles leave the file unchanged" "$T/home/profiles.json" "$sha"
@@ -81,7 +82,7 @@ expect "save: other profiles are kept" '"keep"' "$(cat "$T/home/profiles.json")"
 expect "save: unknown top-level keys are kept" '"note": "mine"' "$(cat "$T/home/profiles.json")" 0 $ec
 
 # default
-sha=$(shasum "$T/home/profiles.json" | cut -d' ' -f1)
+sha=$(sha256 <"$T/home/profiles.json")
 out=$(run python3 -I "$P" default fast); ec=$?
 expect "default: dry run shows the diff" '+  "default": "fast",' "$out" 0 $ec
 same "default: dry run leaves the file unchanged" "$T/home/profiles.json" "$sha"
@@ -93,7 +94,7 @@ expect "default --yes: writes the default" "default profile: fast" "$out" 0 $ec
 out=$(run python3 -I "$P" resolve explore --json); ec=$?
 expect "default --yes: resolve uses it" '"profile": "fast", "profile_source": "file default"' "$out" 0 $ec
 
-sha=$(shasum "$T/home/profiles.json" | cut -d' ' -f1)
+sha=$(sha256 <"$T/home/profiles.json")
 out=$(run python3 -I "$P" default nope --yes); ec=$?
 expect "default: unknown profile is rejected" "profile 'nope' is not defined" "$out" 2 $ec
 same "default: rejected name leaves the file unchanged" "$T/home/profiles.json" "$sha"
