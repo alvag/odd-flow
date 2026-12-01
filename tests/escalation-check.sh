@@ -3,6 +3,7 @@
 set -u
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd) || exit 1
 policy="$root/skills/odd-flow/references/escalation.md"
+core="$root/skills/odd-flow/assets/core-block-full-delegation.md"
 failed=0
 
 fail() {
@@ -31,5 +32,14 @@ for item in '- Folder or workspace trust prompts' '- Settings edits' \
     'Rules in other references that send a matter to the person still apply.'; do
     need "${policy##*/} Goes to the person" "$person" "$item"
 done
+
+decide=$(awk '/^## / { prompts = ($0 == "## Worker permission prompts") }
+    /^## / || /^[0-9]+\. / { listed = prompts && /^3\. \*\*Decide\*\*/ } listed' <<<"$docs")
+need "${policy##*/} Decide step" "$decide" \
+    "or that reaches outside the worker's worktree and its own temp scratch"
+
+block=$(cat "$core") || exit 1
+need "${core##*/}" "$block" \
+    '- Operational matters such as in-scope worker prompts, tooling hiccups, retries and which checks run are settled under `references/escalation.md`; only what falls under its “Goes to the person” section reaches the person.'
 
 exit "$failed"
