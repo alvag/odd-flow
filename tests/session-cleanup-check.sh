@@ -436,6 +436,116 @@ class SessionCleanupCheck(unittest.TestCase):
                 record(data / "session-modes" / key("expired"))
                 self.assertEqual(self.output(self.hook(runtime, **{variable: data})), expected)
 
+    @unittest.skipIf(os.name == "nt", "rewrite_stamp uses POSIX pwrite and ftruncate")
+    def test_rewrite_stamp_writes_at_zero_then_truncates_longer_content(self):
+        rewrite = runpy.run_path(str(root / "scripts/session-start.py"))["rewrite_stamp"]
+        stamp = self.data / stamp_name
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        stamp.write_bytes(b"budget:99999\n")
+        calls = []
+        real_pwrite, real_ftruncate = os.pwrite, os.ftruncate
+
+        def spy_pwrite(fd, data, offset):
+            calls.append(("pwrite", bytes(data), offset))
+            return real_pwrite(fd, data, offset)
+
+        def spy_ftruncate(fd, length):
+            calls.append(("ftruncate", length))
+            return real_ftruncate(fd, length)
+
+        fd = os.open(stamp, os.O_RDWR)
+        try:
+            with patch.object(os, "pwrite", spy_pwrite), patch.object(os, "ftruncate", spy_ftruncate):
+                rewrite(fd, b"\n")
+        finally:
+            os.close(fd)
+        self.assertEqual(stamp.read_bytes(), b"\n")
+        self.assertEqual(calls, [("pwrite", b"\n", 0), ("ftruncate", 1)])
+
+    @unittest.skipIf(os.name == "nt", "rewrite_stamp uses POSIX pwrite and ftruncate")
+    def test_rewrite_stamp_rejects_short_write_without_truncating(self):
+        rewrite = runpy.run_path(str(root / "scripts/session-start.py"))["rewrite_stamp"]
+        stamp = self.data / stamp_name
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        stamp.write_bytes(b"budget:99\n")
+        fd = os.open(stamp, os.O_RDWR)
+        try:
+            with patch.object(os, "pwrite", return_value=1), \
+                    patch.object(os, "ftruncate", wraps=os.ftruncate) as trunc:
+                with self.assertRaises(OSError):
+                    rewrite(fd, b"load-error\n")
+        finally:
+            os.close(fd)
+        trunc.assert_not_called()
+        self.assertEqual(stamp.read_bytes(), b"budget:99\n")
+
+    @unittest.skipIf(os.name == "nt", "rewrite_stamp uses POSIX pwrite and ftruncate")
+    def test_cleanup_keeps_budget_note_when_stamp_rewrite_fails(self):
+        failures = [
+            ("pwrite_error", patch.object(os, "pwrite", side_effect=OSError("disk full"))),
+            ("pwrite_short", patch.object(os, "pwrite", return_value=1)),
+            ("ftruncate_error", patch.object(os, "ftruncate", side_effect=OSError("io error"))),
+        ]
+        cleanup = runpy.run_path(str(root / "scripts/session-start.py"))["cleanup_session_state"]
+        for label, failure in failures:
+            with self.subTest(case=label):
+                case_data = self.state / label / "data"
+                expired = [record(case_data / "prompt-sessions" / key(session))
+                           for session in ("first", "second")]
+                stamp = case_data / stamp_name
+                stamp.write_bytes(b"\n")
+                set_age(stamp, 2)
+                with patch.dict(os.environ, self.env, clear=True), \
+                        patch.object(time, "monotonic",
+                                     side_effect=lambda: 101.0 if any(not p.exists() for p in expired) else 100.0), \
+                        failure:
+                    note = cleanup(str(case_data))
+                self.assertEqual(note, budget_note)
+                if label != "ftruncate_error":
+                    self.assertEqual(stamp.read_bytes(), b"\n")
+
+    @unittest.skipIf(os.name == "nt", "rewrite_stamp uses POSIX pwrite and ftruncate")
+    def test_cleanup_keeps_load_error_note_when_stamp_rewrite_fails(self):
+        broken = self.state / "plugin"
+        script = broken / "skills" / "odd-flow" / "scripts" / "profile.py"
+        script.parent.mkdir(parents=True)
+        script.write_text("def broken(:\n")
+        failures = [
+            ("pwrite_error", patch.object(os, "pwrite", side_effect=OSError("disk full"))),
+            ("pwrite_short", patch.object(os, "pwrite", return_value=1)),
+            ("ftruncate_error", patch.object(os, "ftruncate", side_effect=OSError("io error"))),
+        ]
+        for label, failure in failures:
+            with self.subTest(case=label):
+                case_data = self.state / label / "data"
+                case_data.mkdir(parents=True, exist_ok=True)
+                with patch.dict(os.environ, dict(self.env, CLAUDE_PLUGIN_ROOT=str(broken)), clear=True):
+                    cleanup = runpy.run_path(str(root / "scripts/session-start.py"))["cleanup_session_state"]
+                    with failure:
+                        note = cleanup(str(case_data))
+                self.assertEqual(note, load_error_note)
+
+        # SessionStart still exits 0 with empty stderr and surfaces the note when rewriting fails.
+        wrapper = (
+            "import os, runpy, sys\n"
+            "script = sys.argv[1]\n"
+            "sys.argv = [script]\n"
+            "def fail_pwrite(*args, **kwargs):\n"
+            "    raise OSError('disk full')\n"
+            "os.pwrite = fail_pwrite\n"
+            "runpy.run_path(script, run_name='__main__')\n"
+        )
+        hook_data = self.state / "hook-pwrite-error" / "data"
+        hook_data.mkdir(parents=True, exist_ok=True)
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", wrapper, str(root / "scripts/session-start.py")],
+            input=json.dumps({"session_id": "current", "source": "startup"}).encode(),
+            env=dict(self.env, CLAUDE_PLUGIN_DATA=str(hook_data), CLAUDE_PLUGIN_ROOT=str(broken)),
+            capture_output=True,
+        )
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        self.assertIn(load_error_note, context(result))
+
 
 unittest.main(verbosity=2)
 PY
