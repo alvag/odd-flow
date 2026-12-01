@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check the Orca catalog against the committed plugin and its release history.
+# Check the Orca catalog against the plugin working tree and its release history.
 set -u
 root=${1-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)} || exit 1
 
@@ -109,6 +109,8 @@ if not isinstance(releases, list) or not releases:
     fail("orca-catalog.json: expected at least one release")
 
 seen = set()
+prev_key = None
+prev_version = None
 for release in releases:
     if not isinstance(release, dict):
         fail("orca-catalog.json: expected a release object")
@@ -118,7 +120,11 @@ for release in releases:
     key = version_key(version, "orca-catalog.json release")
     if key in seen:
         fail("orca-catalog.json: release versions must be non-empty and unique")
+    if prev_key is not None and key > prev_key:
+        fail(f"orca-catalog.json: releases must be listed newest first ({prev_version} before {version})")
     seen.add(key)
+    prev_key = key
+    prev_version = version
     commit = release.get("commit")
     if not isinstance(commit, str) or re.fullmatch(r"[0-9a-f]{40}", commit) is None:
         fail(f"release {version}: expected a full lowercase SHA-1 commit")
@@ -126,17 +132,29 @@ for release in releases:
 if orca is not None and orca_result("validate", catalog_path).get("valid") is not True:
     fail("orca-catalog.json: Orca did not report a valid catalog")
 
+manifest = "orca-plugin/orca-plugin.json"
+try:
+    manifest_text = (root / manifest).read_text(encoding="utf-8")
+except (OSError, UnicodeError) as exc:
+    fail(f"{manifest}: cannot read manifest ({exc})")
+plugin_manifest = object_from_json(manifest_text, manifest)
+owner = urlsplit(source["url"]).path.split("/")[1].lower()
+plugin_id = plugin_manifest.get("id")
+if not isinstance(plugin_id, str) or not plugin_id or plugin.get("id") != f"{owner}.{plugin_id}":
+    fail("orca-catalog.json: plugin id must be the source owner and manifest id")
+
+newest = releases[0]
+plugin_version = version_key(plugin_manifest.get("version"), manifest)
+newest_version = version_key(newest["version"], "orca-catalog.json newest release")
+if plugin_version < newest_version:
+    fail(f"{manifest}: version {plugin_manifest['version']} is lower than newest release {newest['version']}")
+
+if shutil.which("git") is None:
+    skip_history("git not on PATH")
 toplevel = git_probe("rev-parse", "--show-toplevel")
 if (toplevel.returncode or Path(toplevel.stdout.strip()).resolve() != root
         or git_probe("rev-parse", "--verify", "HEAD^{commit}").returncode):
     skip_history("no git history in this checkout")
-
-manifest = "orca-plugin/orca-plugin.json"
-head = object_from_json(git("show", f"HEAD:{manifest}"), f"HEAD:{manifest}")
-owner = urlsplit(source["url"]).path.split("/")[1].lower()
-plugin_id = head.get("id")
-if not isinstance(plugin_id, str) or not plugin_id or plugin.get("id") != f"{owner}.{plugin_id}":
-    fail("orca-catalog.json: plugin id must be the source owner and HEAD manifest id")
 
 missing = []
 for release in releases:
@@ -155,12 +173,6 @@ for release in releases:
     if data.get("version") != version:
         fail(f"release {version}: version in {commit}:{manifest} does not match")
 
-newest = releases[0]
-head_version = version_key(head.get("version"), f"HEAD:{manifest}")
-newest_version = version_key(newest["version"], "orca-catalog.json newest release")
-if head_version < newest_version:
-    fail(f"HEAD:{manifest}: version {head['version']} is lower than newest release {newest['version']}")
-
 if missing:
     shallow = git_probe("rev-parse", "--is-shallow-repository")
     if len(missing) == len(releases) or (shallow.returncode == 0 and shallow.stdout.strip() == "true"):
@@ -168,9 +180,17 @@ if missing:
     first = missing[0]
     fail(f"release {first['version']}: commit {first['commit']} not found in git history")
 
-unreleased = head_version > newest_version or git(
-    "rev-parse", f'{newest["commit"]}:orca-plugin'
-) != git("rev-parse", "HEAD:orca-plugin")
+worktree = git_probe("diff", "--quiet", newest["commit"], "--", "orca-plugin")
+index = git_probe("diff", "--cached", "--quiet", newest["commit"], "--", "orca-plugin")
+untracked = git_probe("ls-files", "--others", "--exclude-standard", "--", "orca-plugin")
+if any(diff.returncode not in (0, 1) for diff in (worktree, index)) or untracked.returncode:
+    fail(f"orca-plugin: cannot compare working tree with release {newest['version']} ({newest['commit']})")
+unreleased = (
+    plugin_version > newest_version
+    or worktree.returncode == 1
+    or index.returncode == 1
+    or bool(untracked.stdout)
+)
 
 if orca is not None:
     with tempfile.TemporaryDirectory() as temp:
