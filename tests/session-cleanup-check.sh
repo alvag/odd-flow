@@ -218,9 +218,25 @@ class SessionCleanupCheck(unittest.TestCase):
         first = self.hook(CLAUDE_PLUGIN_DATA=self.data, CLAUDE_PLUGIN_ROOT=broken)
         self.assertEqual((first.returncode, first.stderr), (0, b""))
         self.assertIn(load_error_note, context(first))
+        self.assertTrue(expired.exists())
+
+        if os.name == "nt":
+            # Windows cannot open the stamp without profile.py, so no stamp is written and every broken start signals.
+            self.assertFalse(stamp.exists())
+            again = self.hook(CLAUDE_PLUGIN_DATA=self.data, CLAUDE_PLUGIN_ROOT=broken)
+            self.assertEqual((again.returncode, again.stderr), (0, b""))
+            self.assertIn(load_error_note, context(again))
+            self.assertFalse(stamp.exists())
+            shutil.copyfile(root / "skills/odd-flow/scripts/profile.py", script)
+            repaired = self.hook(CLAUDE_PLUGIN_DATA=self.data, CLAUDE_PLUGIN_ROOT=broken)
+            self.assertEqual((repaired.returncode, repaired.stderr), (0, b""))
+            self.assertNotIn(load_error_note, context(repaired))
+            self.assertFalse(expired.exists())
+            self.assertEqual(stamp.read_bytes(), b"\n")
+            return
+
         self.assertEqual(stamp.read_bytes(), b"load-error\n")
         stamped = stamp.stat().st_mtime_ns
-        self.assertTrue(expired.exists())
 
         shutil.copyfile(root / "skills/odd-flow/scripts/profile.py", script)
         second = self.hook(CLAUDE_PLUGIN_DATA=self.data, CLAUDE_PLUGIN_ROOT=broken)
@@ -234,6 +250,21 @@ class SessionCleanupCheck(unittest.TestCase):
         self.assertNotIn(load_error_note, context(third))
         self.assertFalse(expired.exists())
         self.assertEqual(stamp.read_bytes(), b"\n")
+
+    def test_prune_keeps_a_lazily_discovered_data_directory_open_while_scanning(self):
+        prune = runpy.run_path(str(root / "skills/odd-flow/scripts/profile.py"))["prune_session_state"]
+        expired = record(self.data / "prompt-sessions" / key("expired"))
+        closed_after_scan = []
+
+        def discover():
+            try:
+                yield str(self.data)
+            finally:
+                closed_after_scan.append(not expired.exists())
+
+        with patch.dict(os.environ, self.env, clear=True):
+            prune(discover(), time.time() - 30 * day)
+        self.assertEqual(closed_after_scan, [True])
 
     def test_unreadable_bindings_do_not_stop_record_cleanup(self):
         self.bindings.parent.mkdir(parents=True)

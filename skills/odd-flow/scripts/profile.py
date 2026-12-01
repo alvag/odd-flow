@@ -1278,12 +1278,16 @@ def _scan_session_state(data_dirs, cutoff, *, remove, errors=None, deadline=None
                         start_index=0, progress=None):
     result = {key: [] for key in ("session_bindings", "prompt_sessions", "session_modes")}
     bindings_found = False
-    folders = list(_state_folders(data_dirs))
+    if start_index == 0 and progress is None:
+        # Discovery may yield pinned handles that stay open only while the generator is suspended.
+        scan_order = enumerate(_state_folders(data_dirs))
+    else:
+        folders = list(_state_folders(data_dirs))
+        scan_order = (((start_index + offset) % len(folders), folders[(start_index + offset) % len(folders)])
+                      for offset in range(len(folders)))
     if progress is not None:
         progress.update(exhausted=False, next_index=0)
-    for offset in range(len(folders)):
-        index = (start_index + offset) % len(folders)
-        key, base, parts, label, parent = folders[index]
+    for index, (key, base, parts, label, parent) in scan_order:
         if deadline is not None and time.monotonic() >= deadline:
             if progress is not None:
                 progress.update(exhausted=True, next_index=index)
