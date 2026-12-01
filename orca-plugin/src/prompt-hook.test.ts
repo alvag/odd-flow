@@ -335,7 +335,8 @@ const sidOutputHint = 'Report the PowerShell check failure.'
 for (const [name, readSnapshot, reason, hint] of [
   ['matching PowerShell SID and private DACL', () => `s-1-5-21-42\r\nD:(A;;FA;;;S-1-5-21-42)\r\nS-1-5-21-42\r\n`, undefined],
   ['different SID', (sid: string) => `S-1-5-18\n${privateDacl}\n${sid}\n`, 'not owned by the current user', ownershipHint],
-  ['non-zero exit', () => { throw Object.assign(new Error('private stderr'), { status: 1 }) }, 'PowerShell owner, DACL and current user SID check exited with status 1', permissionsHint],
+  ['non-zero exit', () => { throw Object.assign(new Error(), { status: 1 }) }, 'PowerShell owner, DACL and current user SID check exited with status 1', permissionsHint],
+  ['stderr output', () => { throw Object.assign(new Error(), { status: 1, stderr: 'private stderr' }) }, 'could not run', permissionsHint],
   ['timeout', () => { throw Object.assign(new Error(), { code: 'ETIMEDOUT' }) }, 'PowerShell owner, DACL and current user SID check timed out', permissionsHint],
   ['could not run', () => { throw Object.assign(new Error('private path'), { code: 'ENOENT' }) }, 'could not run', permissionsHint],
   ['empty output', () => '', 'returned no owner SID', ownershipHint],
@@ -360,7 +361,8 @@ for (const [name, readSnapshot, reason, hint] of [
       const snapshot = readSnapshot(sid)
       child.reply(request, snapshot && !snapshot.endsWith('\n') ? snapshot + '\n' : snapshot)
     } catch (error) {
-      const { code, status } = error as NodeJS.ErrnoException & { status?: number }
+      const { code, status, stderr } = error as NodeJS.ErrnoException & { status?: number; stderr?: string }
+      if (stderr) child.stderr.write(stderr)
       if (typeof status === 'number') child.exit(status)
       else if (code !== 'ETIMEDOUT') child.emit('error', error)
     }
