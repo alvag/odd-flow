@@ -1165,7 +1165,7 @@ def parse_unmerged_paths(stdout, toplevel):
     return frozenset(paths)
 
 
-def conflict_resolution_allowed(path, root=None, *, state=None):
+def conflict_resolution_allowed(path, root=None, env_root=None, *, state=None):
     """Allow a parent edit only for an unmerged non-agent-config file of an active Git operation."""
     if state is None:
         state = conflict_check_state()
@@ -1174,7 +1174,12 @@ def conflict_resolution_allowed(path, root=None, *, state=None):
         normalized = Path(os.path.normpath(path if path.is_absolute() else os.path.abspath(path)))
         if path.is_symlink() or normalized.is_symlink():
             return False
-        if root is not None and any(agent_config_name(candidate, root) for candidate in agent_config_paths(path, root)):
+        check_roots = [r for r in dict.fromkeys((root, env_root)) if r is not None]
+        if any(
+            agent_config_name(candidate, check_root)
+            for check_root in check_roots
+            for candidate in agent_config_paths(path, check_root)
+        ):
             return False
         resolved = path.resolve()
         if resolved.is_dir():
@@ -1220,7 +1225,7 @@ def conflict_resolution_allowed(path, root=None, *, state=None):
                 state["toplevels"][toplevel] = repo
 
         toplevel, git_dir = repo
-        if toplevel != root and any(
+        if toplevel not in check_roots and any(
             agent_config_name(candidate, toplevel) for candidate in agent_config_paths(path, toplevel)
         ):
             return False
@@ -1287,7 +1292,7 @@ def parent_edit_decision(payload, field):
         return "deny", f"Could not verify the edit target {target!r}. {delegate}"
     if decision == "deny":
         conflict_state = conflict_check_state()
-        if conflict_resolution_allowed(target_path, root, state=conflict_state):
+        if conflict_resolution_allowed(target_path, root, env_root, state=conflict_state):
             return None, None
         return decision, parent_edit_reason(target, conflict_state["unavailable"])
     if decision == "ask":
@@ -1384,7 +1389,7 @@ def codex_patch_denial(payload):
             for path in edit_paths(target_path):
                 decision = target_decision(path, root, temp_roots, env_root)
                 if decision == "deny":
-                    if conflict_resolution_allowed(target_path, root, state=conflict_state):
+                    if conflict_resolution_allowed(target_path, root, env_root, state=conflict_state):
                         continue
                     return parent_edit_reason(target, conflict_state["unavailable"])
                 if decision == "ask":
@@ -1559,7 +1564,7 @@ def antigravity_edit_decision(payload, args):
         return "deny", f"Could not verify the edit target {target!r} or delegation mode. {delegate}"
     if "deny" in decisions:
         conflict_state = conflict_check_state()
-        if not conflict_resolution_allowed(target_path, root, state=conflict_state):
+        if not conflict_resolution_allowed(target_path, root, env_root, state=conflict_state):
             return "deny", parent_edit_reason(target, conflict_state["unavailable"])
     if "ask" in decisions:
         return "force_ask", external_edit_reason(target)

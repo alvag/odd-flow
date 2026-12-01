@@ -172,6 +172,30 @@ dotfiles_sub = dotfiles_home / "sub"
 subprocess.run(["git", "init", "--bare", "-q", "-b", "main", str(dotfiles_git)], env=git_env, check=True)
 dotfiles_env = {"GIT_DIR": str(dotfiles_git), "GIT_WORK_TREE": str(dotfiles_home)}
 
+# Exported dotfiles home with cwd in its own repo and <home>/.claude as a merging repo
+dotfiles_conflict_home = scratch / "dotfiles_conflict_home"
+dotfiles_conflict_git = dotfiles_conflict_home / ".dotfiles"
+dotfiles_project = dotfiles_conflict_home / "project"
+dotfiles_claude_repo = dotfiles_conflict_home / ".claude"
+subprocess.run(["git", "init", "--bare", "-q", "-b", "main", str(dotfiles_conflict_git)], env=git_env, check=True)
+init_repo(dotfiles_project)
+(dotfiles_project / "README.md").write_text("# project\n", encoding="utf-8")
+git(dotfiles_project, "add", "README.md")
+git(dotfiles_project, "commit", "-q", "-m", "init")
+init_repo(dotfiles_claude_repo)
+(dotfiles_claude_repo / "settings.json").write_text('{"base":true}\n', encoding="utf-8")
+git(dotfiles_claude_repo, "add", "settings.json")
+git(dotfiles_claude_repo, "commit", "-q", "-m", "base")
+git(dotfiles_claude_repo, "checkout", "-q", "-b", "side")
+(dotfiles_claude_repo / "settings.json").write_text('{"side":true}\n', encoding="utf-8")
+git(dotfiles_claude_repo, "commit", "-q", "-am", "side")
+git(dotfiles_claude_repo, "checkout", "-q", "main")
+(dotfiles_claude_repo / "settings.json").write_text('{"ours":true}\n', encoding="utf-8")
+git(dotfiles_claude_repo, "commit", "-q", "-am", "ours")
+res = git(dotfiles_claude_repo, "merge", "side", check=False)
+assert res.returncode != 0, "expected conflict in dotfiles_claude_repo"
+dotfiles_conflict_env = {"GIT_DIR": str(dotfiles_conflict_git), "GIT_WORK_TREE": str(dotfiles_conflict_home)}
+
 # 2. Rebase conflict repo
 rebase_repo = scratch / "rebase_repo"
 setup_conflict_pair(rebase_repo, rebase=True)
@@ -893,6 +917,30 @@ check_codex(
 check_antigravity(
     "antigravity write_file: dotfiles external target force_ask",
     external_target, dotfiles_sub, decision="force_ask", extra_env=dotfiles_env, expected_reason=external_reason,
+)
+
+# Exported dotfiles env with cwd in its own repo and merging <home>/.claude/settings.json stays denied
+check_claude(
+    "claude Edit: dotfiles env_root unmerged .claude/settings.json denied",
+    "Edit",
+    "../.claude/settings.json",
+    dotfiles_project,
+    "deny",
+    extra_env=dotfiles_conflict_env,
+)
+check_codex(
+    "codex apply_patch: dotfiles env_root unmerged .claude/settings.json denied",
+    '*** Update File: ../.claude/settings.json\n@@\n-{"ours":true}\n+{"resolved":true}',
+    dotfiles_project,
+    denied_target="../.claude/settings.json",
+    extra_env=dotfiles_conflict_env,
+)
+check_antigravity(
+    "antigravity write_file: dotfiles env_root unmerged .claude/settings.json denied",
+    "../.claude/settings.json",
+    dotfiles_project,
+    denied=True,
+    extra_env=dotfiles_conflict_env,
 )
 
 # Worker agent-config guard in dotfiles bare-repo setup: env_root config denied, stripped-root grant stays scoped
