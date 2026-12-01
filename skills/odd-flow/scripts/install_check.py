@@ -217,6 +217,16 @@ def sanitize_human_output(value):
     return OUTPUT_SPACE.sub(" ", value).strip()
 
 
+def shell_quoted_path(root):
+    path = str(root)
+    visible = path.replace(" ", "")
+    if sanitize_human_output(visible) != visible:
+        return "<odd-flow checkout path>"
+    if os.name == "nt":
+        return "'" + re.sub("['‘’‚‛]", r"\g<0>\g<0>", path) + "'"
+    return shlex.quote(path)
+
+
 def catalog_version(root):
     try:
         data = json.loads(shipped_file(root, "orca-catalog.json").read_bytes())
@@ -484,8 +494,9 @@ def print_report(report, root):
             prefix = ": " if row["status"] == "files differ" else ": files differ: "
             line += prefix + ", ".join(map(sanitize_human_output, row["files_differ"]))
         print(line)
-        if row["runtime"] == "antigravity" and row["status"] in ("version differs", "files differ", "unreadable"):
-            print(f'Hint: to reinstall for Antigravity, run `agy plugin install "{sanitize_human_output(str(root))}"`. '
+        if (row["runtime"] == "antigravity" and row["status"] in ("version differs", "files differ", "unreadable")
+                and row.get("reason") != "cannot read checkout files"):
+            print(f'Hint: to reinstall for Antigravity, run `agy plugin install {shell_quoted_path(root)}`. '
                   r"On Windows, close Antigravity sessions and editors that have %USERPROFILE%\.gemini open first. "
                   'If the rename fails with "Access is denied", the folder may still be in use.')
     if "reason" in report:
