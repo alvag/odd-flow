@@ -7,6 +7,7 @@ a failure here never blocks a prompt.
 """
 
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -242,7 +243,38 @@ def consume_worker_token(line):
     return True
 
 
-def mark_first_prompt(session_id, prompt):
+def load_guard():
+    # The hook runs with -I, so the scripts directory is not on sys.path.
+    sys.dont_write_bytecode = True
+    script = Path(__file__).with_name("pre-tool-use.py")
+    spec = importlib.util.spec_from_file_location("odd_flow_pre_tool_use", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def record_worker_surfaces(session_id, prompt, payload):
+    """Record the agent hook and settings files that a worker's first prompt names exactly."""
+    try:
+        keys = load_guard().named_agent_config(prompt, payload)
+        record = session_marker(session_id, "worker-surfaces")
+        record.parent.mkdir(parents=True, exist_ok=True)
+        # Exclusive creation keeps any later prompt from widening the record.
+        with record.open("x", encoding="ascii") as stream:
+            json.dump(keys, stream)
+    except Exception:  # Without a readable record the guard grants no exception.
+        pass
+
+
+def worker_surfaces(session_id):
+    record = session_marker(session_id, "worker-surfaces")
+    try:
+        return set() if record is None else set(json.loads(record.read_text(encoding="ascii")))
+    except (OSError, ValueError, TypeError):
+        return set()
+
+
+def mark_first_prompt(session_id, prompt, payload):
     marker = session_marker(session_id)
     if marker is None:
         return
@@ -262,6 +294,8 @@ def mark_first_prompt(session_id, prompt):
                 or WORKER_ROLE.fullmatch(lines[0].rstrip())
             )
             stream.write("worker" if worker else "parent")
+        if worker:
+            record_worker_surfaces(session_id, prompt, payload)
     except (OSError, ValueError):
         pass
 
@@ -352,7 +386,7 @@ def antigravity_main():
         payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
         if isinstance(payload, dict):
             conversation = payload.get("conversationId")
-            mark_first_prompt(conversation, payload.get("lastUserInput"))
+            mark_first_prompt(conversation, payload.get("lastUserInput"), payload)
             number = payload.get("invocationNum", 0)
             if number is None:
                 number = 0
@@ -374,7 +408,7 @@ def main():
         payload = {}
     session_id = payload.get("session_id") if isinstance(payload, dict) else None
     if isinstance(payload, dict):
-        mark_first_prompt(session_id, payload.get("prompt"))
+        mark_first_prompt(session_id, payload.get("prompt"), payload)
     context = prompt_context(session_id)
     if context or CODEX:
         emit_context(context)
