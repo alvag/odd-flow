@@ -73,6 +73,8 @@ has "memory: CLI save command" 'engram save "<title>" "$(cat <scratch file>)" --
 has "memory: CLI replaces whole content" 'on an existing `topic_key` replaces the whole content' "$mem"
 has "memory: only the file read in command substitution" 'Put only the file read inside `$(...)`' "$mem"
 has "memory: no CLI conflict check" 'returns no `judgment_required` and records no conflict candidates' "$mem"
+lacks "memory: conflict judgments follow the Engram server instructions" '## Conflicts after a save' "$mem"
+has "tracking: mirror only at close or unfinished stop" 'Mirror the full document and its repo-relative path to Engram (`topic_key: odd/<feature-name>/tasks`) at close and when work stops unfinished (handoff or blocked); other changes stay in the file. Call details: `memory.md`.' "$(cat "$S/references/tracking.md")"
 has "memory: report missing CLI" 'If the `engram` CLI is missing or its save fails, report that the save failed; do not try another path.' "$mem"
 
 out=$(hook prompt-submit.py '{"session_id":"s2","prompt":"hi"}' | ctx)

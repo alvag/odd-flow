@@ -44,14 +44,6 @@ If `mem_save` or `mem_session_summary` fails (e.g. "multiple active runtime sess
 4. The CLI returns no `judgment_required` and records no conflict candidates, so the lookup in step 1 is the only overlap check.
 5. If the `engram` CLI is missing or its save fails, report that the save failed; do not try another path.
 
-## Conflicts after a save
-
-A save can return `judgment_required` with possibly overlapping `candidates`. Resolve them before the final message:
-
-- Judge each candidate by its own `candidates[].judgment_id`; never reuse the top-level `judgment_id` for all of them.
-- Ask the user, in one question, when unsure of the relation or when it would be `supersedes` or `conflicts_with` on a `decision`, `architecture` or `policy` entry. Otherwise record `related`, `compatible`, `scoped` or `not_conflict` yourself, with a one-line reason.
-- When the new entry replaces an old one, update or supersede the old one.
-
 ## Failures
 
-- If a mirror write fails, keep the local file, mark the mirror pending in the feature document Log, and retry at the next transition only if the write did not apply.
+- If a mirror write fails, keep the local file, mark the mirror pending in the feature document Log, and retry at the next mirror point only if the write did not apply.
