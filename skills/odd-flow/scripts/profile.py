@@ -1136,7 +1136,8 @@ def discover_plugin_data_dirs(*, errors=None, pinned=False):
             with _open_state_dir(root) as fd:
                 if fd is None:
                     continue
-                reported_lookup_error = False
+                reported = suppressed = 0
+                reported_errnos = set()
                 windows = os.name == "nt"
                 if windows:
                     kernel32, parent, _ = fd
@@ -1147,6 +1148,7 @@ def discover_plugin_data_dirs(*, errors=None, pinned=False):
                     entry = item[0] if windows else item
                     if not (entry == "odd-flow" if antigravity else entry.startswith("odd-flow-")):
                         continue
+                    path = root / entry
                     try:
                         if windows:
                             _, attrs, _, scanned_id = item
@@ -1158,7 +1160,6 @@ def discover_plugin_data_dirs(*, errors=None, pinned=False):
                                 if info.dwFileAttributes & 0x0410 != 0x10:
                                     continue
                                 identity = _windows_file_id(kernel32, child)
-                                path = root / entry
                                 if identity is None or not any(scanned_id):
                                     _record_state_error(errors, f"{path}: cannot discover plugin data: no file ID", None)
                                     continue
@@ -1174,15 +1175,22 @@ def discover_plugin_data_dirs(*, errors=None, pinned=False):
                     except FileNotFoundError:
                         continue
                     except OSError as exc:
-                        if not reported_lookup_error:
-                            detail = _state_path_error(exc, root)
-                            _record_state_error(errors, f"{root}: cannot discover plugin data: {detail}", exc)
-                            reported_lookup_error = True
+                        # A flood of one error must not hide a later, different one.
+                        if reported < 5 or (exc.errno not in reported_errnos and reported < 10):
+                            reported += 1
+                            detail = _state_path_error(exc, path)
+                            _record_state_error(errors, f"{path}: cannot discover plugin data: {detail}", exc)
+                        else:
+                            suppressed += 1
+                        reported_errnos.add(exc.errno)
                         continue
                     identity = info.st_dev, info.st_ino
                     if stat.S_ISDIR(info.st_mode) and identity not in found:
                         found.add(identity)
                         yield root / entry
+                if suppressed:
+                    message = f"{root}: cannot discover plugin data: {suppressed} more error(s) suppressed"
+                    _record_state_error(errors, message, None)
         except NotADirectoryError:
             continue
         except OSError as exc:

@@ -647,7 +647,7 @@ class WinStateDirCheck(unittest.TestCase):
             list(module.discover_plugin_data_dirs())
         self.assertEqual(
             str(raised.exception),
-            f"{self.data.parent}: cannot discover plugin data: "
+            f"{self.data}: cannot discover plugin data: "
             "[Errno 5] cannot open relative state entry (NTSTATUS 0xC0000056)",
         )
         self.assert_present([target])
