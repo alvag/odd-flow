@@ -47,6 +47,12 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Fixed
 
+- `prune_session_state`, `list_session_state`, `profile.py prune`, and `install_check.py` now cover the four worker state buckets (`worker-surfaces`, `worker-roles`, `worker-action-grants`, and `writer-launches`) under an aggregated `worker_records` count and a new `removed N worker record(s) older than D days` output line; pruning removes a worker record only when it is older than the cutoff and the same data directory has no sibling `prompt-sessions` record for that session hash, checking through the pinned directory handle and keeping the record on any error other than not found (#210).
+
+- SessionStart cleanup in `scripts/session-start.py` now writes `session-cleanup.stamp` at offset 0 and verifies the written byte count before truncating to the content length (`os.pwrite` then `os.ftruncate` on POSIX; `SetFilePointerEx(0)`, `WriteFile` length check, then `SetEndOfFile` on Windows), and keeps returning the budget or profile load-error note instead of dropping it when the stamp rewrite fails, while SessionStart continues to exit 0 (#207).
+
+- `discover_plugin_data_dirs` in `skills/odd-flow/scripts/profile.py` now deduplicates per-root discovery errors by exception type, `errno`, `winerror`, and `ntstatus` instead of `exc.errno` alone, so distinct Windows errors sharing `EACCES` or `EIO` are not suppressed after a flood; `tests/discovery-errors-check.sh`, `tests/win-state-dir-check.sh`, and `tests/profile-check.sh` cover the ceiling, Windows error keys, and entry-level reporting (#207).
+
 - `tests/spec-check.sh` on Windows now runs `pane.py` against the suite's Orca stub instead of the installed Orca CLI (#202).
 
 - `tests/orca-catalog-check.sh` now reads both `orca-catalog.json` and `orca-plugin/` from the working tree (comparing working-tree, staged, and untracked plugin changes against the newest release commit) and requires releases to be listed newest first by SemVer precedence (equal-precedence build-metadata variants remain rejected as duplicates). `tests/orca-catalog-paths-check.sh` now skips with exit 77 in shallow clones, and `orca-plugin/README.md` notes `orca plugin catalog list --json` for finding the catalog ID (#43).

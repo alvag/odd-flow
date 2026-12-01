@@ -62,7 +62,7 @@ The session binding is keyed by the first variable present: `CLAUDE_CODE_SESSION
 | `/odd-flow --profile-mode B full-delegation` | `profile.py set-mode B full-delegation` (dry run), show its diff, ask to confirm; on yes, add `--yes`, run `profile.py mode` and load the mode file it names |
 | "back to the default profile" | `profile.py clear` |
 | check agents exist in Orca | `profile.py check` |
-| remove old session bindings, prompt-hook records, and mode-notice records | `profile.py prune --days 30` |
+| remove old session bindings, prompt-hook, mode-notice, and worker records | `profile.py prune --days 30` |
 
 - `prune` removes session bindings and plugin-data hook records older than 30 days by default (file modification time); SessionStart also prunes them automatically.
 - A resumed pruned session uses the default profile and mode unless another override applies.

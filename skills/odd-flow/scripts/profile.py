@@ -38,6 +38,7 @@ CLAUDE_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 ORCA_HANDLE_RE = re.compile(r"[A-Za-z0-9_:.-]{1,200}")
 RECORD_NAME_RE = re.compile(r"[0-9a-f]{64}")
+WORKER_RECORD_BUCKETS = ("worker-surfaces", "worker-roles", "worker-action-grants", "writer-launches")
 CODEX_LAUNCHER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "codex-worker.sh")
 CODEX_LAUNCHER_WINDOWS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "codex-worker.ps1")
 CLAUDE_WORKER_SETTINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "claude-worker-settings.json")
@@ -59,7 +60,9 @@ class ProfileError(Exception):
 
 # Marks an unmapped NTSTATUS from a relative open, so state errors name the path only once.
 class _UnmappedNtStatusError(OSError):
-    pass
+    def __init__(self, *args, ntstatus=None):
+        super().__init__(*args)
+        self.ntstatus = ntstatus
 
 
 def home_dir():
@@ -948,7 +951,9 @@ def _windows_relative_handle(kernel32, parent, name, access, share, disposition=
     if status == 0xC0000043:  # SHARING_VIOLATION
         raise ctypes.WinError(32)
     if status != 0:
-        raise _UnmappedNtStatusError(errno.EIO, f"cannot open relative state entry (NTSTATUS 0x{status:08X})")
+        raise _UnmappedNtStatusError(
+            errno.EIO, f"cannot open relative state entry (NTSTATUS 0x{status:08X})", ntstatus=status
+        )
     try:
         yield handle
     finally:
@@ -1000,8 +1005,11 @@ def _windows_mtime(ticks):
     return (ticks - 116_444_736_000_000_000) / 10_000_000
 
 
-def _pin_windows_chain(pins, base, parts, parent=None):
-    """Pin each directory and return the leaf handle, or None if missing or linked."""
+_LINKED_STATE_DIR = object()
+
+
+def _pin_windows_chain(pins, base, parts, parent=None, *, linked=None):
+    """Pin each directory and return the leaf handle, None if missing, or linked if a reparse point."""
     path = base
     if parent is not None:
         kernel32, handle = parent
@@ -1027,7 +1035,7 @@ def _pin_windows_chain(pins, base, parts, parent=None):
         except OSError as exc:
             raise _state_path_error(exc, target) from exc
         if part is not None and info.dwFileAttributes & 0x0400:  # FILE_ATTRIBUTE_REPARSE_POINT
-            return None
+            return linked
         if not info.dwFileAttributes & 0x10:  # FILE_ATTRIBUTE_DIRECTORY
             error = NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR))
             raise _state_path_error(error, target)
@@ -1071,17 +1079,18 @@ def _remove_pinned_windows_file(kernel32, parent, path, scanned_id, cutoff, labe
 
 
 @contextmanager
-def _open_state_dir(base, *parts, pinned_parent=None):
+def _open_state_dir(base, *parts, pinned_parent=None, linked=None):
     """Follow the configured base, but not symlinks inside odd-flow state.
 
     pinned_parent is base already opened by the caller, who keeps ownership of it.
-    Yield None for a missing or linked directory. Otherwise yield a directory
-    descriptor or, on Windows, the pinned leaf handle and scanned IDs.
+    Yield None for a missing directory, or `linked` for a symlinked/junctioned
+    directory. Otherwise yield a directory descriptor or, on Windows, the pinned
+    leaf handle and scanned IDs.
     """
     if os.name == "nt":
         with ExitStack() as pins:
-            leaf = _pin_windows_chain(pins, base, parts, pinned_parent)
-            yield (*leaf, {}) if leaf is not None else None
+            leaf = _pin_windows_chain(pins, base, parts, pinned_parent, linked=linked)
+            yield (*leaf, {}) if isinstance(leaf, tuple) else leaf
         return
     flags = os.O_RDONLY | os.O_DIRECTORY
     try:
@@ -1096,16 +1105,15 @@ def _open_state_dir(base, *parts, pinned_parent=None):
         for part in parts:
             path /= part
             try:
-                child = None if stat.S_ISLNK(os.lstat(part, dir_fd=fd).st_mode) else os.open(
-                    part, flags | os.O_NOFOLLOW, dir_fd=fd
-                )
+                if stat.S_ISLNK(os.lstat(part, dir_fd=fd).st_mode):
+                    yield linked
+                    return
+                child = os.open(part, flags | os.O_NOFOLLOW, dir_fd=fd)
             except FileNotFoundError:
-                child = None
-            except OSError as exc:
-                raise _state_path_error(exc, path) from exc
-            if child is None:
                 yield None
                 return
+            except OSError as exc:
+                raise _state_path_error(exc, path) from exc
             os.close(fd)
             fd = child
         yield fd
@@ -1137,7 +1145,7 @@ def discover_plugin_data_dirs(*, errors=None, pinned=False):
                 if fd is None:
                     continue
                 reported = suppressed = 0
-                reported_errnos = set()
+                reported_keys = set()
                 windows = os.name == "nt"
                 if windows:
                     kernel32, parent, _ = fd
@@ -1176,13 +1184,22 @@ def discover_plugin_data_dirs(*, errors=None, pinned=False):
                         continue
                     except OSError as exc:
                         # A flood of one error must not hide a later, different one.
-                        if reported < 5 or (exc.errno not in reported_errnos and reported < 10):
+                        ntstatus = getattr(exc, "ntstatus", None)
+                        if ntstatus is None and isinstance(exc, _UnmappedNtStatusError):
+                            ntstatus = exc.strerror
+                        error_key = (
+                            type(exc),
+                            exc.errno,
+                            getattr(exc, "winerror", None),
+                            ntstatus,
+                        )
+                        if reported < 5 or (error_key not in reported_keys and reported < 10):
                             reported += 1
                             detail = _state_path_error(exc, path)
                             _record_state_error(errors, f"{path}: cannot discover plugin data: {detail}", exc)
                         else:
                             suppressed += 1
-                        reported_errnos.add(exc.errno)
+                        reported_keys.add(error_key)
                         continue
                     identity = info.st_dev, info.st_ino
                     if stat.S_ISDIR(info.st_mode) and identity not in found:
@@ -1210,6 +1227,8 @@ def _state_folders(data_dirs):
             base, parts, parent = data_dir.parent, (data_dir.name,), None
         yield "prompt_sessions", base, (*parts, "prompt-sessions"), "prompt-hook record", parent
         yield "session_modes", base, (*parts, "session-modes"), "mode-notice record", parent
+        for bucket in WORKER_RECORD_BUCKETS:
+            yield "worker_records", base, (*parts, bucket), "worker record", parent
 
 
 def _list_state_files(fd, folder, label, cutoff, errors, deadline, *, remove=False):
@@ -1274,10 +1293,35 @@ def _list_state_files(fd, folder, label, cutoff, errors, deadline, *, remove=Fal
                 yield path
 
 
+def _prompt_session_present(prompt_fd, prompt_folder, entry, errors, reported_prompt_errors=None):
+    """Return True when prompt-sessions/<entry> exists or its absence cannot be verified."""
+    if prompt_fd is None:
+        return False
+    prompt_path = prompt_folder / entry
+    try:
+        if os.name == "nt":
+            kernel32, parent, _ = prompt_fd
+            with _windows_relative_handle(kernel32, parent, entry, 0x80, 0x7):
+                return True
+        os.lstat(entry, dir_fd=prompt_fd)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        detail = _state_path_error(exc, prompt_path)
+        message = f"{prompt_path}: cannot inspect prompt-hook record: {detail}"
+        if reported_prompt_errors is None or message not in reported_prompt_errors:
+            if reported_prompt_errors is not None:
+                reported_prompt_errors.add(message)
+            _record_state_error(errors, message, exc)
+        return True
+    return True
+
+
 def _scan_session_state(data_dirs, cutoff, *, remove, errors=None, deadline=None,
                         start_index=0, progress=None):
-    result = {key: [] for key in ("session_bindings", "prompt_sessions", "session_modes")}
+    result = {key: [] for key in ("session_bindings", "prompt_sessions", "session_modes", "worker_records")}
     bindings_found = False
+    reported_prompt_errors = set()
     if start_index == 0 and progress is None:
         # Discovery may yield pinned handles that stay open only while the generator is suspended.
         scan_order = enumerate(_state_folders(data_dirs))
@@ -1293,14 +1337,41 @@ def _scan_session_state(data_dirs, cutoff, *, remove, errors=None, deadline=None
                 progress.update(exhausted=True, next_index=index)
             break
         folder = base.joinpath(*parts)
+        errors_before = len(errors) if errors is not None else 0
         try:
-            with _open_state_dir(base, *parts, pinned_parent=parent) as fd:
+            with ExitStack() as stack:
+                fd = stack.enter_context(_open_state_dir(base, *parts, pinned_parent=parent))
                 if fd is None:
                     continue
                 if key == "session_bindings":
                     bindings_found = True
+                prompt_checked = False
+                prompt_fd = None
+                prompt_folder = base.joinpath(*parts[:-1], "prompt-sessions")
                 for path in _list_state_files(fd, folder, label, cutoff, errors, deadline, remove=remove):
                     if remove:
+                        if key == "worker_records":
+                            if not prompt_checked:
+                                prompt_checked = True
+                                try:
+                                    prompt_fd = stack.enter_context(
+                                        _open_state_dir(
+                                            base, *parts[:-1], "prompt-sessions",
+                                            pinned_parent=parent, linked=_LINKED_STATE_DIR,
+                                        )
+                                    )
+                                except OSError as exc:
+                                    message = f"{prompt_folder}: cannot read prompt-hook records: {exc}"
+                                    if message not in reported_prompt_errors:
+                                        reported_prompt_errors.add(message)
+                                        _record_state_error(errors, message, exc)
+                                    break
+                                if prompt_fd is _LINKED_STATE_DIR:
+                                    break
+                            if _prompt_session_present(
+                                prompt_fd, prompt_folder, path.name, errors, reported_prompt_errors,
+                            ):
+                                continue
                         try:
                             if not remove_session_file(path, dir_fd=fd, label=label):
                                 continue
@@ -1314,6 +1385,8 @@ def _scan_session_state(data_dirs, cutoff, *, remove, errors=None, deadline=None
             if errors is None:
                 raise
             errors.append(exc)
+        if key == "prompt_sessions" and errors is not None:
+            reported_prompt_errors.update(str(error) for error in errors[errors_before:])
         # A folder that stops at the deadline is passed over so a later start reaches the next ones.
         if deadline is not None and time.monotonic() >= deadline:
             if progress is not None:
@@ -1365,7 +1438,8 @@ def cmd_prune(args):
     else:
         print(f"removed {bindings or 0} session binding(s) {suffix}")
     print(f"removed {counts['prompt_sessions']} prompt-hook record(s) {suffix}")
-    print(f"removed {counts['session_modes']} mode-notice record(s) {suffix}", flush=bool(errors))
+    print(f"removed {counts['session_modes']} mode-notice record(s) {suffix}")
+    print(f"removed {counts['worker_records']} worker record(s) {suffix}", flush=bool(errors))
     if errors:
         for error in errors:
             print(f"odd-flow: {error}", file=sys.stderr)

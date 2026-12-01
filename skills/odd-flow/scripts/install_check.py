@@ -518,7 +518,8 @@ def print_report(report, root):
     else:
         print(f'Session state: {state["session_bindings"]} session binding(s), '
               f'{state["prompt_sessions"]} prompt-hook record(s), '
-              f'{state["session_modes"]} mode-notice record(s)')
+              f'{state["session_modes"]} mode-notice record(s), '
+              f'{state["worker_records"]} worker record(s)')
 
 
 def main():
