@@ -38,6 +38,8 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Fixed
 
+- `tests/role-prompts-check.sh` now passes on Markdown checked out with CRLF line endings (for example Windows with `core.autocrlf=true` under WSL bash) by stripping `\r` before matching headings in `delegation.md` (#197).
+
 - Test suites that hash files use a shared helper, `tests/sha256.sh`, that falls back from `shasum` to `sha256sum` and fails when neither exists (#182). `.gitattributes` checks out `*.sh` with LF, so Windows clones with `core.autocrlf=true` no longer fail under WSL bash with `set: -\r: invalid option` (#139). `tests/pane-check.sh` expects the settings path in its on-disk case (#139). An unmapped NTSTATUS on a state directory open names the path once (#156).
 - The launch guard now checks a launch whose scope word is split by quotes, backslashes or a line continuation, such as `orch''estration`, which it allowed without spec checks (#176). It looks for the word after removing line continuations, quotes, backslashes, backticks, carets and `$`, so the Bash and PowerShell readers also see such a launch, and a line that combines the split word with a nested shell is denied. Tests also pin spec validation of a spec flag on a CR LF continuation line and split `.bat` suffixes (#180).
 - `pane.py` no longer splits right on a recorded width after you narrow the parent, for example by resizing the window or opening a sidebar. It now records the parent width before and just after its own right split, and reuses the earlier one only while the narrow parent still measures the post-split width; any other narrow width opens a tab. Records that hold a single width are ignored (#160).
