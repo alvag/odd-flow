@@ -408,19 +408,52 @@ out=$(widths='80 80 80' settle_ms=150 open_pane --role verify); ec=$?
 expect "partial last step stays within the bound" 0 "$ec" \
   '"cols": 80' "$list_call$baseline_call$tab_call"$'\n\nend argv\nsamples:\n0 True\n100 True'"$at_150"
 
-out=$(widths='219' settle_ms=0 open_pane --role verify); ec=$?
+out=$(widths='219 110' settle_ms=0 open_pane --role verify); ec=$?
 expect "consecutive launches: measure again and split right at 219 columns" 0 "$ec" \
   '"placement": "split-right", "handle": "term_new"' \
-  "$list_call$right_call$title_call"$'\n\nend argv\nsamples:\n0 True'
+  "$list_call$right_call$title_call"$'\n\nend argv\nsamples:\n0 True\n0 True'
+[[ "$(tr -d '\r' <"$width_record")" == $'219\n110' ]] || ec=1
+expect "a right split records the widths before and after it" 0 "$ec" '"placement": "split-right"'
+
+out=$(widths='100' settle_ms=0 open_pane --role verify); ec=$?
+expect "a narrow width other than the post-split width opens a tab" 0 "$ec" \
+  '"placement": "tab", "handle": "term_tab"' "$list_call$baseline_call$tab_call"
+
+out=$(widths='219 unknown' settle_ms=0 open_pane --role verify); ec=$?
+[[ "$out" == *'"placement": "split-right"'* ]] || ec=1
+out=$(widths='110' settle_ms=0 open_pane --role verify) || ec=1
+expect "an unknown post-split width leaves no usable record" 0 "$ec" \
+  '"placement": "tab", "handle": "term_tab"' "$list_call$baseline_call$tab_call"
+
+printf '219\n' >"$width_record"
+out=$(widths='110' settle_ms=0 open_pane --role verify); ec=$?
+expect "a record without the post-split width is ignored" 0 "$ec" \
+  '"placement": "tab", "handle": "term_tab"' "$list_call$baseline_call$tab_call"
 
 # Orca reports the parent alone again when the split closes, before the TTY grows.
-printf '219\n' >"$width_record"
-out=$(record_age=90 widths='110 110 110' settle_ms=200 open_pane --role verify); ec=$?
+printf '219\n110\n' >"$width_record"
+out=$(record_age=90 widths='110 110 110 110' settle_ms=200 open_pane --role verify); ec=$?
 expect "parent alone after a split closes: use the fresh recorded width after settling" 0 "$ec" \
   '"cols": 110, "min_cols": 160, "reason": "parent terminal measured 110 columns; recorded width is 219 columns; using the recorded width (90s old) because the parent TTY can lag after a split closes"' \
   "$list_call$right_call$title_call"$'\n\nend argv\nsamples:\n0 True\n100 True'"$at_200"
 
-printf '219\n' >"$width_record"
+printf '219\n110\n' >"$width_record"
+out=$(widths='110 52' settle_ms=0 open_pane --role verify); ec=$?
+[[ "$(tr -d '\r' <"$width_record")" == $'219\n52' ]] || ec=1
+expect "a split on the recorded width records the new post-split width" 0 "$ec" \
+  '"placement": "split-right", "handle": "term_new"' \
+  "$list_call$right_call$title_call"$'\n\nend argv\nsamples:\n0 True\n0 True'
+
+printf '219\n110\n' >"$width_record"
+out=$(widths='110 unknown' settle_ms=0 open_pane --role verify); ec=$?
+expect "a split on the recorded width with an unknown post-split width still splits right" 0 "$ec" \
+  '"placement": "split-right", "handle": "term_new"' \
+  "$list_call$right_call$title_call"$'\n\nend argv\nsamples:\n0 True\n0 True'
+out=$(widths='110' settle_ms=0 open_pane --role verify); ec=$?
+expect "an unknown post-split width after a split on the record leaves no usable record" 0 "$ec" \
+  '"placement": "tab", "handle": "term_tab"' "$list_call$baseline_call$tab_call"
+
+printf '219\n110\n' >"$width_record"
 touch -t 200001010000 "$width_record" || exit 1
 out=$(widths='110' settle_ms=0 open_pane --role verify); ec=$?
 expect "an expired wide record is ignored" 0 "$ec" '"placement": "tab", "handle": "term_tab"' "$list_call$baseline_call$tab_call"
@@ -429,7 +462,7 @@ out=$(record_age=-1 widths='110' settle_ms=0 open_pane --role verify); ec=$?
 expect "a future-dated wide record is ignored" 0 "$ec" \
   '"placement": "tab", "handle": "term_tab"' "$list_call$baseline_call$tab_call"
 
-out=$(record_age=600 widths='110' settle_ms=0 open_pane --role verify); ec=$?
+out=$(record_age=600 widths='110 110' settle_ms=0 open_pane --role verify); ec=$?
 expect "a record exactly 10 minutes old is reused" 0 "$ec" \
   '"placement": "split-right", "handle": "term_new"' "$list_call$right_call$title_call"
 
@@ -438,7 +471,7 @@ expect "a record just over 10 minutes old is ignored" 0 "$ec" \
   '"placement": "tab", "handle": "term_tab"' "$list_call$baseline_call$tab_call"
 
 layout "$(split horizontal "$p" "$r1")"
-printf '219\n' >"$width_record"
+printf '219\n110\n' >"$width_record"
 out=$(widths='110' settle_ms=0 open_pane --role verify); ec=$?
 expect "parent shares its tab: ignore the recorded wide width" 0 "$ec" \
   '"placement": "tab", "handle": "term_tab"' "$list_call$baseline_call$tab_call"$'\n\nend argv\nsamples:\n0 True'
@@ -618,7 +651,7 @@ expect "title timeout preserves the opened pane and reports a title error" 0 "$e
   '"title_error": "Orca terminal set-pane-title: timed out (limit: '"$time_scale"'s)"' \
   "$list_call$right_call$title_call"$'\n\nend argv'
 
-out=$(widths='81 165' settle_ms=101 open_pane --role verify); ec=$?
+out=$(widths='81 165 165' settle_ms=101 open_pane --role verify); ec=$?
 expect "width settles under lock: split right using the new width" 0 "$ec" \
   '"cols": 165, "min_cols": 160' "$list_call$right_call$title_call"$'\n\nend argv\nsamples:\n0 True\n100 True'
 
@@ -631,11 +664,11 @@ out=$(widths='81' settle_ms=1000 open_pane --role review); ec=$?
 expect "no split command: one sample and no Orca call" 0 "$ec" \
   '"reason": "no split command for pi"' $'\nargv:\n\nend argv\nsamples:\n0 True'
 
-out=$(widths='200' settle_ms=100 open_pane --role write); ec=$?
+out=$(widths='200 110' settle_ms=100 open_pane --role write); ec=$?
 expect "antigravity without model: split right with agy" 0 "$ec" '"placement": "split-right", "handle": "term_new"' \
   $'\nterminal\nsplit\n--terminal\nterm_parent\n--direction\nvertical\n--command\nagy\n--json'
 
-out=$(widths='200' settle_ms=100 open_pane --role explore); ec=$?
+out=$(widths='200 110' settle_ms=100 open_pane --role explore); ec=$?
 expect "antigravity with model and effort: split right with agy flags" 0 "$ec" '"placement": "split-right", "handle": "term_new"' \
   $'\n--command\nagy --model \'gemini-4\' --effort \'low\'\n--json'
 expect "right split reports the resolved explore role, model and effort" 0 "$ec" \
@@ -657,7 +690,7 @@ for value in -1 invalid; do
     'odd-flow: ODD_FLOW_SPLIT_SETTLE_MS must be a non-negative integer' $'\nargv:\n\nend argv'
 done
 
-out=$(widths='160' settle_ms=100 open_pane --role verify); ec=$?
+out=$(widths='160 80' settle_ms=100 open_pane --role verify); ec=$?
 expect "first width is wide: split right without retrying" 0 "$ec" \
   '"placement": "split-right", "handle": "term_new"' "$list_call$right_call$title_call"
 
@@ -735,7 +768,7 @@ out=$(open_pane --role verify --cols 219); ec=$?
 [[ ! -e "$width_record" ]] || ec=1
 expect "a fixed --cols split records no width" 0 "$ec" '"placement": "split-right", "handle": "term_new"'
 
-printf '150\n' >"$width_record"
+printf '150\n110\n' >"$width_record"
 out=$(widths='110' settle_ms=0 open_pane --role verify); ec=$?
 expect "a recorded width below the minimum is ignored" 0 "$ec" \
   '"placement": "tab", "handle": "term_tab", "parent": "term_parent", "target": null, "cols": 110'
@@ -812,7 +845,7 @@ if [[ -z "$windows" ]]; then
     '"placement": "split-right", "handle": "term_new", "parent": "term_parent", "target": "term_parent", "cols": 211' \
     "$list_call$right_call$title_call"
 
-  printf '219\n' >"$width_record"
+  printf '219\n80\n' >"$width_record"
   out=$(posix_ttys='ttys006:80 ttys015 ??' settle_ms=0 open_pane --role verify); ec=$?
   expect "POSIX: unopenable outer TTY falls back to inner TTY and recorded width" 0 "$ec" \
     '"placement": "split-right", "handle": "term_new", "parent": "term_parent", "target": "term_parent", "cols": 80, "min_cols": 160, "reason": "parent terminal measured 80 columns; recorded width is 219 columns;' \
