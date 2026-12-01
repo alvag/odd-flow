@@ -1625,7 +1625,18 @@ def update_directory_state(words, raw_words, current_dir, dir_stack, *, posix):
     return resolve_dir_token(target[0], target[1], current_dir)
 
 
-def read_posix_word_and_subs(command, pos, current_dir, dir_stack):
+class WriterCommandParseError(ValueError):
+    """A guarded writer shell command could not be parsed completely."""
+
+
+def unsupported_char_error(ch):
+    return WriterCommandParseError(
+        f"the writer action guard cannot parse this command (unsupported character U+{ord(ch):04X}). "
+        "Rewrite it without that character, or return it with a reason."
+    )
+
+
+def read_posix_word_and_subs(command, pos, current_dir, dir_stack, *, strict=False):
     """Read one POSIX shell word and yield simple commands inside its substitutions."""
     parts = []
     substitution_part = '"$"'
@@ -1633,7 +1644,8 @@ def read_posix_word_and_subs(command, pos, current_dir, dir_stack):
         pos = fragment.end()
         if fragment[0] == "$(":
             end = yield from iter_posix_simple_commands(
-                command, pos, substitution=True, initial_dir=current_dir, initial_stack=list(dir_stack),
+                command, pos, substitution=True, initial_dir=current_dir,
+                initial_stack=list(dir_stack), strict=strict,
             )
             if end is None:
                 return None, pos
@@ -1646,7 +1658,8 @@ def read_posix_word_and_subs(command, pos, current_dir, dir_stack):
                 return None, pos
             inner = re.sub(r"\\([$`\\\n])", lambda m: m[1].replace("\n", ""), body[1])
             yield from iter_posix_simple_commands(
-                inner, 0, substitution=False, initial_dir=current_dir, initial_stack=list(dir_stack),
+                inner, 0, substitution=False, initial_dir=current_dir,
+                initial_stack=list(dir_stack), strict=strict,
             )
             pos = body.end()
             parts.append(substitution_part)
@@ -1659,7 +1672,8 @@ def read_posix_word_and_subs(command, pos, current_dir, dir_stack):
             pos = quoted.end()
             if quoted[0] == "$(":
                 end = yield from iter_posix_simple_commands(
-                    command, pos, substitution=True, initial_dir=current_dir, initial_stack=list(dir_stack),
+                    command, pos, substitution=True, initial_dir=current_dir,
+                    initial_stack=list(dir_stack), strict=strict,
                 )
                 if end is None:
                     return None, pos
@@ -1671,7 +1685,8 @@ def read_posix_word_and_subs(command, pos, current_dir, dir_stack):
                     return None, pos
                 inner = re.sub(r'\\([$`"\\\n])', lambda m: m[1].replace("\n", ""), body[1])
                 yield from iter_posix_simple_commands(
-                    inner, 0, substitution=False, initial_dir=current_dir, initial_stack=list(dir_stack),
+                    inner, 0, substitution=False, initial_dir=current_dir,
+                    initial_stack=list(dir_stack), strict=strict,
                 )
                 pos = body.end()
                 parts.append("$")
@@ -1684,7 +1699,9 @@ def read_posix_word_and_subs(command, pos, current_dir, dir_stack):
     return shell_word("".join(parts)), pos
 
 
-def iter_posix_simple_commands(command, pos=0, *, substitution=False, initial_dir=None, initial_stack=()):
+def iter_posix_simple_commands(
+    command, pos=0, *, substitution=False, initial_dir=None, initial_stack=(), strict=False,
+):
     """Yield (words, raw_words, redirects, normalized, effective_dir) for each POSIX simple command."""
     words = []
     raw_words = []
@@ -1710,6 +1727,8 @@ def iter_posix_simple_commands(command, pos=0, *, substitution=False, initial_di
     while pos < len(command):
         token = SHELL_TOKEN.match(command, pos)
         if token is None:
+            if strict:
+                raise unsupported_char_error(command[pos])
             return pos if substitution else None
         pos = token.end()
         kind, value = token.lastgroup, token[0]
@@ -1737,8 +1756,15 @@ def iter_posix_simple_commands(command, pos=0, *, substitution=False, initial_di
             seen_redirection = True
             segment_parts.append(value)
         elif kind == "word":
-            word, pos = yield from read_posix_word_and_subs(command, token.start(), current_dir, dir_stack)
+            word, pos = yield from read_posix_word_and_subs(
+                command, token.start(), current_dir, dir_stack, strict=strict,
+            )
             if word is None:
+                if strict:
+                    raise WriterCommandParseError(
+                        "the writer action guard cannot parse this command (unclosed quote or substitution). "
+                        "Rewrite it cleanly, or return it with a reason."
+                    )
                 return pos if substitution else None
             raw_word = command[token.start():pos]
             segment_parts.append(raw_word)
@@ -1807,11 +1833,16 @@ def iter_posix_simple_commands(command, pos=0, *, substitution=False, initial_di
                     paren_stack.append((current_dir, list(dir_stack)))
                 elif value == ")" and paren_stack:
                     current_dir, dir_stack = paren_stack.pop()
+    if strict and substitution:
+        raise WriterCommandParseError(
+            "the writer action guard cannot parse this command (unclosed substitution). "
+            "Rewrite it cleanly, or return it with a reason."
+        )
     yield from emit(None)
     return pos if substitution else None
 
 
-def iter_powershell_simple_commands(command, initial_dir):
+def iter_powershell_simple_commands(command, initial_dir, *, strict=False):
     """Yield (words, raw_words, redirects, normalized, effective_dir) for PowerShell statements."""
     ps_token = re.compile(
         r"(?P<space>[ \t]+)|(?P<comment><#[\s\S]*?#>|#[^\r\n]*)|"
@@ -1840,6 +1871,8 @@ def iter_powershell_simple_commands(command, initial_dir):
     while pos < len(command):
         match = ps_token.match(command, pos)
         if match is None:
+            if strict:
+                raise unsupported_char_error(command[pos])
             pos += 1
             continue
         pos = match.end()
@@ -2411,8 +2444,8 @@ def writer_action_denial(payload, command, *, powershell):
         current_user = current_username()
         posix = not powershell
         iterator = (
-            iter_powershell_simple_commands(command, cwd)
-            if powershell else iter_posix_simple_commands(command, initial_dir=cwd)
+            iter_powershell_simple_commands(command, cwd, strict=True)
+            if powershell else iter_posix_simple_commands(command, initial_dir=cwd, strict=True)
         )
         for words, raw_words, redirects, normalized, cmd_dir in iterator:
             if normalized in granted_commands:
@@ -2426,6 +2459,8 @@ def writer_action_denial(payload, command, *, powershell):
             prog = program_name(words[start][0])
             if reason := writer_workspace_command_denial(prog, words[start + 1:], effective_dir, root):
                 return reason
+    except WriterCommandParseError as exc:
+        return str(exc)
     except Exception:
         return None
     return None

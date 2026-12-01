@@ -144,10 +144,13 @@ def check_bash(expected, label, command, session, runtime=None, agent_id="", cwd
     report(expected, f"[{rt_label}] {label}", passed, result)
 
 
-def check_all_runtimes(expected, label, command, sessions, agent_id="", cwd=None, **overrides):
+def check_all_runtimes(expected, label, command, sessions, agent_id="", cwd=None, reason_parts=None, **overrides):
     for rt in (None, "codex", "antigravity"):
         sess = sessions[rt or "claude"] if isinstance(sessions, dict) else sessions
-        check_bash(expected, label, command, sess, runtime=rt, agent_id=agent_id, cwd=cwd, **overrides)
+        check_bash(
+            expected, label, command, sess, runtime=rt, agent_id=agent_id,
+            cwd=cwd, reason_parts=reason_parts, **overrides,
+        )
 
 
 # Set up sessions per runtime.
@@ -397,6 +400,22 @@ check_bash(
     "deny", "cwd=/home/dev/proj USER=root denies ~bob/notes.txt",
     "cat ~bob/notes.txt", writers["claude"], cwd="/home/dev/proj", USER="root",
 )
+
+# 8. Fail-closed tokenizer on unsupported characters for guarded sessions; parent/unmarked unchanged.
+unsupported_char_cases = [
+    ("CR+LF before git reset", "git status" + chr(0x0D) + chr(0x0A) + "git reset --hard", 0x000D, writers),
+    ("VT before git reset", "echo a" + chr(0x0B) + "b; git reset --hard", 0x000B, writers),
+    ("FF before git reset", "echo a" + chr(0x0C) + "b; git reset --hard", 0x000C, writers),
+    ("NBSP before git reset", "echo a" + chr(0xA0) + "b; git reset --hard", 0x00A0, writers),
+    ("LINE SEPARATOR before git reset", "echo a" + chr(0x2028) + "b; git reset --hard", 0x2028, writers),
+    ("trailing CR on granted npm install --dry-run", "npm install --dry-run" + chr(0x0D), 0x000D, dry_run_writers),
+]
+for label, cmd, code, target_writers in unsupported_char_cases:
+    parts = ("odd-flow: the writer action guard cannot parse this command", f"U+{code:04X}")
+    check_all_runtimes("deny", f"writer unsupported char ({label})", cmd, target_writers, reason_parts=parts)
+    check_all_runtimes("deny", f"native subagent unsupported char ({label})", cmd, parents, agent_id="sub-1", reason_parts=parts)
+    check_all_runtimes("allow", f"parent unsupported char ({label})", cmd, parents)
+    check_all_runtimes("allow", f"unmarked unsupported char ({label})", cmd, "unmarked-session")
 
 for expected, (total, failed) in counts.items():
     print(f"{expected} cases: {total}, failed: {failed}")
