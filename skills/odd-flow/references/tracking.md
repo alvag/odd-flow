@@ -19,7 +19,7 @@ Fixed section order:
 
 ## Engram mirror
 
-Mirror the full document and its repo-relative path to Engram (`topic_key: odd/<feature-name>/tasks`) at each task transition (start, done, blocked, reopened, dropped), material plan change and close; other Log entries stay in the file. Call details: `memory.md`.
+Mirror the full document and its repo-relative path to Engram (`topic_key: odd/<feature-name>/tasks`) at close and when work stops unfinished (handoff or blocked); other changes stay in the file. Call details: `memory.md`.
 
 ## Commits
 

@@ -44,19 +44,20 @@ metadata, not an odd-flow or ODD Flow Orca plugin release version.
    catalog. The plugin commit must remain an ancestor of the catalog on `main`.
 
 `bash tests/orca-catalog-check.sh` prints one notice and passes when the
-committed `orca-plugin/` folder differs from the newest release. A higher
+working tree's `orca-plugin/` folder differs from the newest release. A higher
 manifest version without an entry also gives a notice: the procedure commits
 the version bump first, so that intermediate commit should still pass.
 
 The check still fails for an invalid catalog shape, plugin ID or source;
-malformed or repeated release versions; missing release commits, commits that
-are not ancestors of HEAD, or release versions that do not match their
-committed manifests; and an invalid HEAD manifest version or one lower than
-the newest release. Versions must follow SemVer 2.0.0, including optional
-prerelease and build metadata. A final release ranks above its prereleases;
-build metadata does not affect precedence. Releases with equal precedence count
-as duplicates. When Orca is on PATH, the check also fails if Orca rejects the
-catalog or regenerates a different newest entry for its commit.
+malformed, repeated, or out-of-order release versions (releases must be listed
+newest first); missing release commits, commits that are not ancestors of HEAD,
+or release versions that do not match their committed manifests; and an invalid
+working-tree manifest version or one lower than the newest release. Versions
+must follow SemVer 2.0.0, including optional prerelease and build metadata. A
+final release ranks above its prereleases; build metadata does not affect
+precedence. Releases with equal precedence count as duplicates. When Orca is on
+PATH, the check also fails if Orca rejects the catalog or regenerates a
+different newest entry for its commit.
 
 ## Without optional components
 
