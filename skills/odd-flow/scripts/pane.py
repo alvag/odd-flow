@@ -469,7 +469,7 @@ def open_pane(args):
                                            "--command", command, timeout_context=timeout_context)
             if orphan_leaf is None:
                 result["handle"] = handle
-                if direction == "vertical" and args.cols is None and cols is not None and cols >= min_cols:
+                if direction == "vertical" and args.cols is None:
                     split_cols = parent_cols() if console_pids is None else parent_cols(console_pids)
                     try:
                         fd = os.open(
@@ -478,7 +478,7 @@ def open_pane(args):
                         )
                         with os.fdopen(fd, "w") as record:
                             if split_cols is not None:
-                                record.write(f"{cols}\n{split_cols}\n")
+                                record.write(f"{saved_cols or cols}\n{split_cols}\n")
                     except OSError:
                         # The split already succeeded; a missing record must not hide its handle.
                         pass

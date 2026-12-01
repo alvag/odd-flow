@@ -432,10 +432,26 @@ expect "a record without the post-split width is ignored" 0 "$ec" \
 
 # Orca reports the parent alone again when the split closes, before the TTY grows.
 printf '219\n110\n' >"$width_record"
-out=$(record_age=90 widths='110 110 110' settle_ms=200 open_pane --role verify); ec=$?
+out=$(record_age=90 widths='110 110 110 110' settle_ms=200 open_pane --role verify); ec=$?
 expect "parent alone after a split closes: use the fresh recorded width after settling" 0 "$ec" \
   '"cols": 110, "min_cols": 160, "reason": "parent terminal measured 110 columns; recorded width is 219 columns; using the recorded width (90s old) because the parent TTY can lag after a split closes"' \
   "$list_call$right_call$title_call"$'\n\nend argv\nsamples:\n0 True\n100 True'"$at_200"
+
+printf '219\n110\n' >"$width_record"
+out=$(widths='110 52' settle_ms=0 open_pane --role verify); ec=$?
+[[ "$(tr -d '\r' <"$width_record")" == $'219\n52' ]] || ec=1
+expect "a split on the recorded width records the new post-split width" 0 "$ec" \
+  '"placement": "split-right", "handle": "term_new"' \
+  "$list_call$right_call$title_call"$'\n\nend argv\nsamples:\n0 True\n0 True'
+
+printf '219\n110\n' >"$width_record"
+out=$(widths='110 unknown' settle_ms=0 open_pane --role verify); ec=$?
+expect "a split on the recorded width with an unknown post-split width still splits right" 0 "$ec" \
+  '"placement": "split-right", "handle": "term_new"' \
+  "$list_call$right_call$title_call"$'\n\nend argv\nsamples:\n0 True\n0 True'
+out=$(widths='110' settle_ms=0 open_pane --role verify); ec=$?
+expect "an unknown post-split width after a split on the record leaves no usable record" 0 "$ec" \
+  '"placement": "tab", "handle": "term_tab"' "$list_call$baseline_call$tab_call"
 
 printf '219\n110\n' >"$width_record"
 touch -t 200001010000 "$width_record" || exit 1
@@ -446,7 +462,7 @@ out=$(record_age=-1 widths='110' settle_ms=0 open_pane --role verify); ec=$?
 expect "a future-dated wide record is ignored" 0 "$ec" \
   '"placement": "tab", "handle": "term_tab"' "$list_call$baseline_call$tab_call"
 
-out=$(record_age=600 widths='110' settle_ms=0 open_pane --role verify); ec=$?
+out=$(record_age=600 widths='110 110' settle_ms=0 open_pane --role verify); ec=$?
 expect "a record exactly 10 minutes old is reused" 0 "$ec" \
   '"placement": "split-right", "handle": "term_new"' "$list_call$right_call$title_call"
 
