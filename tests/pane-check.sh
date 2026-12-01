@@ -321,7 +321,8 @@ p=$(leaf term_parent); r1=$(leaf term_r1); r2=$(leaf term_r2); r3=$(leaf term_r3
 list_call=$'\nargv:\nterminal\nlist\n--include-visual-layouts\n--json'
 baseline_call=$'\nterminal\nlist\n--worktree\ncurrent\n--limit\n1000\n--json'
 settings="$ROOT/skills/odd-flow/scripts/claude-worker-settings.json"
-[[ -z "$windows" ]] || settings=$(cygpath -w "$settings")
+# Windows: pwd -P keeps the case the path was typed with; pane.py resolves the case on disk.
+[[ -z "$windows" ]] || settings=$(python3 -I -c 'import sys; from pathlib import Path; sys.stdout.buffer.write(str(Path(sys.argv[1]).resolve()).encode())' "$(cygpath -w "$settings")")
 claude_command="claude --settings '${settings//\'/\'\\\'\'}'"
 tab_call=$'\nterminal\ncreate\n--worktree\ncurrent\n--title\nT1 verify: example\n--command\n'"$claude_command"$'\n--json'
 right_call=$'\nterminal\nsplit\n--terminal\nterm_parent\n--direction\nvertical\n--command\n'"$claude_command"$'\n--json'
