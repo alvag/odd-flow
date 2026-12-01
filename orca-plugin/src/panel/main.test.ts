@@ -248,6 +248,42 @@ test('keeps the last state on screen when a request is rate limited', async () =
   handle.dispose()
 })
 
+test('shows the error when the first load is rate limited and there is no last state', async () => {
+  const root = new FakeElement()
+  const { host } = makeHost({
+    state: () => {
+      throw hostError('rate_limited', 'Too many requests.', 1_000)
+    }
+  })
+  const handle = mountPanel(root as unknown as HTMLElement, host, { intervalMs: 0 })
+  await handle.settled()
+
+  assert.match(root.innerHTML, /Too many requests/)
+  handle.dispose()
+})
+
+test('replaces the last state with the error when a later refresh fails for another reason', async () => {
+  let states = 0
+  const root = new FakeElement()
+  const { host } = makeHost({
+    state: () => {
+      if (++states > 1) throw hostError('unavailable', 'Host is unavailable.')
+      return baseState()
+    }
+  })
+  const handle = mountPanel(root as unknown as HTMLElement, host, { intervalMs: 0 })
+  await handle.settled()
+  assert.match(root.innerHTML, /Runner/)
+
+  root.dispatch('click', fakeTarget({ action: 'refresh' }))
+  await handle.settled()
+
+  assert.equal(states, 2)
+  assert.match(root.innerHTML, /Host is unavailable/)
+  assert.ok(!/Runner/.test(root.innerHTML))
+  handle.dispose()
+})
+
 test('sends use, sessionMode, and clear requests, disables controls while saving, and shows feedback', async () => {
   const base = baseState()
   const baseOdd = base.agents[0].odd
