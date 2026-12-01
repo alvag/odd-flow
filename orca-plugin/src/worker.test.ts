@@ -1108,20 +1108,50 @@ test('Open ODD Flow panel settles after three status reads despite overlapping e
   }
 })
 
-// Of the background refreshes, only a panel read lists profiles, and what follows that call settles within one turn.
+// Of the background refreshes, only a panel read lists profiles, so holding that call gates one read. Post attempts
+// include the ones the sink rejects. Every wait is bounded, so a regression fails at an assertion instead of hanging.
 function panelReads(run: main.Runner = fakeRun) {
-  let listed = () => {}
+  let attempts = 0
+  let pending = 0
+  let gateNextList: (() => Promise<void>) | undefined
   const observed: main.Runner = async (argv, env, signal) => {
-    if (argv[2] === 'list') listed()
-    return run(argv, env, signal)
+    pending++
+    try {
+      if (argv[2] === 'list' && gateNextList) {
+        const gate = gateNextList
+        gateNextList = undefined
+        await gate()
+      }
+      return await run(argv, env, signal)
+    } finally {
+      pending--
+    }
+  }
+  async function until(done: () => boolean, failure: string) {
+    for (let turn = 0; turn < 100 && !done(); turn++) await nextTurn()
+    assert.ok(done(), failure)
+  }
+  function hold() {
+    let started = false
+    let release!: () => void
+    const released = new Promise<void>((resolve) => { release = resolve })
+    gateNextList = () => { started = true; return released }
+    return { release, started: () => until(() => started, 'No panel read started.') }
   }
   return {
     run: observed,
-    async completedAfter(trigger: () => unknown) {
-      const read = new Promise<void>((resolve) => { listed = resolve })
+    hold,
+    beforePost: () => { attempts++ },
+    get attempts() { return attempts },
+    attempted: (count: number) => until(() => attempts >= count, `Expected ${count} panel post attempts.`),
+    // Runs the read that the trigger starts, and any read it makes due, until no profile script call is pending.
+    async read(trigger: () => unknown) {
+      const held = hold()
       await trigger()
-      await read
+      await held.started()
+      held.release()
       await nextTurn()
+      await until(() => pending === 0, 'The panel read did not finish.')
     }
   }
 }
@@ -1130,7 +1160,7 @@ function postedModes(posts: readonly { payload?: unknown }[]) {
   return posts.map(({ payload }) => ((payload as State).agents[0].odd as { mode?: string }).mode)
 }
 
-test('posts one state per throttle window to a loaded panel and stops at deactivation', async (t) => {
+test('posts one state per throttle window to a loaded panel and stops at deactivation', { timeout: 5000 }, async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   let rows = [agent('codex')]
   let lists = 0
@@ -1143,7 +1173,7 @@ test('posts one state per throttle window to a loaded panel and stops at deactiv
   async function events() {
     for (let index = 0; index < 20; index++) await worker.emit('agent.status.changed', agentEvent)
   }
-  const burst = () => panel.completedAfter(events)
+  const burst = () => panel.read(events)
   try {
     await events()
     await fixture.tick()
@@ -1171,62 +1201,94 @@ test('posts one state per throttle window to a loaded panel and stops at deactiv
   }
 })
 
-test('logs a throwing trailing panel post without letting it escape the throttle timer', { timeout: 5000 }, async (t) => {
+test('logs a throwing trailing panel post inside the throttle timer and posts the next state', { timeout: 5000 }, async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
+  let rows = [agent('codex')]
   let fail = false
   const panel = panelReads()
-  const fixture = await controlsFixture(() => [agent('codex')], {
+  const fixture = await controlsFixture(() => rows, {
     run: panel.run,
-    beforePost: () => { if (fail) throw new Error('Panel post failed.') }
+    beforePost: () => {
+      panel.beforePost()
+      if (fail) throw new Error('Panel post failed.')
+    }
   })
   const { worker } = fixture
+  const event = () => worker.emit('agent.status.changed', agentEvent)
   try {
     await worker.request('state')
-    for (let read = 0; read < 2; read++) {
-      await panel.completedAfter(() => worker.emit('agent.status.changed', agentEvent))
-    }
+    for (let read = 0; read < 2; read++) await panel.read(event)
     assert.equal(worker.posts.length, 1)
     fail = true
     // A throw from the trailing post's timer callback would surface from this tick.
     t.mock.timers.tick(250)
+    assert.equal(panel.attempts, 2)
+    assert.deepEqual(worker.logs, ['Could not post the odd-flow panel state.'])
+    fail = false
+    rows = [agent('codex'), agent('antigravity')]
+    await panel.read(event)
+    t.mock.timers.tick(250)
+    assert.equal(worker.posts.length, 2)
+    assert.deepEqual(worker.posts[1], { event: 'state', payload: await worker.request('state') })
     assert.deepEqual(worker.logs, ['Could not post the odd-flow panel state.'])
   } finally {
     await worker.deactivate()
   }
 })
 
-test('does not post a panel read that began before a mutation, and posts the changed state', async (t) => {
+test('logs a throwing leading panel post and posts the next state', { timeout: 5000 }, async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let rows = [agent('codex')]
+  let fail = true
+  const panel = panelReads()
+  const fixture = await controlsFixture(() => rows, {
+    run: panel.run,
+    beforePost: () => {
+      panel.beforePost()
+      if (fail) throw new Error('Panel post failed.')
+    }
+  })
+  const { worker } = fixture
+  const event = () => worker.emit('agent.status.changed', agentEvent)
+  try {
+    await worker.request('state')
+    await panel.read(event)
+    assert.equal(panel.attempts, 1)
+    assert.deepEqual(worker.posts, [])
+    assert.deepEqual(worker.logs, ['Could not post the odd-flow panel state.'])
+    fail = false
+    rows = [agent('codex'), agent('antigravity')]
+    await panel.read(event)
+    t.mock.timers.tick(250)
+    assert.deepEqual(worker.posts, [{ event: 'state', payload: await worker.request('state') }])
+    assert.deepEqual(worker.logs, ['Could not post the odd-flow panel state.'])
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('does not post a panel read that began before a mutation, and posts the changed state', { timeout: 5000 }, async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   let mode = 'organic'
-  let hold = false
-  let started!: () => void
-  let release!: () => void
-  const startedRead = new Promise<void>((resolve) => { started = resolve })
-  const gate = new Promise<void>((resolve) => { release = resolve })
   const panel = panelReads(async (argv) => {
     if (argv[2] === 'session-mode') { mode = argv[3]; return { stdout: '', stderr: '' } }
     if (argv[2] === 'show') return { stdout: JSON.stringify({ ...show, mode }), stderr: '' }
-    // Only a panel read lists profiles, and it starts the list before its Show.
-    if (hold) {
-      hold = false
-      started()
-      await gate
-    }
     return { stdout: JSON.stringify(list), stderr: '' }
   })
-  const fixture = await controlsFixture(() => [agent('codex')], { run: panel.run })
+  const fixture = await controlsFixture(() => [agent('codex')], { run: panel.run, beforePost: panel.beforePost })
   const { worker } = fixture
   try {
     await worker.request('state')
-    hold = true
+    // Only a panel read lists profiles, and it starts the list before its Show.
+    const read = panel.hold()
     await worker.emit('agent.status.changed', agentEvent)
-    await startedRead
+    await read.started()
     await worker.request('sessionMode', { agent: 'codex', sessionId: 'codex', mode: 'full-delegation' })
-    await panel.completedAfter(release)
+    read.release()
+    await panel.attempted(1)
     t.mock.timers.tick(250)
     assert.deepEqual(postedModes(worker.posts), ['full-delegation'])
   } finally {
-    release()
     await worker.deactivate()
   }
 })
@@ -1234,40 +1296,29 @@ test('does not post a panel read that began before a mutation, and posts the cha
 test('drops a state waiting for the throttle window when a mutation finishes', { timeout: 5000 }, async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   let mode = 'organic'
-  let hold = false
-  let started!: () => void
-  let release!: () => void
-  const startedRead = new Promise<void>((resolve) => { started = resolve })
-  const gate = new Promise<void>((resolve) => { release = resolve })
   const panel = panelReads(async (argv) => {
     if (argv[2] === 'session-mode') { mode = argv[3]; return { stdout: '', stderr: '' } }
     if (argv[2] === 'show') return { stdout: JSON.stringify({ ...show, mode }), stderr: '' }
-    if (hold) {
-      hold = false
-      started()
-      await gate
-    }
     return { stdout: JSON.stringify(list), stderr: '' }
   })
-  const fixture = await controlsFixture(() => [agent('codex')], { run: panel.run })
+  const fixture = await controlsFixture(() => [agent('codex')], { run: panel.run, beforePost: panel.beforePost })
   const { worker } = fixture
   try {
     await worker.request('state')
     for (let read = 0; read < 2; read++) {
-      await panel.completedAfter(() => worker.emit('agent.status.changed', agentEvent))
+      await panel.read(() => worker.emit('agent.status.changed', agentEvent))
     }
     assert.deepEqual(postedModes(worker.posts), ['organic'])
     await worker.request('sessionMode', { agent: 'codex', sessionId: 'codex', mode: 'full-delegation' })
     // The mutation has listed profiles itself, so the next list belongs to the panel read that follows it.
-    hold = true
-    await startedRead
+    const read = panel.hold()
+    await read.started()
     t.mock.timers.tick(250)
     assert.deepEqual(postedModes(worker.posts), ['organic'], 'the state held before the mutation is not posted')
-    release()
-    await nextTurn()
+    read.release()
+    await panel.attempted(2)
     assert.deepEqual(postedModes(worker.posts), ['organic', 'full-delegation'])
   } finally {
-    release()
     await worker.deactivate()
   }
 })
