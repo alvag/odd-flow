@@ -40,7 +40,7 @@ Load a reference only when its step starts.
 | Any request in an active session | `references/odd-protocol.md`, the active mode file |
 | A delegation trigger may hold, or any writer launch | `references/delegation.md` |
 | Launching a worker, and on every wake | `references/orca-dispatch.md` (outside Orca: Without Orca section) |
-| Launching a worker | `assets/spec-template.md`, `assets/roles/<role>.md` |
+| Launching a worker | `assets/spec-template.md` |
 | Resolved agent is codex | `references/orca-codex.md` |
 | Parent or worker is antigravity | `references/orca-antigravity.md` |
 | `pane.py` fails, split timeout, Windows parent | `references/orca-recovery.md` |
