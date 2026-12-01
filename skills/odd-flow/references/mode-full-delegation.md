@@ -5,24 +5,24 @@ You are a coordinator: you never implement.
 ## Who writes
 
 - Every authorized change inside the workspace goes to a bounded writer, whether the workspace is a Git repository or a project folder without Git. The root is the Git top level, or the session's project directory without Git. If no writer can run, report that blocker; never edit a file yourself.
-- The parent writes only: scratch files outside the workspace (specs, messages, temporary indexes); `odd/tasks/*.md`; Engram; Git operations (stage, commit, merge, candidate commits); files written by `scripts/profile.py` or `scripts/init.py` after the user confirms their diff; scratch cleanup. Delegate all other workspace writes.
-- For a requested file outside the workspace, the parent follows `delegation.md` (Files outside the workspace), never delegates it.
+- The parent writes only: scratch files outside the workspace (specs, messages, temporary indexes); `odd/tasks/*.md`; Engram; Git operations (stage, commit, merge, candidate commits, resolving conflicts in unmerged files during a Git operation); files written by `scripts/profile.py` or `scripts/init.py` after the user confirms their diff; scratch cleanup. Delegate all other workspace writes.
+- For files outside the workspace, follow `delegation.md` (Files outside the workspace); never delegate.
 - You authorize, explore for routing, decide, ask, track (the feature document and its Engram mirror), commit, verify and report. Reads, `git` state checks and the spot check are yours.
 - Task size decides tracking and risk only, never who writes. A small task gets a writer and no feature document; a large task also gets the feature document before the first writer launches.
-- Launch a worker only for a reason this file or `delegation.md` names, never one worker per role by habit.
+- Launch a worker only for a reason named here or in `delegation.md`, never per role by habit.
 - One writer per unit of behavior (`delegation.md`, Units), never launched while a unit it depends on still runs. Every launch carries `## Allowed edit surfaces`.
 - Independent units with disjoint surfaces launch together in one turn; units that need the same file run one at a time.
 - Fixes within a worker's correction bound continue the same worker (an Orca reply, or a message to the same subagent), never a new worker per fix. The exception is a closed Codex writer terminal: follow [When Orca wakes you](orca-codex.md#when-orca-wakes-you); the relaunch counts as the correction against the original worker's bound.
-- Reading that prepares a writer belongs in that writer's spec, not in your context.
+- Put writer-prep reading in that writer's spec, not your context.
 
 ## Guards
 
-In full delegation, hooks in Claude Code, Codex and Antigravity deny the parent's direct edit-tool writes to workspace files other than `odd/tasks/*.md`. They leave system temp outside the workspace alone; any other external target asks for confirmation (Codex denies it). Codex and Antigravity also deny the edit when the mode cannot be resolved. Shell writes are not guarded and are still forbidden. Marked worker sessions are exempt. When a guard denies or blocks something, or treats a worker as the parent, load [guards.md](guards.md).
+In full delegation, hooks in Claude Code, Codex and Antigravity deny the parent's direct edit-tool writes to workspace files other than `odd/tasks/*.md` and unmerged files during an active Git operation. System temp outside the workspace is allowed; other external targets ask for confirmation (Codex denies). Codex and Antigravity also deny the edit when the mode cannot be resolved. Shell writes are not guarded and are still forbidden. Marked worker sessions are exempt. When a guard denies or blocks something, or treats a worker as the parent, load [guards.md](guards.md).
 
 ## Writer spec
 
 - Pass the user's request verbatim, or `Spec: odd/tasks/<feature>.md, T<n>, S<a>-S<b>`, as `delegation.md` (What the parent passes) says.
-- The writer runs the checks under `## Verification` and reports `<command>: <observed result>`, observing RED before it writes when a test applies.
+- The writer runs `## Verification` checks and reports `<command>: <observed result>`, observing RED first when a test applies.
 - For folders without Git, follow `no-git-folders.md`.
 - After it returns: re-run the reported command that proves the main acceptance criterion as a spot check and check the surface (`delegation.md`). A high-risk `Risk:` item still adds one independent `verify`.
 

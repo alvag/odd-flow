@@ -121,7 +121,7 @@ core=$(cat "$S/assets/core-block-full-delegation.md")
 scope='Every authorized change inside the workspace goes to a bounded writer, whether the workspace is a Git repository or a project folder without Git.'
 [[ "$full" == *"$scope"* && "$core" == *"$scope"* ]] \
   && ok "full delegation: workspace scope in both prompts" || ko "full delegation: workspace scope in both prompts" "missing from mode or core: $scope"
-parent_writes='The parent writes only: scratch files outside the workspace (specs, messages, temporary indexes); `odd/tasks/*.md`; Engram; Git operations (stage, commit, merge, candidate commits); files written by `scripts/profile.py` or `scripts/init.py` after the user confirms their diff; scratch cleanup.'
+parent_writes='The parent writes only: scratch files outside the workspace (specs, messages, temporary indexes); `odd/tasks/*.md`; Engram; Git operations (stage, commit, merge, candidate commits, resolving conflicts in unmerged files during a Git operation); files written by `scripts/profile.py` or `scripts/init.py` after the user confirms their diff; scratch cleanup.'
 [[ "$full" == *"$parent_writes"* && "$core" == *"$parent_writes"* ]] \
   && ok "full delegation: closed parent write list in both prompts" || ko "full delegation: closed parent write list in both prompts" "missing from mode or core: $parent_writes"
 nogit=$(cat "$S/references/no-git-folders.md")

@@ -120,6 +120,9 @@ AGENT_CONFIG = re.compile(rf"(?:\A|/)(?:{'|'.join(AGENT_CONFIG_PATTERNS)})")
 PATCH_HEADER = re.compile(r"\*\*\* (Add|Delete|Update) File: (.+)", re.DOTALL)
 # Match Rust str::trim, not Python's extra ASCII record separators.
 PATCH_WHITESPACE = " \t\n\r\v\f\x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+GIT_ENV_OVERRIDES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")
+GIT_OPERATION_FILES = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD")
+GIT_OPERATION_DIRS = ("rebase-merge", "rebase-apply")
 
 
 class LaunchError(ValueError):
@@ -1051,6 +1054,48 @@ def worker_edit_denial(targets, payload, granted):
     return None
 
 
+def conflict_resolution_allowed(path):
+    """Allow a parent edit only for an unmerged file of an active Git operation."""
+    import subprocess
+
+    try:
+        normalized = Path(os.path.normpath(path if path.is_absolute() else os.path.abspath(path)))
+        if path.is_symlink() or normalized.is_symlink():
+            return False
+        resolved = path.resolve()
+        if resolved.is_dir():
+            return False
+        git_env = {key: value for key, value in os.environ.items() if key not in GIT_ENV_OVERRIDES}
+        rev = subprocess.run(
+            ["git", "-C", str(resolved.parent), "rev-parse", "--show-toplevel", "--absolute-git-dir"],
+            env=git_env, capture_output=True, timeout=2, check=False,
+        )
+        if rev.returncode != 0:
+            return False
+        lines = rev.stdout.decode("utf-8").splitlines()
+        if len(lines) != 2 or not lines[0] or not lines[1]:
+            return False
+        toplevel = Path(lines[0]).resolve()
+        git_dir = Path(lines[1])
+        if not (
+            any((git_dir / name).is_file() for name in GIT_OPERATION_FILES)
+            or any((git_dir / name).is_dir() for name in GIT_OPERATION_DIRS)
+        ):
+            return False
+        diff = subprocess.run(
+            ["git", "-C", str(toplevel), "diff", "--name-only", "--diff-filter=U", "-z"],
+            env=git_env, capture_output=True, timeout=2, check=False,
+        )
+        if diff.returncode != 0:
+            return False
+        unmerged = {toplevel / entry for entry in diff.stdout.decode("utf-8").split("\0") if entry}
+        lexical = lexical_spelling(normalized, toplevel)
+        canonical = workspace_spelling(resolved, toplevel)
+        return lexical == canonical and canonical in unmerged
+    except Exception:
+        return False
+
+
 def parent_edit_decision(payload, field):
     agent_id = payload.get("agent_id")
     session_id = payload.get("session_id")
@@ -1073,12 +1118,15 @@ def parent_edit_decision(payload, field):
         if not isinstance(target, str) or not target:
             return "deny", f"Missing or invalid {field}: {target!r}. {delegate}"
         cwd = Path(payload.get("cwd") or os.getcwd())
-        resolved = (cwd / target).resolve()
+        target_path = edit_target(cwd, target)
+        resolved = target_path.resolve()
         root = workspace_root(cwd)
         decision = path_decision(workspace_spelling(resolved, root), root, system_temp_roots())
     except Exception:
         return "deny", f"Could not verify the edit target {target!r}. {delegate}"
     if decision == "deny":
+        if conflict_resolution_allowed(target_path):
+            return None, None
         return decision, f"Parent edit denied for {target!r}. {delegate}"
     if decision == "ask":
         return decision, external_edit_reason(target)
@@ -1168,9 +1216,12 @@ def codex_patch_denial(payload):
         root = workspace_root(cwd)
         temp_roots = system_temp_roots()
         for target in targets:
-            for path in edit_paths(edit_target(cwd, target)):
+            target_path = edit_target(cwd, target)
+            for path in edit_paths(target_path):
                 decision = path_decision(workspace_spelling(path, root), root, temp_roots)
                 if decision == "deny":
+                    if conflict_resolution_allowed(target_path):
+                        continue
                     return f"Parent edit denied for {target!r}. {delegate}"
                 if decision == "ask":
                     return external_edit_reason(target)
@@ -1334,14 +1385,16 @@ def antigravity_edit_decision(payload, args):
         if target is None:
             return "deny", f"Missing or invalid edit target. {delegate}"
         cwd, workspaces = edit_location(payload)
-        paths = edit_paths(edit_target(cwd, target))
+        target_path = edit_target(cwd, target)
+        paths = edit_paths(target_path)
         root = workspace_root(cwd, workspaces)
         temp_roots = system_temp_roots()
         decisions = [path_decision(workspace_spelling(path, root), root, temp_roots) for path in paths]
     except Exception:
         return "deny", f"Could not verify the edit target {target!r} or delegation mode. {delegate}"
     if "deny" in decisions:
-        return "deny", f"Parent edit denied for {target!r}. {delegate}"
+        if not conflict_resolution_allowed(target_path):
+            return "deny", f"Parent edit denied for {target!r}. {delegate}"
     if "ask" in decisions:
         return "force_ask", external_edit_reason(target)
     return None, None
