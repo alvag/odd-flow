@@ -1,6 +1,6 @@
 # Worker spec template
 
-Fill every `<...>`. Delete sections that do not apply to the role. Keep the headings exactly as written: the role prompts refer to them.
+Fill every `<...>`. Delete sections that do not apply to the role. Keep the headings exactly as written: the role prompts refer to them. Close every code fence with at most three spaces of indentation: a fence left open turns the rest of the spec, including `## Allowed edit surfaces`, into code.
 
 ```markdown
 # Role: <explore | write | verify | review | refute>
