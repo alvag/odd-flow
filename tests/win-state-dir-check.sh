@@ -911,7 +911,7 @@ runpy.run_path(script, run_name="__main__")
         with self.delete_pending(module, lambda access: access == 0x80):
             code, lines, errors = self.prune_in_process(module)
         self.assertEqual((code, lines), (2, [
-            "no session bindings",
+            "removed 0 session binding(s) older than 30 days",
             "removed 0 prompt-hook record(s) older than 30 days",
             "removed 0 mode-notice record(s) older than 30 days",
             "removed 0 worker record(s) older than 30 days",
