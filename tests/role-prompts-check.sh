@@ -78,6 +78,11 @@ need "$root/skills/odd-flow/references/odd-protocol.md" 'GREEN with the minimum 
 need "$root/skills/odd-flow/references/odd-protocol.md" 'A reported bug is reproduced before it is fixed or declared working'
 need "$root/skills/odd-flow/references/commit.md" 'every testable change it carries has observed local proof'
 
+report_body='When you report through Orca, the `worker_done` body file holds this whole report in the format below, not a short or prose summary, even when the Orca dispatch instructions suggest a summary.'
+for role in explore write verify review refute; do
+    need "$roles/$role.md" "$report_body"
+done
+
 need "$delegation" 'Spot check: before accepting a worker result, re-run the reported command that proves the main acceptance criterion (the RED-to-GREEN test when the writer worked test-first).'
 need "$delegation" 'If the worker did not report that command, run it yourself from the spec'"'"'s `## Verification` and say in the close that the report left it out.'
 orca_dispatch="$root/skills/odd-flow/references/orca-dispatch.md"
