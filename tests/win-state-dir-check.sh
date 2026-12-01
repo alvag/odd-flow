@@ -42,7 +42,8 @@ buckets = ("prompt-sessions", "session-modes")
 budget_note = ("odd-flow: session-state cleanup stopped at its time budget; "
                "it resumes from the next folder on the next start.")
 nothing_removed = [f"removed 0 {kind} older than 30 days"
-                   for kind in ("session binding(s)", "prompt-hook record(s)", "mode-notice record(s)")]
+                   for kind in ("session binding(s)", "prompt-hook record(s)",
+                                "mode-notice record(s)", "worker record(s)")]
 
 
 def key(name):
@@ -202,12 +203,14 @@ class WinStateDirCheck(unittest.TestCase):
     def test_install_check_counts_and_prune_removes_old_records(self):
         old, new = self.seed()
         self.assertEqual(self.counts(),
-                         {"session_bindings": 2, "prompt_sessions": 4, "session_modes": 4})
+                         {"session_bindings": 2, "prompt_sessions": 4,
+                          "session_modes": 4, "worker_records": 0})
         lines, _ = self.prune()
         self.assertEqual(lines, [
             "removed 1 session binding(s) older than 30 days",
             "removed 2 prompt-hook record(s) older than 30 days",
             "removed 2 mode-notice record(s) older than 30 days",
+            "removed 0 worker record(s) older than 30 days",
         ])
         self.assert_gone(old)
         self.assert_present(new)
@@ -321,12 +324,14 @@ class WinStateDirCheck(unittest.TestCase):
         for bucket in buckets:
             junction(self.agy / bucket, self.outside / "buckets" / bucket)
         self.assertEqual(self.counts(),
-                         {"session_bindings": 0, "prompt_sessions": 0, "session_modes": 0})
+                         {"session_bindings": 0, "prompt_sessions": 0,
+                          "session_modes": 0, "worker_records": 0})
         lines, _ = self.prune()
         self.assertEqual(lines, [
             "no session bindings",
             "removed 0 prompt-hook record(s) older than 30 days",
             "removed 0 mode-notice record(s) older than 30 days",
+            "removed 0 worker record(s) older than 30 days",
         ])
         self.cleanup(self.agy)
         self.assert_present(outside)
@@ -414,7 +419,8 @@ class WinStateDirCheck(unittest.TestCase):
             print("SKIP symlink checks (creating symlinks needs Developer Mode or elevation)")
             self.skipTest("symlinks are not permitted")
         self.assertEqual(self.counts(),
-                         {"session_bindings": 0, "prompt_sessions": 0, "session_modes": 0})
+                         {"session_bindings": 0, "prompt_sessions": 0,
+                          "session_modes": 0, "worker_records": 0})
         self.prune()
         self.assertTrue(link.is_symlink() and bucket_link.is_symlink())
         self.assert_present([target, bucket_target])
@@ -810,6 +816,7 @@ runpy.run_path(script, run_name="__main__")
             "removed 0 session binding(s) older than 30 days",
             "removed 0 prompt-hook record(s) older than 30 days",
             "removed 0 mode-notice record(s) older than 30 days",
+            "removed 0 worker record(s) older than 30 days",
         ])
         errors = result.stderr.decode().splitlines()
         self.assertEqual(len(errors), len(old), errors)
@@ -865,6 +872,52 @@ runpy.run_path(script, run_name="__main__")
             f"odd-flow: {self.bindings}: cannot read session bindings: "
             f"[Errno 20] Not a directory: {str(self.bindings)!r}",
         ])
+
+    def test_worker_records_prune_only_when_orphaned(self):
+        worker_buckets = ("worker-surfaces", "worker-roles", "worker-action-grants", "writer-launches")
+        orphans = [record(self.data / wb / key("orphan-old")) for wb in worker_buckets]
+        young = record(self.data / "worker-roles" / key("orphan-young"), 0.5)
+        active_prompt = record(self.data / "prompt-sessions" / key("active"), 0.5)
+        active_workers = [record(self.data / wb / key("active")) for wb in worker_buckets]
+        notes = record(self.data / "worker-roles" / "notes")
+        self.assertEqual(self.counts(), {
+            "session_bindings": 0, "prompt_sessions": 1, "session_modes": 0, "worker_records": 9,
+        })
+        lines, _ = self.prune()
+        self.assertEqual(lines, [
+            "no session bindings",
+            "removed 0 prompt-hook record(s) older than 30 days",
+            "removed 0 mode-notice record(s) older than 30 days",
+            "removed 4 worker record(s) older than 30 days",
+        ])
+        self.assert_gone(orphans)
+        self.assert_present([young, active_prompt, *active_workers, notes])
+
+        # Removing an expired prompt-sessions record makes its worker records orphaned in the same pass.
+        cascade_prompt = record(self.data / "prompt-sessions" / key("cascade"))
+        cascade_worker = record(self.data / "worker-roles" / key("cascade"))
+        lines, _ = self.prune()
+        self.assertEqual(lines, [
+            "no session bindings",
+            "removed 1 prompt-hook record(s) older than 30 days",
+            "removed 0 mode-notice record(s) older than 30 days",
+            "removed 1 worker record(s) older than 30 days",
+        ])
+        self.assert_gone([cascade_prompt, cascade_worker])
+
+        # Failing to inspect the sibling prompt-sessions record keeps the worker record.
+        doubt_worker = record(self.data / "worker-roles" / key("doubt"))
+        module = self.module()
+        with self.delete_pending(module, lambda access: access == 0x80):
+            code, lines, errors = self.prune_in_process(module)
+        self.assertEqual((code, lines), (2, [
+            "no session bindings",
+            "removed 0 prompt-hook record(s) older than 30 days",
+            "removed 0 mode-notice record(s) older than 30 days",
+            "removed 0 worker record(s) older than 30 days",
+        ]))
+        self.assertTrue(errors and "cannot inspect prompt-hook record" in errors[0], errors)
+        self.assert_present([doubt_worker, active_prompt, *active_workers])
 
 
 unittest.main(verbosity=2)

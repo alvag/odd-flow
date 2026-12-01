@@ -101,6 +101,22 @@ class SessionCleanupCheck(unittest.TestCase):
                     can_symlink = False
                 else:
                     kept.append(link)
+        for bucket in ("worker-surfaces", "worker-roles", "worker-action-grants", "writer-launches"):
+            expired.append(record(self.data / bucket / key("orphan")))
+            kept.extend([record(self.data / bucket / key("recent")),
+                         record(self.data / bucket / key("young-orphan"), 29),
+                         record(self.data / bucket / "notes")])
+            link = self.data / bucket / key("symlink")
+            if can_symlink:
+                try:
+                    link.symlink_to(outside)
+                except OSError as exc:
+                    if getattr(exc, "winerror", None) != 1314:
+                        raise
+                    print("SKIP test_expired_state_only symlink check: symlinks require elevated privilege on Windows (WinError 1314)")
+                    can_symlink = False
+                else:
+                    kept.append(link)
         self.output(self.hook(CLAUDE_PLUGIN_DATA=self.data))
         for path in expired:
             self.assertFalse(path.exists(), path)
@@ -207,6 +223,48 @@ class SessionCleanupCheck(unittest.TestCase):
         self.assertTrue(0 < removed <= 10, removed)
         self.assertTrue((self.data / stamp_name).read_bytes().startswith(b"budget:"))
 
+    def test_budget_cleanup_reaches_worker_buckets_and_resumes_from_old_cursor(self):
+        worker_buckets = ("worker-surfaces", "worker-roles", "worker-action-grants", "writer-launches")
+        orphaned = [record(self.data / bucket / key("orphan")) for bucket in worker_buckets]
+        active_prompt = record(self.data / "prompt-sessions" / key("active"), 10)
+        active_worker = record(self.data / "worker-roles" / key("active"), 31)
+        stamp = self.data / stamp_name
+        cleanup = runpy.run_path(str(root / "scripts/session-start.py"))["cleanup_session_state"]
+        # Seed an old-format budget cursor from before worker buckets existed.
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        stamp.write_bytes(b"budget:2\n")
+        set_age(stamp, 2)
+
+        def step_clock():
+            # Allow the scan to start, then exhaust budget once any orphaned file is removed in this run.
+            return 101.0 if len([p for p in orphaned if not p.exists()]) > removed_before else 100.0
+
+        seen_cursors = []
+        for _ in range(10):
+            removed_before = sum(not p.exists() for p in orphaned)
+            with patch.dict(os.environ, self.env, clear=True), \
+                    patch.object(time, "monotonic", side_effect=step_clock):
+                note = cleanup(str(self.data))
+            if note is None:
+                break
+            self.assertEqual(note, budget_note)
+            raw = stamp.read_bytes()
+            self.assertTrue(raw.startswith(b"budget:"), raw)
+            seen_cursors.append(raw)
+        self.assertTrue(seen_cursors)
+        self.assertEqual(stamp.read_bytes(), b"\n")
+        for path in orphaned:
+            self.assertFalse(path.exists(), path)
+        self.assertTrue(active_prompt.exists())
+        self.assertTrue(active_worker.exists())
+
+        # An oversized legacy cursor (e.g. from a larger index space) still resumes without error.
+        late_orphan = record(self.data / "writer-launches" / key("late-orphan"))
+        stamp.write_bytes(b"budget:99\n")
+        self.output(self.hook(CLAUDE_PLUGIN_DATA=self.data))
+        self.assertFalse(late_orphan.exists())
+        self.assertEqual(stamp.read_bytes(), b"\n")
+
     def test_profile_load_failure_is_signaled_once_a_day(self):
         broken = self.state / "plugin"
         script = broken / "skills" / "odd-flow" / "scripts" / "profile.py"
@@ -311,7 +369,7 @@ class SessionCleanupCheck(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "tests/win-state-dir-check.sh covers ancestor junctions")
     def test_prune_stays_on_the_pinned_data_directory_after_an_ancestor_symlink_is_retargeted(self):
-        buckets = ("prompt-sessions", "session-modes")
+        buckets = ("prompt-sessions", "session-modes", "worker-roles")
         pinned, other = ([record(self.state / side / "data" / bucket / key("expired")) for bucket in buckets]
                          for side in "ab")
         alias = self.state / "alias"
