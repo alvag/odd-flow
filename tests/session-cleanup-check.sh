@@ -184,6 +184,48 @@ class SessionCleanupCheck(unittest.TestCase):
                 self.assertTrue(untouched.is_file())
                 self.assertFalse((foreign / stamp_name).exists())
 
+    @unittest.skipIf(os.name == "nt", "tests/win-state-dir-check.sh covers ancestor junctions")
+    def test_prune_stays_on_the_pinned_data_directory_after_an_ancestor_symlink_is_retargeted(self):
+        buckets = ("prompt-sessions", "session-modes")
+        pinned, other = ([record(self.state / side / "data" / bucket / key("expired")) for bucket in buckets]
+                         for side in "ab")
+        alias = self.state / "alias"
+        alias.symlink_to(self.state / "a", target_is_directory=True)
+        cleanup = runpy.run_path(str(root / "scripts/session-start.py"))["cleanup_session_state"]
+        load = runpy.run_path
+
+        def retarget_before_prune(path, *args, **kwargs):
+            helpers = load(path, *args, **kwargs)
+            prune = helpers["prune_session_state"]
+
+            def retarget_then_prune(*prune_args, **prune_kwargs):
+                alias.unlink()
+                alias.symlink_to(self.state / "b", target_is_directory=True)
+                return prune(*prune_args, **prune_kwargs)
+
+            helpers["prune_session_state"] = retarget_then_prune
+            return helpers
+
+        with patch.dict(os.environ, self.env, clear=True), \
+                patch.object(time, "monotonic", return_value=100.0), \
+                patch.object(runpy, "run_path", retarget_before_prune):
+            cleanup(str(alias / "data"))
+        self.assertEqual(os.path.realpath(alias), os.path.realpath(self.state / "b"))
+        for path in other:
+            self.assertTrue(path.exists(), path)
+        for path in pinned:
+            self.assertFalse(path.exists(), path)
+        self.assertEqual((self.state / "a" / "data" / stamp_name).read_bytes(), b"\n")
+
+    @unittest.skipIf(os.name == "nt", "tests/win-state-dir-check.sh covers a linked data directory")
+    def test_linked_data_directory_with_a_trailing_slash_keeps_its_records(self):
+        outside = [record(self.state / "outside" / bucket / key("expired"))
+                   for bucket in ("prompt-sessions", "session-modes")]
+        self.data.symlink_to(self.state / "outside", target_is_directory=True)
+        self.output(self.hook(CLAUDE_PLUGIN_DATA=f"{self.data}/"))
+        for path in outside:
+            self.assertTrue(path.exists(), path)
+
     def test_output_and_status_are_unchanged(self):
         for runtime in ("claude", "codex", "antigravity"):
             with self.subTest(runtime=runtime):

@@ -179,7 +179,8 @@ def cleanup_session_state(data):
         import fcntl
 
         deadline = time.monotonic() + CLEANUP_BUDGET_SECONDS
-        directory = os.open(data, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        # Path drops a trailing slash, which would make O_NOFOLLOW follow a linked data directory.
+        directory = os.open(Path(data), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             stamp = os.open("session-cleanup.stamp", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW
                             | os.O_NONBLOCK, 0o600, dir_fd=directory)
@@ -193,8 +194,8 @@ def cleanup_session_state(data):
                 if info.st_size and 0 <= now - info.st_mtime < SECONDS_PER_DAY:
                     return
                 helpers = runpy.run_path(PROFILE_SCRIPT)
-                helpers["prune_session_state"]([data], now - 30 * SECONDS_PER_DAY,
-                                               deadline=deadline)
+                helpers["prune_session_state"]([(Path(data), directory)],
+                                               now - 30 * SECONDS_PER_DAY, deadline=deadline)
                 if time.monotonic() < deadline:
                     os.write(stamp, b"\n")
             finally:

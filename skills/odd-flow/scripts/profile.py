@@ -1069,20 +1069,21 @@ def _remove_pinned_windows_file(kernel32, parent, path, scanned_id, cutoff, labe
 
 
 @contextmanager
-def _open_state_dir(base, *parts, windows_parent=None):
+def _open_state_dir(base, *parts, pinned_parent=None):
     """Follow the configured base, but not symlinks inside odd-flow state.
 
+    pinned_parent is base already opened by the caller, who keeps ownership of it.
     Yield None for a missing or linked directory. Otherwise yield a directory
     descriptor or, on Windows, the pinned leaf handle and scanned IDs.
     """
     if os.name == "nt":
         with ExitStack() as pins:
-            leaf = _pin_windows_chain(pins, base, parts, windows_parent)
+            leaf = _pin_windows_chain(pins, base, parts, pinned_parent)
             yield (*leaf, {}) if leaf is not None else None
         return
     flags = os.O_RDONLY | os.O_DIRECTORY
     try:
-        fd = os.open(base, flags)
+        fd = os.open(base, flags) if pinned_parent is None else os.dup(pinned_parent)
     except FileNotFoundError:
         yield None
         return
@@ -1191,7 +1192,7 @@ def discover_plugin_data_dirs(*, errors=None, pinned=False):
 def _state_folders(data_dirs):
     yield "session_bindings", Path(home_dir()), ("sessions",), "session binding", None
     for data_dir in data_dirs:
-        if os.name == "nt" and isinstance(data_dir, tuple):
+        if isinstance(data_dir, tuple):
             base, parent = data_dir
             parts = ()
         else:
@@ -1271,7 +1272,7 @@ def _scan_session_state(data_dirs, cutoff, *, remove, errors=None, deadline=None
             break
         folder = base.joinpath(*parts)
         try:
-            with _open_state_dir(base, *parts, windows_parent=parent) as fd:
+            with _open_state_dir(base, *parts, pinned_parent=parent) as fd:
                 if fd is None:
                     continue
                 if key == "session_bindings":
