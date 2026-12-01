@@ -59,7 +59,9 @@ class ProfileError(Exception):
 
 # Marks an unmapped NTSTATUS from a relative open, so state errors name the path only once.
 class _UnmappedNtStatusError(OSError):
-    pass
+    def __init__(self, *args, ntstatus=None):
+        super().__init__(*args)
+        self.ntstatus = ntstatus
 
 
 def home_dir():
@@ -948,7 +950,9 @@ def _windows_relative_handle(kernel32, parent, name, access, share, disposition=
     if status == 0xC0000043:  # SHARING_VIOLATION
         raise ctypes.WinError(32)
     if status != 0:
-        raise _UnmappedNtStatusError(errno.EIO, f"cannot open relative state entry (NTSTATUS 0x{status:08X})")
+        raise _UnmappedNtStatusError(
+            errno.EIO, f"cannot open relative state entry (NTSTATUS 0x{status:08X})", ntstatus=status
+        )
     try:
         yield handle
     finally:
@@ -1137,7 +1141,7 @@ def discover_plugin_data_dirs(*, errors=None, pinned=False):
                 if fd is None:
                     continue
                 reported = suppressed = 0
-                reported_errnos = set()
+                reported_keys = set()
                 windows = os.name == "nt"
                 if windows:
                     kernel32, parent, _ = fd
@@ -1176,13 +1180,22 @@ def discover_plugin_data_dirs(*, errors=None, pinned=False):
                         continue
                     except OSError as exc:
                         # A flood of one error must not hide a later, different one.
-                        if reported < 5 or (exc.errno not in reported_errnos and reported < 10):
+                        ntstatus = getattr(exc, "ntstatus", None)
+                        if ntstatus is None and isinstance(exc, _UnmappedNtStatusError):
+                            ntstatus = exc.strerror
+                        error_key = (
+                            type(exc),
+                            exc.errno,
+                            getattr(exc, "winerror", None),
+                            ntstatus,
+                        )
+                        if reported < 5 or (error_key not in reported_keys and reported < 10):
                             reported += 1
                             detail = _state_path_error(exc, path)
                             _record_state_error(errors, f"{path}: cannot discover plugin data: {detail}", exc)
                         else:
                             suppressed += 1
-                        reported_errnos.add(exc.errno)
+                        reported_keys.add(error_key)
                         continue
                     identity = info.st_dev, info.st_ino
                     if stat.S_ISDIR(info.st_mode) and identity not in found:

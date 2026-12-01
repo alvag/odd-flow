@@ -377,9 +377,9 @@ if (( search_restricted )); then
   expected_two="odd-flow: $data/odd-flow-two: cannot discover plugin data: [Errno 13] Permission denied: '$data/odd-flow-two'"
   expected="$expected_one"$'\n'"$expected_two"
   [[ "$out" == *"$expected_two"$'\n'"$expected_one"* ]] && expected="$expected_two"$'\n'"$expected_one"
-  expect "prune reports a non-searchable Claude data root once" "$prune_zero"$'\n'"$expected" "$out" 2 $ec exact
+  expect "prune reports one error per entry in a non-searchable Claude data root" "$prune_zero"$'\n'"$expected" "$out" 2 $ec exact
 else
-  skip_permissions 400 "prune ignores non-searchable data roots without matching entries" "prune reports a non-searchable Claude data root once"
+  skip_permissions 400 "prune ignores non-searchable data roots without matching entries" "prune reports one error per entry in a non-searchable Claude data root"
 fi
 
 # prune: unreadable home, unreadable sessions dir, read-only sessions dir with an expired binding

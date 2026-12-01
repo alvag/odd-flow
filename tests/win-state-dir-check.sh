@@ -660,6 +660,76 @@ class WinStateDirCheck(unittest.TestCase):
         )
         self.assert_present([target])
 
+    def test_discovery_bounds_errors_per_root(self):
+        data_root = self.data.parent
+        names = [f"odd-flow-{index:02d}" for index in range(10)]
+        extra_names = (
+            "odd-flow-z0",
+            "odd-flow-z1",
+            "odd-flow-z2",
+            "odd-flow-z3",
+            "odd-flow-z4",
+            "odd-flow-z5",
+        )
+        for name in (*names, *extra_names):
+            (data_root / name).mkdir(parents=True)
+        status_by_name = {
+            **dict.fromkeys(names, 0xC0000022),  # STATUS_ACCESS_DENIED -> WinError(5) (EACCES)
+            "odd-flow-z0": 0xC0000043,  # STATUS_SHARING_VIOLATION -> WinError(32) (EACCES)
+            "odd-flow-z1": 0xC0000056,  # STATUS_DELETE_PENDING -> unmapped EIO
+            "odd-flow-z2": 0xC000000D,  # STATUS_INVALID_PARAMETER -> unmapped EIO
+            "odd-flow-z3": 0xC000000E,  # STATUS_NO_SUCH_DEVICE -> unmapped EIO
+            "odd-flow-z4": 0xC0000010,  # STATUS_INVALID_DEVICE_REQUEST -> unmapped EIO
+            "odd-flow-z5": 0xC0000023,  # STATUS_BUFFER_TOO_SMALL -> suppressed at 10-report cap
+        }
+        module = self.module()
+        real_entries = module._windows_directory_entries
+        real_relative = module._windows_relative_handle
+
+        def sorted_entries(kernel32, handle):
+            return sorted(real_entries(kernel32, handle), key=lambda item: item[0])
+
+        @contextmanager
+        def failing_relative(kernel32, parent, name, access, share):
+            real_create = kernel32._nt_create_file
+            if access == 0x80 and name in status_by_name:
+                status = status_by_name[name]
+                kernel32._nt_create_file = lambda *args, code=status: code
+            try:
+                with real_relative(kernel32, parent, name, access, share) as handle:
+                    yield handle
+            finally:
+                kernel32._nt_create_file = real_create
+
+        def win_message(name, win_code):
+            entry_path = data_root / name
+            win_err = ctypes.WinError(win_code)
+            detail = OSError(win_err.errno, win_err.strerror, str(entry_path))
+            return f"{entry_path}: cannot discover plugin data: {detail}"
+
+        def nt_message(name, status):
+            entry_path = data_root / name
+            return (
+                f"{entry_path}: cannot discover plugin data: "
+                f"[Errno {errno.EIO}] cannot open relative state entry (NTSTATUS 0x{status:08X})"
+            )
+
+        errors = []
+        with patch.dict(os.environ, self.env, clear=True), \
+                patch.object(module, "_windows_directory_entries", sorted_entries), \
+                patch.object(module, "_windows_relative_handle", failing_relative):
+            found = list(module.discover_plugin_data_dirs(errors=errors))
+        self.assertEqual(found, [])
+        self.assertEqual([str(error) for error in errors], [
+            *(win_message(name, 5) for name in names[:5]),
+            win_message("odd-flow-z0", 32),
+            nt_message("odd-flow-z1", 0xC0000056),
+            nt_message("odd-flow-z2", 0xC000000D),
+            nt_message("odd-flow-z3", 0xC000000E),
+            nt_message("odd-flow-z4", 0xC0000010),
+            f"{data_root}: cannot discover plugin data: 6 more error(s) suppressed",
+        ])
+
     def test_ordinary_eio_during_pinned_remove_keeps_the_path(self):
         target = record(self.bindings / "old.json")
         module = self.module()
