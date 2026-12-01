@@ -1308,18 +1308,21 @@ class LaunchGuardCheck(unittest.TestCase):
             with self.subTest(command=command):
                 self.deny("win32", command, "cannot read spec file", runtime="claude")
         self.allow("win32", f"orca orchestration worker-start {continuation}--spec-file valid.md", runtime="claude")
+        self.deny("win32", f"orca orchestration worker-start {continuation}--spec-file '{bad_backslash_spec}'",
+                  "Allowed edit surfaces", runtime="claude")
 
     def test_shell_in_output_process_substitution_is_denied_152(self):
         self.deny("linux", "orca orchestration check > >(bash)", nested_hint)
 
     def test_split_and_wrapped_batch_names_152(self):
-        for command in (
-            "p=/c/tools/orca/; ${p%/}.cmd %v%",
-            "p=/c/tools/orca.cmd/; bash -c '${p%/} %v%'",
-            "cmd /c /c/tools/orca.cmd/.. %v%",
-        ):
-            with self.subTest(command=command):
-                self.deny("win32", command, "invoke orca directly", runtime="claude")
+        for suffix in ("cmd", "bat"):
+            for command in (
+                f"p=/c/tools/orca/; ${{p%/}}.{suffix} %v%",
+                f"p=/c/tools/orca.{suffix}/; bash -c '${{p%/}} %v%'",
+                f"cmd /c /c/tools/orca.{suffix}/.. %v%",
+            ):
+                with self.subTest(command=command):
+                    self.deny("win32", command, "invoke orca directly", runtime="claude")
         for command in (
             "cmd //c orca.cmd --help",
             "bash tests/run.sh 2>&1 | grep orca.cmd",
@@ -1390,6 +1393,26 @@ class LaunchGuardCheck(unittest.TestCase):
             for reader, options in all_runtimes:
                 with self.subTest(redirect=redirect, reader=reader, runtime=options["runtime"]):
                     self.allow(reader, command, **options)
+
+    def test_split_scope_word_is_checked_176(self):
+        git_bash = (("win32", {"runtime": "claude"}),)
+        quoted = ("orch''estration", 'orch""estration')
+        for scopes, runtimes, hint in (
+            ((*quoted, "orch\\\nestration"), linux_runtimes + git_bash, "Allowed edit surfaces"),
+            (("orch\\\r\nestration",), git_bash, "Allowed edit surfaces"),
+            ((*quoted, "orc`hestration"), windows_runtimes, launch_text_hint),
+        ):
+            for scope in scopes:
+                command = f"orca {scope} worker-start --spec-file '{bad_backslash_spec}'"
+                for reader, options in runtimes:
+                    with self.subTest(command=command, reader=reader, runtime=options["runtime"]):
+                        self.deny(reader, command, hint, **options)
+
+    def test_split_scope_word_in_nested_shell_is_denied_176(self):
+        command = f"""bash -c "orca orch''estration worker-start --spec-file '{bad_backslash_spec}'" """
+        for reader, options in all_runtimes:
+            with self.subTest(reader=reader, runtime=options["runtime"]):
+                self.deny(reader, command, nested_hint, **options)
 
 
 unittest.main(verbosity=2)
