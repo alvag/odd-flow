@@ -226,6 +226,49 @@ class SessionCleanupCheck(unittest.TestCase):
         for path in outside:
             self.assertTrue(path.exists(), path)
 
+    @unittest.skipIf(os.name == "nt", "the leaf-name check is in the POSIX branch")
+    def test_data_settings_without_a_directory_name_prune_what_the_path_form_did(self):
+        cleanup = runpy.run_path(str(root / "scripts/session-start.py"))["cleanup_session_state"]
+        load, real_open = runpy.run_path, os.open
+        self.addCleanup(os.chdir, os.getcwd())
+        for number, data in enumerate((".", "./", "..", "/", "")):
+            with self.subTest(data=data):
+                outer = self.state / str(number) / "outer"
+                binding = record(self.bindings / "expired.json")
+                here, above = ([record(folder / bucket / key("expired"))
+                                for bucket in ("prompt-sessions", "session-modes")]
+                               for folder in (outer / "cwd", outer))
+                os.chdir(outer / "cwd")
+                calls = []
+
+                def spy(path, *args, **kwargs):
+                    helpers = load(path, *args, **kwargs)
+                    prune = helpers["prune_session_state"]
+
+                    def spied(dirs, *prune_args, **prune_kwargs):
+                        calls.append(dirs)
+                        # The filesystem root is only recorded, never scanned for deletion.
+                        return None if data == "/" else prune(dirs, *prune_args, **prune_kwargs)
+
+                    helpers["prune_session_state"] = spied
+                    return helpers
+
+                def scratch_stamp(path, flags, *args, **kwargs):
+                    if data == "/" and path == stamp_name:
+                        del kwargs["dir_fd"]
+                        path = outer / "root-stamp"
+                    return real_open(path, flags, *args, **kwargs)
+
+                with patch.dict(os.environ, self.env, clear=True), \
+                        patch.object(time, "monotonic", return_value=100.0), \
+                        patch.object(runpy, "run_path", spy), patch.object(os, "open", scratch_stamp):
+                    cleanup(data)
+                removed = [path for path in (binding, *here, *above) if not path.exists()]
+                expected = {"": [], "/": [], "..": [binding, *above]}.get(data, [binding])
+                self.assertEqual(removed, expected)
+                if data == "/":
+                    self.assertEqual(calls, [["/"]])
+
     def test_output_and_status_are_unchanged(self):
         for runtime in ("claude", "codex", "antigravity"):
             with self.subTest(runtime=runtime):

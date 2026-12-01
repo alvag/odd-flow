@@ -194,8 +194,10 @@ def cleanup_session_state(data):
                 if info.st_size and 0 <= now - info.st_mtime < SECONDS_PER_DAY:
                     return
                 helpers = runpy.run_path(PROFILE_SCRIPT)
-                helpers["prune_session_state"]([(Path(data), directory)],
-                                               now - 30 * SECONDS_PER_DAY, deadline=deadline)
+                path = Path(data)
+                # Without a directory name, keep the path form: prune rejects "" and resolves "..".
+                target = data if path.name in ("", "..") else (path, directory)
+                helpers["prune_session_state"]([target], now - 30 * SECONDS_PER_DAY, deadline=deadline)
                 if time.monotonic() < deadline:
                     os.write(stamp, b"\n")
             finally:
