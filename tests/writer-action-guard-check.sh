@@ -417,6 +417,141 @@ for label, cmd, code, target_writers in unsupported_char_cases:
     check_all_runtimes("allow", f"parent unsupported char ({label})", cmd, parents)
     check_all_runtimes("allow", f"unmarked unsupported char ({label})", cmd, "unmarked-session")
 
+# 9. Heredoc-aware scanning (#208): quoted and unquoted bodies, <<- tabs, multiple heredocs, fail-closed unclosed, and post-heredoc commands.
+heredoc_allows = [
+    ("quoted heredoc with apostrophe", "cat > notes.md <<'EOF'\nDon't stop\nEOF"),
+    ("unquoted heredoc with apostrophe and $HOME", "cat > notes.md <<EOF\nIt's $HOME\nEOF"),
+    ("git commit heredoc with apostrophe", "git commit -F - <<'EOF'\nfix: it's done\nEOF"),
+    ("double-quoted heredoc with lone backtick", 'cat > notes.md <<"EOF"\nDon\'t use ` here\nEOF'),
+    ("backslash-escaped heredoc", "cat > notes.md <<\\EOF\nDon't stop\nEOF"),
+    ("strip-tab heredoc <<-", "cat <<-EOF\n\tIt's tabbed\n\tEOF"),
+    ("multiple heredocs in order", "cat <<'A' <<'B'\nDon't stop\nA\nIt's B\nB"),
+    ("here-string <<<", 'cat <<< "hello"'),
+]
+for label, cmd in heredoc_allows:
+    check_all_runtimes("allow", f"writer heredoc: {label}", cmd, writers)
+    check_all_runtimes("allow", f"native subagent heredoc: {label}", cmd, parents, agent_id="sub-1")
+
+heredoc_denies = [
+    ("destructive command after quoted heredoc", "cat > notes.md <<'EOF'\nDon't stop\nEOF\ngit reset --hard"),
+    ("destructive command after <<- heredoc", "cat <<-EOF\n\tIt's tabbed\n\tEOF\ngit clean -fd"),
+    ("unquoted heredoc with $(git reset --hard)", "cat <<EOF\n$(git reset --hard)\nEOF"),
+    ("unquoted heredoc with backtick git reset --hard", "cat <<EOF\n`git reset --hard`\nEOF"),
+]
+for label, cmd in heredoc_denies:
+    check_all_runtimes("deny", f"writer heredoc: {label}", cmd, writers)
+    check_all_runtimes("deny", f"native subagent heredoc: {label}", cmd, parents, agent_id="sub-1")
+    check_all_runtimes("allow", f"parent heredoc: {label}", cmd, parents)
+
+unclosed_heredocs = [
+    ("missing closing line", "cat <<'EOF'\nDon't stop"),
+    ("second heredoc unclosed", "cat <<'A' <<'B'\nfirst\nA\nsecond"),
+    ("heredoc without body newline", "cat <<EOF"),
+]
+for label, cmd in unclosed_heredocs:
+    parts = ("odd-flow: the writer action guard cannot parse this command", "heredoc")
+    check_all_runtimes("deny", f"writer unclosed heredoc ({label})", cmd, writers, reason_parts=parts)
+    check_all_runtimes("deny", f"native subagent unclosed heredoc ({label})", cmd, parents, agent_id="sub-1", reason_parts=parts)
+    check_all_runtimes("allow", f"parent unclosed heredoc ({label})", cmd, parents)
+    check_all_runtimes("allow", f"unmarked unclosed heredoc ({label})", cmd, "unmarked-session")
+
+# 10. Non-reading secret-name mentions and /Users/Shared (#208); real reads stay denied.
+secret_mention_allows = [
+    ("echo .env >> .gitignore", "echo .env >> .gitignore"),
+    ("printf .env >> .gitignore", "printf '%s\\n' .env >> .gitignore"),
+    ("grep --exclude=.env", "grep --exclude=.env -r foo src"),
+    ("grep --exclude .env", "grep --exclude .env -r foo src"),
+    ("grep --include=.env", "grep --include=.env -r foo src"),
+    ("git check-ignore .env", "git check-ignore .env"),
+    ("cat /Users/Shared/notes.txt", "cat /Users/Shared/notes.txt"),
+]
+for label, cmd in secret_mention_allows:
+    check_all_runtimes("allow", f"writer secret mention: {label}", cmd, writers)
+    check_all_runtimes("allow", f"native subagent secret mention: {label}", cmd, parents, agent_id="sub-1")
+
+secret_read_denies = [
+    ("grep X .env", "grep X .env"),
+    ("grep --exclude=.env X .env", "grep --exclude=.env X .env"),
+    ("grep --exclude-from=.env X src", "grep --exclude-from=.env X src"),
+    ("cp .env x", "cp .env x"),
+    ("source .env", "source .env"),
+    ("echo $(cat .env)", "echo $(cat .env)"),
+    ("echo foo < .env", "echo foo < .env"),
+    ("git check-ignore .env < .env", "git check-ignore .env < .env"),
+    ("cat /Users/Shared/.env", "cat /Users/Shared/.env"),
+]
+for label, cmd in secret_read_denies:
+    check_all_runtimes("deny", f"writer secret read: {label}", cmd, writers)
+    check_all_runtimes("deny", f"native subagent secret read: {label}", cmd, parents, agent_id="sub-1")
+
+# 11. Non-destructive git checkout -b, switch -c, restore --staged (#208); destructive forms stay denied.
+git_nondestructive_allows = [
+    ("git checkout -b feat", "git checkout -b feat"),
+    ("git checkout -b feat main", "git checkout -b feat main"),
+    ("git switch -c feat", "git switch -c feat"),
+    ("git switch -c feat main", "git switch -c feat main"),
+    ("git restore --staged src/app.py", "git restore --staged src/app.py"),
+    ("git restore -S src/app.py", "git restore -S src/app.py"),
+]
+for label, cmd in git_nondestructive_allows:
+    check_all_runtimes("allow", f"writer git: {label}", cmd, writers)
+    check_all_runtimes("allow", f"native subagent git: {label}", cmd, parents, agent_id="sub-1")
+
+git_destructive_denies = [
+    ("git checkout -B feat", "git checkout -B feat"),
+    ("git checkout HEAD -- src/app.py", "git checkout HEAD -- src/app.py"),
+    ("git switch -C feat", "git switch -C feat"),
+    ("git switch --discard-changes main", "git switch --discard-changes main"),
+    ("git restore --staged --worktree src/app.py", "git restore --staged --worktree src/app.py"),
+    ("git restore -SW src/app.py", "git restore -SW src/app.py"),
+]
+for label, cmd in git_destructive_denies:
+    check_all_runtimes("deny", f"writer git destructive: {label}", cmd, writers)
+    check_all_runtimes("deny", f"native subagent git destructive: {label}", cmd, parents, agent_id="sub-1")
+
+# 12. Verification grants inside code fences, one - / * bullet, or one pair of backticks (#208).
+formatted_verification = (
+    "```sh",
+    "git reset --hard",
+    "```",
+    "- npm install",
+    "* prettier --write .",
+    "`alembic upgrade head`",
+    "- `cargo add serde`",
+    "``git clean -fd``",
+    "- - uv add pytest",
+)
+formatted_writers = {
+    "claude": worker("w-fmt-claude", surfaces=("src/app.py",), verification=formatted_verification),
+    "codex": worker("w-fmt-codex", surfaces=("src/app.py",), verification=formatted_verification, runtime="codex"),
+    "antigravity": worker(
+        "w-fmt-agy", surfaces=("src/app.py",), verification=formatted_verification,
+        runtime="antigravity", prefix="You are working inside Orca, a multi-agent IDE.\n",
+    ),
+}
+for label, cmd in (
+    ("fenced git reset --hard", "git reset --hard"),
+    ("dash bullet npm install", "npm install"),
+    ("star bullet prettier --write .", "prettier --write ."),
+    ("backticked alembic upgrade head", "alembic upgrade head"),
+    ("bullet+backtick cargo add serde", "cargo add serde"),
+):
+    check_all_runtimes("allow", f"formatted verification: {label}", cmd, formatted_writers)
+
+for label, cmd in (
+    ("double-backticked grant does not strip twice", "git clean -fd"),
+    ("double-bullet grant does not strip twice", "uv add pytest"),
+    ("fenced grant is not prefix-matched", "git reset --hard HEAD"),
+):
+    check_all_runtimes("deny", f"formatted verification boundary: {label}", cmd, formatted_writers)
+
+fenced_heading_writer = worker(
+    "w-fenced-heading",
+    surfaces=("src/app.py",),
+    prefix="# Role: write\n\nTask\n\n```markdown\n## Verification\ngit clean -fd\n```\n\n",
+)
+check_bash("deny", "fenced ## Verification heading grants nothing", "git clean -fd", fenced_heading_writer)
+
 for expected, (total, failed) in counts.items():
     print(f"{expected} cases: {total}, failed: {failed}")
 sys.exit(any(failed for _, failed in counts.values()))

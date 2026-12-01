@@ -1447,6 +1447,10 @@ JS_PACKAGE_MANAGERS = {"npm", "pnpm", "yarn", "bun"}
 JS_INSTALL_SUBCOMMANDS = {"install", "i", "add", "ci"}
 ENV_EXEMPT_SUFFIXES = {"example", "sample", "template"}
 SECRET_BASENAMES = {".netrc", ".npmrc", ".pypirc", "id_rsa", "id_ed25519"}
+NON_READING_COMMANDS = {"echo", "printf"}
+EXCLUDE_INCLUDE_FLAGS = {
+    "--exclude", "--include", "--exclude-dir", "--include-dir", "--extend-exclude", "--force-exclude",
+}
 OTHER_HOME_RE = re.compile(r"^/(?:users|home)/([^/]+)(?:/|$)", re.IGNORECASE)
 OTHER_TILDE_RE = re.compile(r"^~([^/\\+-][^/\\]*)(?:/|$)")
 PYTHON_PROGRAM_RE = re.compile(r"^(?:python(?:\d+(?:\.\d+)*)?|py)$", re.IGNORECASE)
@@ -1512,22 +1516,43 @@ def writer_action_reason(what):
 
 
 def verification_commands(prompt):
-    """Extract whitespace-normalized lines under ## Verification outside code fences."""
+    """Extract whitespace-normalized lines under ## Verification, including fenced, bulleted, or backticked lines."""
     if not isinstance(prompt, str):
         return []
     surface = load_surface()
-    lines = list(surface.outside_fences(prompt, []))
+    raw_lines = prompt.splitlines()
+    fence = None
+    in_fence = [False] * len(raw_lines)
+    outside = list(raw_lines)
+    for i, line in enumerate(raw_lines):
+        match = surface.FENCE.match(line)
+        if fence:
+            outside[i] = ""
+            if match and match[1].startswith(fence) and not match[2].strip():
+                fence = None
+            else:
+                in_fence[i] = True
+        elif match and (match[1][0] == "~" or "`" not in match[2]):
+            fence = match[1]
+            outside[i] = ""
+
     commands = []
     in_section = False
-    for i, line in enumerate(lines):
+    for i, line in enumerate(outside):
         if line.strip() == "## Verification" or surface.ATX_HEADING.match(line) or (
-            line.strip() and i + 1 < len(lines) and surface.SETEXT_UNDERLINE.fullmatch(lines[i + 1])
+            line.strip() and i + 1 < len(outside) and surface.SETEXT_UNDERLINE.fullmatch(outside[i + 1])
         ):
             in_section = line.strip() == "## Verification"
             continue
         if not in_section:
             continue
-        normalized = " ".join(line.split())
+        if in_fence[i]:
+            entry = raw_lines[i]
+        else:
+            entry = re.sub(r"^[-*][ \t]+", "", line.lstrip()).strip()
+            if len(entry) >= 2 and entry.startswith("`") and entry.endswith("`"):
+                entry = entry[1:-1].strip()
+        normalized = " ".join(entry.split())
         if normalized:
             commands.append(normalized)
     return sorted(set(commands))
@@ -1700,6 +1725,80 @@ def read_posix_word_and_subs(command, pos, current_dir, dir_stack, *, strict=Fal
     return shell_word("".join(parts)), pos
 
 
+def parse_heredoc_delimiter(raw_word, word):
+    """Return (delimiter, is_quoted) for a heredoc redirect target."""
+    uncontinued = uncontinued_word(raw_word)
+    return word[0], any(ch in uncontinued for ch in ("'", '"', "\\"))
+
+
+def iter_heredoc_substitutions(body, current_dir, dir_stack, *, strict):
+    """Yield simple commands inside $(...) and `...` in an unquoted heredoc body."""
+    pos = 0
+    while pos < len(body):
+        ch = body[pos]
+        if ch == "\\":
+            pos += 2 if pos + 1 < len(body) and body[pos + 1] in "$`\\\n" else 1
+            continue
+        if body.startswith("$(", pos):
+            end = yield from iter_posix_simple_commands(
+                body, pos + 2, substitution=True, initial_dir=current_dir,
+                initial_stack=list(dir_stack), strict=strict,
+            )
+            if end is None:
+                return False
+            pos = end
+            continue
+        if ch == "`":
+            match = BACKTICK_BODY.match(body, pos + 1)
+            if match is None:
+                if strict:
+                    raise WriterCommandParseError(
+                        "the writer action guard cannot parse this command (unclosed backtick substitution). "
+                        "Rewrite it cleanly, or return it with a reason."
+                    )
+                return False
+            inner = re.sub(r"\\([$`\\\n])", lambda m: m[1].replace("\n", ""), match[1])
+            yield from iter_posix_simple_commands(
+                inner, 0, substitution=False, initial_dir=current_dir,
+                initial_stack=list(dir_stack), strict=strict,
+            )
+            pos = match.end()
+            continue
+        pos += 1
+    return True
+
+
+def consume_heredocs(command, pos, heredocs, current_dir, dir_stack, *, strict):
+    """Consume queued heredoc bodies starting after a newline; return new pos or None."""
+    for delimiter, strip_tabs, quoted in heredocs:
+        body_start = pos
+        while True:
+            if pos >= len(command):
+                if strict:
+                    raise WriterCommandParseError(
+                        "the writer action guard cannot parse this command (unclosed heredoc). "
+                        "Rewrite it cleanly, or return it with a reason."
+                    )
+                return None
+            nl = command.find("\n", pos)
+            line_end = len(command) if nl == -1 else nl
+            line = command[pos:line_end]
+            candidate = line.lstrip("\t") if strip_tabs else line
+            next_pos = len(command) if nl == -1 else nl + 1
+            if candidate == delimiter:
+                body = command[body_start:pos]
+                pos = next_pos
+                if not quoted:
+                    ok = yield from iter_heredoc_substitutions(
+                        body, current_dir, dir_stack, strict=strict,
+                    )
+                    if not ok:
+                        return None
+                break
+            pos = next_pos
+    return pos
+
+
 def iter_posix_simple_commands(
     command, pos=0, *, substitution=False, initial_dir=None, initial_stack=(), strict=False,
 ):
@@ -1709,6 +1808,7 @@ def iter_posix_simple_commands(
     redirects = []
     segment_parts = []
     cases = []
+    heredocs = []
     redirect_op = None
     seen_redirection = False
     stdin_pipe = False
@@ -1724,6 +1824,27 @@ def iter_posix_simple_commands(
             yield list(words), list(raw_words), list(redirects), normalized, current_dir
             if words and op not in {"|", "|&"}:
                 current_dir = update_directory_state(words, raw_words, current_dir, dir_stack, posix=True)
+
+    def flush_heredocs():
+        nonlocal pos
+        if not heredocs:
+            return True
+        next_pos = yield from consume_heredocs(
+            command, pos, heredocs, current_dir, dir_stack, strict=strict,
+        )
+        if next_pos is None:
+            return False
+        pos = next_pos
+        heredocs.clear()
+        return True
+
+    def fail_unclosed_heredoc():
+        if strict:
+            raise WriterCommandParseError(
+                "the writer action guard cannot parse this command (unclosed heredoc). "
+                "Rewrite it cleanly, or return it with a reason."
+            )
+        return pos if substitution else None
 
     while pos < len(command):
         token = SHELL_TOKEN.match(command, pos)
@@ -1774,6 +1895,10 @@ def iter_posix_simple_commands(
                 cases.pop()
             if redirect_op is not None:
                 redirects.append((redirect_op, word[0], word[1]))
+                bare_op = redirect_op.lstrip("0123456789")
+                if bare_op in {"<<", "<<-"}:
+                    delim, quoted = parse_heredoc_delimiter(raw_word, word)
+                    heredocs.append((delim, bare_op == "<<-", quoted))
                 redirect_op = None
             elif cases and cases[-1] == "subject":
                 cases[-1] = "in"
@@ -1798,6 +1923,8 @@ def iter_posix_simple_commands(
                 words.append(word)
                 raw_words.append(raw_word)
         elif kind == "operator":
+            if redirect_op is not None and redirect_op.lstrip("0123456789") in {"<<", "<<-"}:
+                return fail_unclosed_heredoc()
             if cases and cases[-1] in {"subject", "in"} and value != "\n":
                 cases.pop()
             if cases and cases[-1] in {"pattern", "pattern_alt"}:
@@ -1805,9 +1932,13 @@ def iter_posix_simple_commands(
                     cases[-1] = "pattern_alt"
                     continue
                 if value == "\n":
+                    if not (yield from flush_heredocs()):
+                        return pos if substitution else None
                     continue
                 cases.pop()
             if value == "\n" and stdin_pipe and not words and not redirects:
+                if not (yield from flush_heredocs()):
+                    return pos if substitution else None
                 continue
             yield from emit(value)
             stdin_pipe = value in {"|", "|&"}
@@ -1817,6 +1948,8 @@ def iter_posix_simple_commands(
             segment_parts.clear()
             redirect_op = None
             seen_redirection = False
+            if value == "\n" and not (yield from flush_heredocs()):
+                return pos if substitution else None
             if cases and value in {";;", ";&", ";;&"}:
                 cases[-1] = "pattern"
             if substitution:
@@ -1826,6 +1959,8 @@ def iter_posix_simple_commands(
                 elif value == ")":
                     depth -= 1
                     if depth == 0:
+                        if heredocs:
+                            return fail_unclosed_heredoc()
                         return pos
                     if paren_stack:
                         current_dir, dir_stack = paren_stack.pop()
@@ -1839,6 +1974,8 @@ def iter_posix_simple_commands(
             "the writer action guard cannot parse this command (unclosed substitution). "
             "Rewrite it cleanly, or return it with a reason."
         )
+    if heredocs or (redirect_op is not None and redirect_op.lstrip("0123456789") in {"<<", "<<-"}):
+        return fail_unclosed_heredoc()
     yield from emit(None)
     return pos if substitution else None
 
@@ -2037,7 +2174,10 @@ def is_secret_candidate(candidate, dynamic, current_dir, root, granted_files, cu
         if not path_inside_any(norm_slash, (home, root)):
             if match := OTHER_HOME_RE.match(norm_slash):
                 user = match.group(1)
-                if current_user is None or user.casefold() != current_user.casefold():
+                if (
+                    (current_user is None or user.casefold() != current_user.casefold())
+                    and not (norm_slash[:7].casefold() == "/users/" and user.casefold() == "shared")
+                ):
                     other_home = True
     elif slash.startswith("~/") and home is not None:
         expanded = posixpath.normpath(f"{home.as_posix()}/{slash[2:]}")
@@ -2071,12 +2211,31 @@ def is_secret_candidate(candidate, dynamic, current_dir, root, granted_files, cu
 
 def secret_read_denial(words, start, redirects, current_dir, root, granted_files, current_user):
     candidates = []
-    for word, dynamic in words[start + 1:]:
-        candidates.append((word, dynamic))
-        if word.startswith("-") and "=" in word:
-            _, _, val = word.partition("=")
-            if val:
+    prog = program_name(words[start][0]) if start < len(words) else ""
+    arg_words = words[start + 1:]
+    if prog in NON_READING_COMMANDS:
+        arg_words = []
+    elif prog == "git":
+        _, sub, sub_args = git_command_in_workspace(arg_words, current_dir, root)
+        if sub == "check-ignore":
+            arg_words = arg_words[:len(arg_words) - len(sub_args)]
+    i = 0
+    after_double_dash = False
+    while i < len(arg_words):
+        word, dynamic = arg_words[i]
+        if not after_double_dash:
+            if word == "--":
+                after_double_dash = True
+                i += 1
+                continue
+            key, eq, val = word.partition("=")
+            if key.casefold() in EXCLUDE_INCLUDE_FLAGS:
+                i += 1 if eq else 2
+                continue
+            if word.startswith("-") and eq and val:
                 candidates.append((val, dynamic))
+        candidates.append((word, dynamic))
+        i += 1
     for op, target, dynamic in redirects:
         if op in {"<", "0<", "<>"} or (op.endswith("<") and not op.endswith(("<<", "<<<"))):
             candidates.append((target, dynamic))
@@ -2246,11 +2405,102 @@ def unwrap_runner(prog, args, effective_dir):
     return prog, args, effective_dir
 
 
+def is_safe_git_branch_create(sub_args, short_flag, long_flag=None):
+    """Allow git checkout -b <new> [<start>] and git switch -c <new> [<start>] without destructive flags."""
+    saw_create = False
+    positionals = 0
+    safe_flags = {
+        short_flag, "-q", "--quiet", "-t", "--track", "--no-track",
+        "-l", "--guess", "--no-guess", "--progress", "--no-progress",
+    }
+    if long_flag:
+        safe_flags.add(long_flag)
+    for word, _ in sub_args:
+        if word == "--":
+            return False
+        if word.startswith("-"):
+            if word == short_flag:
+                saw_create = True
+                continue
+            if word.startswith(short_flag) and len(word) > 2:
+                saw_create = True
+                positionals += 1
+                continue
+            if long_flag and word.startswith(long_flag + "="):
+                saw_create = True
+                positionals += 1
+                continue
+            if word in safe_flags:
+                if word == long_flag:
+                    saw_create = True
+                continue
+            return False
+        positionals += 1
+    return saw_create and 1 <= positionals <= 2
+
+
+def is_safe_git_restore_staged(sub_args):
+    """Allow git restore --staged/-S <paths> when --worktree/-W and destructive flags are absent."""
+    staged = False
+    has_path = False
+    has_pathspec_file = False
+    safe_long = {
+        "--quiet", "--progress", "--no-progress", "--ignore-unmerged",
+        "--ignore-skip-worktree-bits", "--overlay", "--no-overlay", "--pathspec-file-nul",
+    }
+    value_long = {"--source", "--pathspec-from-file"}
+    i = 0
+    after_double_dash = False
+    while i < len(sub_args):
+        word, _ = sub_args[i]
+        if after_double_dash:
+            has_path = True
+            i += 1
+            continue
+        if word == "--":
+            after_double_dash = True
+            i += 1
+            continue
+        if word.startswith("--"):
+            key, eq, _ = word.partition("=")
+            if key == "--staged":
+                staged = True
+            elif key == "--worktree":
+                return False
+            elif key in value_long:
+                if key == "--pathspec-from-file":
+                    has_pathspec_file = True
+                if not eq:
+                    i += 1
+            elif key not in safe_long:
+                return False
+        elif word.startswith("-") and len(word) > 1:
+            for idx, ch in enumerate(word[1:], 2):
+                if ch == "S":
+                    staged = True
+                elif ch == "s":
+                    if not word[idx:]:
+                        i += 1
+                    break
+                elif ch != "q":
+                    return False
+        else:
+            has_path = True
+        i += 1
+    return staged and (has_path or has_pathspec_file)
+
+
 def writer_workspace_command_denial(prog, args, effective_dir, root):
     """Check destructive git, installs, migrations, and repo-wide formatters inside workspace."""
     if prog == "git":
         in_ws, sub, sub_args = git_command_in_workspace(args, effective_dir, root)
         if not in_ws or not sub:
+            return None
+        if sub == "checkout" and is_safe_git_branch_create(sub_args, "-b"):
+            return None
+        if sub == "switch" and is_safe_git_branch_create(sub_args, "-c", "--create"):
+            return None
+        if sub == "restore" and is_safe_git_restore_staged(sub_args):
             return None
         if sub in DESTRUCTIVE_GIT_SUBCOMMANDS:
             return writer_action_reason(f"destructive git (git {sub})")
