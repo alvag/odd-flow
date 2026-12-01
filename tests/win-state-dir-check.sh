@@ -624,6 +624,34 @@ class WinStateDirCheck(unittest.TestCase):
         )
         self.assert_present([target])
 
+    def test_unmapped_ntstatus_on_a_state_directory_names_the_path_once(self):
+        target = record(self.bindings / "old.json")
+        module = self.module()
+        with patch.dict(os.environ, self.env, clear=True), \
+                self.delete_pending(module, lambda access: access == 0x81), \
+                self.assertRaises(module.ProfileError) as raised:
+            module.list_session_state([])
+        self.assertEqual(
+            str(raised.exception),
+            f"{self.bindings}: cannot read session bindings: "
+            "[Errno 5] cannot open relative state entry (NTSTATUS 0xC0000056)",
+        )
+        self.assert_present([target])
+
+    def test_unmapped_ntstatus_on_discovery_names_the_path_once(self):
+        target = record(self.data / "prompt-sessions" / key("old"))
+        module = self.module()
+        with patch.dict(os.environ, self.env, clear=True), \
+                self.delete_pending(module, lambda access: access == 0x80), \
+                self.assertRaises(module.ProfileError) as raised:
+            list(module.discover_plugin_data_dirs())
+        self.assertEqual(
+            str(raised.exception),
+            f"{self.data.parent}: cannot discover plugin data: "
+            "[Errno 5] cannot open relative state entry (NTSTATUS 0xC0000056)",
+        )
+        self.assert_present([target])
+
     def test_ordinary_eio_during_pinned_remove_keeps_the_path(self):
         target = record(self.bindings / "old.json")
         module = self.module()

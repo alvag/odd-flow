@@ -57,7 +57,7 @@ class ProfileError(Exception):
     pass
 
 
-# Marks an unmapped NTSTATUS from a relative open, so per-file errors name the path only once.
+# Marks an unmapped NTSTATUS from a relative open, so state errors name the path only once.
 class _UnmappedNtStatusError(OSError):
     pass
 
@@ -129,6 +129,8 @@ def write_json_atomic(path, data):
 
 
 def _state_path_error(exc, path, *, winerror=None):
+    if isinstance(exc, _UnmappedNtStatusError):
+        return exc
     if winerror is not None:
         return OSError(exc.errno, exc.strerror, str(path), winerror)
     return OSError(exc.errno, exc.strerror, str(path))
@@ -1063,7 +1065,7 @@ def _remove_pinned_windows_file(kernel32, parent, path, scanned_id, cutoff, labe
     except FileNotFoundError:
         return False
     except OSError as exc:
-        detail = exc if isinstance(exc, _UnmappedNtStatusError) else _state_path_error(exc, path)
+        detail = _state_path_error(exc, path)
         raise ProfileError(f"{path}: cannot remove {label}: {detail}") from exc
     return True
 
@@ -1255,7 +1257,7 @@ def _list_state_files(fd, folder, label, cutoff, errors, deadline, *, remove=Fal
             except FileNotFoundError:
                 continue
             except OSError as exc:
-                detail = exc if isinstance(exc, _UnmappedNtStatusError) else _state_path_error(exc, path)
+                detail = _state_path_error(exc, path)
                 _record_state_error(errors, f"{path}: cannot inspect {label}: {detail}", exc)
                 continue
             if stat.S_ISREG(info.st_mode) and (cutoff is None or info.st_mtime < cutoff):
