@@ -752,6 +752,32 @@ test('a queued PowerShell check that times out leaves the in-flight check runnin
   assert.equal(children.length, 1)
 })
 
+test('a queued PowerShell check already expired at dequeue fails alone and keeps the child', async (t) => {
+  const { children, dir } = await fakePromptWorker(t)
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const inFlight = windowsTokenDirectoryChecker.check(dir, 10_000)
+  const expired = windowsTokenDirectoryChecker.check(`${dir}-expired`, 1500)
+  const next = windowsTokenDirectoryChecker.check(`${dir}-next`, 10_000)
+  const request = await children[0].request()
+  // The deadline passes without a timer tick, so the reply is handled before the expired check's timer.
+  now = 1500
+  children[0].reply(request)
+  assert.deepEqual(await inFlight, { ok: true })
+  assert.deepEqual(await expired, {
+    ok: false,
+    reason: 'worker-tokens PowerShell owner, DACL and current user SID check timed out. Fix the permissions of worker-tokens; see orca-plugin/README.md.'
+  })
+  assert.equal(children[0].killed, false)
+  assert.equal(children.length, 1)
+  assert.equal(children[0].requests.length, 2)
+  const nextRequest = children[0].requests[1]
+  assert.equal(Buffer.from(nextRequest.split(' ')[1], 'base64').toString('utf8'), `${dir}-next`)
+  children[0].reply(nextRequest)
+  assert.deepEqual(await next, { ok: true })
+})
+
 test('a hung in-flight PowerShell check is retired at its own deadline', { timeout: 3000 }, async (t) => {
   const { children, dir, event, worker, fire } = await fakePromptWorker(t)
   t.mock.method(performance, 'now', () => 0)
