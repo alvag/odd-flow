@@ -45,6 +45,9 @@ need "$roles/write.md" 'interaction_required'
 need "$roles/write.md" 'closed set of options'
 need "$roles/write.md" 'question: <only when interaction_required>'
 need "$roles/write.md" 'implement the minimum change that turns it GREEN'
+need "$roles/write.md" 'Tests assert every observable effect through the public interface'
+need "$roles/write.md" 'Update help text and docs when a command, option or message changes'
+need "$root/skills/odd-flow/references/mode-organic.md" 'Update help text and docs when a command, option or message changes'
 need "$roles/write.md" 'Write only the code the spec needs'
 need "$roles/write.md" 'For a bug, reproduce it before changing code'
 need "$roles/write.md" 'repro: <steps> → <before> → <after>'
@@ -74,7 +77,7 @@ need "$roles/write.md" 'Return exactly in this format, at most ~2000 tokens:'
 need "$roles/write.md" 'Do not include diffs, file dumps or full command output; name the path, the command and the observed result line, and put long output in a scratch file whose path you list under `scratch_paths`.'
 need "$roles/write.md" '- <addition beyond the smallest change>: <evidence from the "Name the evidence" rule>'
 
-need "$root/skills/odd-flow/references/odd-protocol.md" 'GREEN with the minimum change'
+need "$root/skills/odd-flow/references/mode-organic.md" 'GREEN with the minimum change'
 need "$root/skills/odd-flow/references/odd-protocol.md" 'A reported bug is reproduced before it is fixed or declared working'
 need "$root/skills/odd-flow/references/commit.md" 'every testable change it carries has observed local proof'
 
@@ -95,7 +98,7 @@ for block in core-block.md core-block-full-delegation.md; do
 done
 need "$root/skills/odd-flow/references/odd-protocol.md" 'Report verified outcome, every failed, skipped or pending check, residual risks workers reported (the writer'"'"'s `risks:` and the verifier'"'"'s `advisories` and `unverified` items), and the next step.'
 need "$root/skills/odd-flow/references/odd-protocol.md" 'Items the writer judged missing count as residual risks, even when its `risks:` field also says `Risk: none`.'
-need "$root/skills/odd-flow/SKILL.md" 'Close every request with: verified outcome; every failed, skipped or pending check; residual risks workers reported; next step; `Risk: item N (reason)` or `Risk: none` for code changes; and the profile and roles used when workers ran.'
+need "$root/skills/odd-flow/references/odd-protocol.md" 'For code changes, add `Risk: item N (reason)` or `Risk: none`; when workers ran, name the profile and roles used.'
 
 parent_inputs=$(sed -n '/^## What the parent passes$/,/^## Correction bounds$/p' "$delegation")
 printf '%s\n' "$parent_inputs" | grep -qE '^- For .*verify.*Base commit.*Candidate commit.*git commit-tree' || fail 'B1: parent pins both verifier commits'

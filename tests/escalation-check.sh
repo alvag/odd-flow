@@ -22,6 +22,10 @@ if grep -qiF -- 'terminal send' <<<"$docs"; then
     fail "${policy##*/}: terminal send answers a prompt with keystrokes"
 fi
 
+settles=$(awk '/^## / { listed = ($0 == "## The main session settles") } listed' <<<"$docs")
+need "${policy##*/} The main session settles" "$settles" \
+    "in the worker's worktree or its own temp scratch"
+
 person=$(awk '/^## / { listed = ($0 == "## Goes to the person") } listed' <<<"$docs")
 for item in '- Folder or workspace trust prompts' '- Settings edits' \
     '- Pushes and publishing' '- New permissions' \

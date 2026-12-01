@@ -40,7 +40,7 @@ The modes differ only in who writes and what follows from it; exploring, verifyi
 | `.codex-plugin/plugin.json` | Codex plugin manifest pointing to the shared skill and Codex hooks |
 | `.agents/plugins/marketplace.json` | Codex marketplace |
 
-In full delegation, the [parent edit guard](skills/odd-flow/references/mode-full-delegation.md#parent-edit-guard) checks Claude Code `Edit`, `Write` and `NotebookEdit` calls and Codex direct local `apply_patch` calls. It does not guard `Bash` writes. Without an appended marker (for example, when the ODD Flow Orca plugin is not installed), a worker whose first prompt has neither a recognized Orca preamble nor a first-line role header is treated as the parent. The guard covers `Edit`, `Write` and `NotebookEdit` with Code Mode on or off. Code Mode REPL `write()` and `edit()` reach the hook as `Write` and `Edit`.
+In full delegation, the [parent edit guard](skills/odd-flow/references/guards.md#parent-edit-guard) checks Claude Code `Edit`, `Write` and `NotebookEdit` calls and Codex direct local `apply_patch` calls. It does not guard `Bash` writes. Without an appended marker (for example, when the ODD Flow Orca plugin is not installed), a worker whose first prompt has neither a recognized Orca preamble nor a first-line role header is treated as the parent. The guard covers `Edit`, `Write` and `NotebookEdit` with Code Mode on or off. Code Mode REPL `write()` and `edit()` reach the hook as `Write` and `Edit`.
 
 ## Compatibility
 
@@ -85,7 +85,7 @@ Verified on 2026-11-24 at `bc59916` with a scratch home and `CODEX_HOME`: the co
 
 On 2026-11-23, reinstalling odd-flow 0.1.0 with `codex plugin add odd-flow@odd-flow` refreshed its cache without a version bump. A `diff -rq --exclude=.git` against the checkout found seven differing files and a missing `tests/codex-runtime-check.sh` before reinstalling, and no differences afterward. With Codex CLI 0.171.0, SessionStart and UserPromptSubmit completed in each live `codex exec --dangerously-bypass-hook-trust` run. Asked to list the short replies under “Authorized work continuity” without using tools, the parent returned “yes”, “go ahead”, and “eso mismo”, which only the core block lists. A `# Role: write` worker wrote `hello.txt` with a single shell command, made no Orca or subagent attempt, answered `ROLE`, and had a `worker` marker.
 
-Codex uses its own `PreToolUse` manifest. In full delegation, it checks every target of a coordinator's direct local `apply_patch` call. In either mode, it checks the allowed edit surfaces of identifiable writer launches through supported native `spawn_agent` and local Orca forms. It does not enforce writer surfaces after launch or inspect shell write targets. See the [parent edit guard](skills/odd-flow/references/mode-full-delegation.md#parent-edit-guard) and [writer surface checks](skills/odd-flow/references/delegation.md#allowed-edit-surfaces).
+Codex uses its own `PreToolUse` manifest. In full delegation, it checks every target of a coordinator's direct local `apply_patch` call. In either mode, it checks the allowed edit surfaces of identifiable writer launches through supported native `spawn_agent` and local Orca forms. It does not enforce writer surfaces after launch or inspect shell write targets. See the [parent edit guard](skills/odd-flow/references/guards.md#parent-edit-guard) and [writer surface checks](skills/odd-flow/references/guards.md#writer-launch-admission).
 
 ## Install (Antigravity)
 
@@ -98,7 +98,7 @@ agy plugin install ./odd-flow
 
 For development, run `agy plugin install "$PWD"` from the checkout instead. Reinstall after changing the checkout, and review the plugin's hook in Antigravity before relying on it.
 
-If Orca workers pause for command approval, see the [Antigravity permission rules for macOS/Linux and Windows](skills/odd-flow/references/orca-dispatch.md#when-orca-wakes-you) and [Reducing permission prompts](docs/permission-prompts.md).
+If Orca workers pause for command approval, see the [Antigravity permission rules for macOS/Linux and Windows](skills/odd-flow/references/orca-antigravity.md#lifecycle-allow-rule) and [Reducing permission prompts](docs/permission-prompts.md).
 
 The package is a native Antigravity CLI plugin for `agy` 1.5.16 (https://antigravity.google/docs/build-plugins). `.antigravity-plugin/plugin.json` selects the shared `skills/odd-flow` skill, and the root `hooks.json` registers a flat `SessionStart` handler (`python3 -I ./scripts/session-start.py --runtime antigravity`), a flat `PreInvocation` handler (`scripts/prompt-submit.py --runtime antigravity`: worker marking and full-delegation reinjection on the first invocation of each turn, `invocationNum == 0`; the counter is 0-indexed in `agy` 1.5.16 and defaults to `0` when omitted) and a grouped `PreToolUse` handler (`scripts/pre-tool-use.py --runtime antigravity`: parent edit guard for the file-edit tools and writer launch admission for `run_command` and `invoke_subagent`). The hook reads the payload's `conversationId`, uses it as `ANTIGRAVITY_CONVERSATION_ID` for profile resolution (an inherited Claude or Codex id never overrides it), and returns the core block and active profile as an `injectSteps` system message.
 
@@ -168,3 +168,9 @@ For an agent without the plugin, `skills/odd-flow/scripts/init.py` can write the
 - `tests/run.sh` unsets `CLAUDE_PLUGIN_DATA` and `PLUGIN_DATA`. When you run a suite or a hook probe directly, unset them or point them at scratch: an inherited value can name another plugin's real data directory.
 - `claude plugin validate .`
 - `echo '{"source":"startup"}' | env -u CLAUDE_PLUGIN_DATA -u PLUGIN_DATA python3 -I scripts/session-start.py`
+
+## Contributing
+
+- A new instruction must answer an observed failure.
+- A rule that a hook or script can enforce goes into that hook or script, not into prompt text.
+- `tests/instruction-budget-check.sh` caps the words the main session loads.

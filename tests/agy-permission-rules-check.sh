@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -u
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd) || exit 1
-guide="$root/skills/odd-flow/references/orca-dispatch.md"
+guide="$root/skills/odd-flow/references/orca-antigravity.md"
 page="$root/docs/permission-prompts.md"
 failed=0
 

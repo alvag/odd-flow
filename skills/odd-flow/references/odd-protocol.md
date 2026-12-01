@@ -10,8 +10,7 @@ Run these steps in order on every request.
 
 ## 2. Explore
 
-- Explore proportionately, before proposing or writing.
-- Explore only for a map you need to decide or route. Never explore files that will be read anyway before the write.
+- Before proposing or writing, explore only for a map you need to decide or route. Never explore files that will be read anyway before the write.
 - Parent read budget: one parallel batch, at most 3 calls, about 10k tokens. Beyond that, the mapping trigger holds (`delegation.md`).
 
 ## 3. Resolve uncertainty
@@ -49,17 +48,12 @@ Load `tracking.md` and create the feature document before the first source write
 
 ## 6. Implement
 
-- Who writes each unit, and when a writer launches: the active mode file.
-- Test-first when a runnable deterministic test and a clear expected outcome exist: RED, GREEN with the minimum change, refactor. One RED test per requested rule; one preservation test per existing command or option the change touches; no other cases. Otherwise state the exception and run proportionate checks.
-- Differential check when the diff changes shared code that an unrequested command also uses: run that command against a base copy in `mktemp -d` and against the change; compare stdout, stderr, exit code. Any unrequested difference is a regression to fix and pin.
-- Tests assert every observable effect through the public interface. A reported bug is reproduced before it is fixed or declared working; without a deterministic test, record the exact steps and observed output, and rerun the same steps on the fix.
-- Update help text and docs when a command, option or message changes.
+- A reported bug is reproduced before it is fixed or declared working; without a deterministic test, record the exact steps and observed output, and rerun the same steps on the fix.
 - Keep scratch outside the worktree (`mktemp -d`).
 
 ## 7. Close
 
-- Report verified outcome, every failed, skipped or pending check, residual risks workers reported (the writer's `risks:` and the verifier's `advisories` and `unverified` items), and the next step. Items the writer judged missing count as residual risks, even when its `risks:` field also says `Risk: none`.
+- Report verified outcome, every failed, skipped or pending check, residual risks workers reported (the writer's `risks:` and the verifier's `advisories` and `unverified` items), and the next step. For code changes, add `Risk: item N (reason)` or `Risk: none`; when workers ran, name the profile and roles used. Items the writer judged missing count as residual risks, even when its `risks:` field also says `Risk: none`.
 - List every worker prompt the session answered (`escalation.md`).
 - Before `Risk: none`, check whether the diff changes code that unrequested behavior also uses; if so, that is item 3.
 - If `Risk:` names a high-risk item, add exactly one line: `Review: done | declined | skipped (<reason>)` (see `review.md` for meanings). With `Risk: none`, omit it.
-- A launched Orca worker is a wait event: end the turn and resume when Orca wakes you. A subagent fallback returns its report to the parent directly. Only a human decision, an explicit stop, a denial, missing consent or an exhausted limit stops the affected work; independent authorized work continues.

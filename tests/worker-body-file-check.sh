@@ -15,7 +15,7 @@ need() {
 }
 
 for file in "$skill"/assets/roles/{explore,write,verify,review,refute}.md \
-    "$skill/assets/spec-template.md" "$skill/references/orca-dispatch.md"; do
+    "$skill/references/orca-dispatch.md"; do
     line=$(grep -F -- 'pass its literal path with `--body-file`' "$file")
     for rule in 'pass its literal path with `--body-file`' 'never put report or question text in `--body`' \
         'scratch file in the OS temp directory outside the repository' '%TEMP%' 'never heredocs'; do

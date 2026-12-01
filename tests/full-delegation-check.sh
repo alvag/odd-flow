@@ -21,7 +21,7 @@ hook() { # script, payload, env...
 ctx() { python3 -I -X utf8 -c 'import json,sys; d=sys.stdin.read(); print(json.loads(d)["hookSpecificOutput"]["additionalContext"] if d.strip() else "")' | tr -d '\r'; }
 
 # --- organic keeps its expected core block and routing ---
-[[ "$(tr -d '\r' < "$S/assets/core-block.md" | shasum -a 256 | cut -d' ' -f1)" == "d4e0494f924bafa209b9b89c09b216809afe7bdfd481d5f754cc5a766350a17e" ]] \
+[[ "$(tr -d '\r' < "$S/assets/core-block.md" | shasum -a 256 | cut -d' ' -f1)" == "756ae4197f05b43432b44c8f1f9577f1b0bc25143ac116f45f116921f148b8a7" ]] \
   && ok "organic core block matches expected bytes" || ko "organic core block matches expected bytes"
 
 out=$(hook session-start.py '{"source":"startup","session_id":"s1"}' ODD_PROFILE=B | ctx)
@@ -124,13 +124,14 @@ scope='Every authorized change inside the workspace goes to a bounded writer, wh
 parent_writes='The parent writes only: scratch files outside the workspace (specs, messages, temporary indexes); `odd/tasks/*.md`; Engram; Git operations (stage, commit, merge, candidate commits); files written by `scripts/profile.py` or `scripts/init.py` after the user confirms their diff; scratch cleanup.'
 [[ "$full" == *"$parent_writes"* && "$core" == *"$parent_writes"* ]] \
   && ok "full delegation: closed parent write list in both prompts" || ko "full delegation: closed parent write list in both prompts" "missing from mode or core: $parent_writes"
-delegation=$(cat "$S/references/delegation.md")
-has "non-Git writers: shadow snapshot command" 'git --git-dir="$G/.git" --work-tree="$folder" init -q' "$delegation"
-has "non-Git writers: shadow baseline includes ignored files" 'run `add -A -f` and `commit --allow-empty -m "Writer baseline"`' "$delegation"
-has "non-Git writers: shadow status includes type changes" '` T` if its type changes (for example, if a symlink replaces the file)' "$delegation"
-has "non-Git writers: shadow candidate force-adds ignored paths" 'to the temporary index with `git add -A -f -- <paths>` because plain `git add` exits 1 for a deletion inside an ignored directory and for a new `!!` file' "$delegation"
-folders=$(sed -n '/^## Project folders without Git$/,/^## /p' "$S/references/orca-dispatch.md")
+nogit=$(cat "$S/references/no-git-folders.md")
+has "non-Git writers: shadow snapshot command" 'git --git-dir="$G/.git" --work-tree="$folder" init -q' "$nogit"
+has "non-Git writers: shadow baseline includes ignored files" 'run `add -A -f` and `commit --allow-empty -m "Writer baseline"`' "$nogit"
+has "non-Git writers: shadow status includes type changes" '` T` if its type changes (for example, if a symlink replaces the file)' "$nogit"
+has "non-Git writers: shadow candidate force-adds ignored paths" 'to the temporary index with `git add -A -f -- <paths>` because plain `git add` exits 1 for a deletion inside an ignored directory and for a new `!!` file' "$nogit"
+folders=$(sed -n '/^## Project folders without Git$/,/^## /p' "$S/references/no-git-folders.md")
 has "non-Git writers: remove only task-registered folders at close" 'At task close, if you registered the folder for this task, wait until the writer'\''s terminal is closed, then run `orca project setup-delete --setup <id> --force` using the setup whose `path` in `orca project setups --json` matches the folder'\''s real path. Leave any pre-existing entry in place.' "$folders"
+delegation=$(cat "$S/references/delegation.md")
 has "both modes: external file confirmation" 'In both modes, only the parent may write a file outside the workspace: the user must name the file, see the exact diff and confirm it before the write. Never delegate it.' "$delegation"
 organic_core=$(cat "$S/assets/core-block.md")
 [[ "$organic" == *"outside the workspace"*"confirms the exact diff"* && "$organic_core" == *"outside the workspace"*"confirms the exact diff"* ]] \
@@ -138,13 +139,13 @@ organic_core=$(cat "$S/assets/core-block.md")
 has "full delegation: the parent never edits" "never edit a file yourself" "$full"
 has "full delegation: size never decides who writes" "Task size decides tracking and risk only, never who writes." "$full"
 has "full delegation: relaunch after exhaustion" "Launch one new bounded writer with the diagnosis" "$full"
-dispatch=$(sed -n '/^## When Orca wakes you$/,/^## /p' "$S/references/orca-dispatch.md")
+dispatch=$(sed -n '/^## When Orca wakes you$/,/^## /p' "$S/references/orca-codex.md")
 grep -Eq 'Do not send a follow-up.*"delivery": "reopened".*pins are not guaranteed' <<< "$dispatch" \
   && ok "closed Codex terminal: no follow-up" || ko "closed Codex terminal: no follow-up" "reopen note or launcher caveat missing"
 grep -Eq 'never answer it for the user.*relay the screen unchanged' <<< "$dispatch" \
   && ok "trust prompt stays with user" || ko "trust prompt stays with user" "trust rule missing"
-grep -Eq 'closed Codex writer terminal.*orca-dispatch\.md#when-orca-wakes-you.*relaunch counts as the correction' <<< "$full" \
-  && ok "mode file points to closed-terminal exception" || ko "mode file points to closed-terminal exception" "mode file contradicts orca-dispatch reopen rule"
+grep -Eq 'closed Codex writer terminal.*orca-codex\.md#when-orca-wakes-you.*relaunch counts as the correction' <<< "$full" \
+  && ok "mode file points to closed-terminal exception" || ko "mode file points to closed-terminal exception" "mode file contradicts orca-codex reopen rule"
 has "full delegation: no new worker per fix" "never a new worker per fix" "$full"
 has "full delegation: how to switch back" "/odd-flow --mode organic" "$full"
 has "organic: how to switch" "/odd-flow --mode full-delegation" "$organic"

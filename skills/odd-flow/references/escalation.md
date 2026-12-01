@@ -1,14 +1,14 @@
 # Escalation
 
-The main session settles operational matters itself, under this policy. The person decides what [Goes to the person](#goes-to-the-person) lists.
+The main session settles operational matters; the person decides what [Goes to the person](#goes-to-the-person) lists.
 
 ## The main session settles
 
-- A worker's permission prompt for a command that fits the worker's spec and stays in the worker's worktree or its own temp scratch ([Worker permission prompts](#worker-permission-prompts)).
+- [Worker permission prompts](#worker-permission-prompts) for commands that fit the worker's spec and stay in the worker's worktree or its own temp scratch.
 - Tooling hiccups and retries, within the [correction bounds](delegation.md#correction-bounds).
-- Which checks run: the ones odd-flow's own rules call for ([delegation.md](delegation.md), [review.md](review.md)).
-- A worker question that the spec or the user's instructions answer.
-- An added surface path that serves the authorized objective ([Allowed edit surfaces](delegation.md#allowed-edit-surfaces)).
+- Which checks run, as odd-flow's rules say ([delegation.md](delegation.md), [review.md](review.md)).
+- A worker question the spec or the user's instructions answer.
+- An added [surface path](delegation.md#allowed-edit-surfaces) that serves the authorized objective.
 
 ## Goes to the person
 
@@ -31,8 +31,8 @@ Waiting on the person stops only the work that needs the answer.
 
 Answer a permission prompt only with Orca's `approve` or `deny`; never send keystrokes to the worker's pane.
 
-1. **Detect.** Orca wakes the session with an escalation that carries `stopReason=needs-input`. `ORCA agent list --state waiting` and `ORCA agent list --state blocked` list waiting agents; check both, because the state depends on the agent.
-2. **Read** the tool and the exact command from the escalation, and its `approval.approvalId`. Without an approval id, `approve` and `deny` do not apply: the escalation says that only a person can answer, in the worker's terminal (observed for Antigravity). Tell the person which worker waits, the command and why, and carry on with other work.
+1. **Detect.** An escalation carries `stopReason=needs-input`. Check both `ORCA agent list --state waiting` and `--state blocked`: the state depends on the agent.
+2. **Read** the tool, the exact command and `approval.approvalId` from the escalation. Without an approval id (observed for Antigravity), only a person can answer, in the worker's terminal: tell the person which worker waits, the command and why, and carry on with other work.
 3. **Decide** by the two lists above:
    - A command the main session settles: approve it.
    - A command outside the worker's spec or the brief's scope: deny it and say what to do instead. If the work cannot finish without it, ask the person.
@@ -43,9 +43,7 @@ Answer a permission prompt only with Orca's `approve` or `deny`; never send keys
 
    `ORCA orchestration deny --environment local --dispatch <dispatch_id> --prompt <approvalId> --reason "<what to do instead>"`
 
-   According to the command help, Orca picks the prompt's allow-once or refuse-once option, never a standing rule. The person still sees Allow and Deny, and the first answer wins.
-5. **A refused approve.** `approve` works only while the Orca setting "Let coordinators approve worker permission prompts" is on (Orca settings, on the machine running the worker). That setting is the person's switch for this; `deny` does not need it. When it is off, or the prompt is one only a person may approve, `approve` returns `approval_requires_person`. Then tell the person which worker waits, the command and why, and carry on with other work.
-6. **After a deny**, read the worker's next message or screen before acting again. In the live checks the deny took effect but the command printed `approval_not_open`. Never retry it blindly.
+   Orca picks allow-once or refuse-once, never a standing rule; the person still sees the prompt, and the first answer wins.
+5. **A refused approve.** `approve` needs the person's Orca setting "Let coordinators approve worker permission prompts" on the worker's machine; `deny` does not. With it off, or on a person-only prompt, `approve` returns `approval_requires_person`: tell the person as in step 2.
+6. **After a deny**, read the worker's next message or screen before acting again: the command can print `approval_not_open` although the deny took effect. Never retry it blindly.
 7. **Record** each prompt you answer (worker, command, approve or deny, reason) for the close report.
-
-Verification scope (Orca 1.4.284, 2026-11-30): `approve` and `deny` were verified with a Claude Code worker on macOS, including the refusal with the setting off; the refusal of a person-only prompt comes from the command help. Antigravity escalations (`agy` 1.5.20, macOS) carried no approval id. Codex prompts were not probed. Windows is unverified.

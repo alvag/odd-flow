@@ -1,6 +1,6 @@
 # Delegation triggers
 
-Who writes, and the writer triggers, are the active mode file's rule (`mode-organic.md` or `mode-full-delegation.md`, named by the `mode:` line of `profile.py show`). The triggers below hold in both modes. Each is mandatory only when its condition truly holds; record the reason in one line before launching.
+Who writes, and the writer triggers, are the active mode file's rule. The triggers below hold in both modes; each is mandatory only when its condition truly holds, with the reason recorded in one line before launching.
 
 | Trigger | Condition | Role |
 |---|---|---|
@@ -9,7 +9,7 @@ Who writes, and the writer triggers, are the active mode file's rule (`mode-orga
 | Review | The user asks for review (ordinary or dual), or verification passed on a change that names a high-risk item | `review`, `refute`; dual also uses `review-second` |
 | Named agent | The user explicitly asks for another agent ("have Codex check this") | role that matches the request |
 
-A trigger names a role, not a runtime. Outside an Orca terminal the role runs as `orca-dispatch.md` (Without Orca) and the active mode file say; a trigger never stops the work because Orca is missing.
+A trigger names a role, not a runtime; it never stops the work because Orca is missing.
 
 ## Units
 
@@ -28,37 +28,15 @@ Every `write` launch carries `## Allowed edit surfaces`:
 - pre-existing untracked targets listed explicitly; directories for new files only when the task needs them;
 - nothing wider than the task.
 
-A writer that needs another path returns it with a reason. Add it yourself when it serves the authorized objective; ask the user only for new scope, another repository or a destructive operation. Parallel writers in one worktree must have disjoint surfaces; units that need the same file run in order or in separate worktrees.
+A writer that needs another path returns it with a reason. Add it yourself when it serves the authorized objective; ask the user only for new scope, another repository or a destructive operation. Parallel writers in one worktree must have disjoint surfaces; units that need the same file run in order or in separate worktrees. In Claude Code auto mode, a path mailed to a running writer can still be denied; launch a new writer whose spec lists it.
 
-In Claude Code auto mode, when you add a path to a running writer's surface by mail, the writer's edit to that path can be denied as an unwanted action. Launch a new writer with the path in its spec's `## Allowed edit surfaces` instead.
+A hook checks the surface at [supported writer launches](guards.md#writer-launch-admission) in either mode, not what the writer later edits. Where no supported hook runs, the rule is prompt-only; check a spec with `python3 -I skills/odd-flow/scripts/surface.py check <spec-file>` from the plugin root. After each writer returns, compare `git diff --name-only` (or, without Git, the [shadow status](no-git-folders.md#shadow-snapshots)) against its surface and reject out-of-surface edits.
 
-In Claude Code, Codex and Antigravity, `PreToolUse` checks that the surface is present and well-formed for supported writer launches, in either mode. It recognizes a writer by the `# Role: write` brief, not by the selected model or native agent type. For Codex 0.171.0, it checks native `spawn_agent` plaintext `message` and v1 text in `items`, and literal local Orca `task-create` and `worker-start` specs in `Bash`. Relative literal `--spec-file` paths use the hook's reported cwd. A `worker-start --task` references an existing task and does not recheck its spec. In Antigravity 1.5.16, it checks literal local Orca specs in `run_command` (`CommandLine`) and the `invoke_subagent` `Prompt` the same way, in either mode.
-
-The Codex launch check cannot validate opaque native payloads, non-text briefs, remote spec paths, or launches that do not reach these hooks. It does not evaluate shell expressions to recover a spec. Where no supported hook runs, the rule is prompt-only. To check a spec manually, run `python3 -I skills/odd-flow/scripts/surface.py check <spec-file>` from the plugin root. The launch check does not constrain what the writer edits; the agent-config guard on agent hook and settings files is described below. After each writer returns, compare `git diff --name-only` (or the shadow status below) against its surface and reject out-of-surface edits.
-
-The separate [parent edit guard](mode-full-delegation.md#parent-edit-guard) checks `Edit`, `Write` and `NotebookEdit` in Claude Code full delegation, direct `apply_patch` in Codex full delegation and the Antigravity file-edit tools in full delegation. Neither guard covers `Bash` writes. See that section for how Claude Code Mode edits reach the guard and when an unrecognized Orca preamble leaves a worker classified as the parent.
-
-Workers may not edit agent hook and settings files by default. On the same edit tools, in either mode, `PreToolUse` denies a marked worker or native subagent these workspace paths, at any depth and in any letter case:
-
-- Claude Code: `.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json` and anything under `.claude/hooks/`, `.claude/agents/`, `.claude/skills/` or `.claude/commands/`;
-- Codex: `.codex/config.toml`, `.codex/hooks.json` and anything under `.codex/rules/`, `.codex/hooks/` or `.codex/agents/`;
-- Antigravity, under `.agents`, `.agent`, `_agents` or `_agent`: `hooks.json`, `mcp_config.json`, `plugins.json`, `skills.json`, `agents.json`, anything under `agents/` and anything inside a `plugins/<name>/` folder.
-
-A writer may write one only when its spec names that exact file under `## Allowed edit surfaces`; a glob, a directory or the repository root does not count. The main session names the file only when the person's request covers that change. The hook snapshots those names from the worker's first prompt, so a later prompt cannot add one, and an entry that resolves outside the worktree is ignored. Native subagents get no exception. Writes through `Bash` or `run_command` are not covered.
+The edit tools deny workers and native subagents the [agent hook and settings files](guards.md#worker-agent-config-guard), in either mode. A writer may write one only when its first prompt names that exact file under `## Allowed edit surfaces` (not a glob, directory or root); name it only when the person's request covers that change. Native subagents get no exception. `Bash` and `run_command` writes are not covered.
 
 ## Files outside the workspace
 
 In both modes, only the parent may write a file outside the workspace: the user must name the file, see the exact diff and confirm it before the write. Never delegate it. The workspace root is the Git top level, or the session's project directory without Git. Surfaces are workspace-relative; the surface parser rejects absolute and `~` paths by design. An auto-approved Codex escalation can allow a write outside the workspace, but it does not satisfy the user's exact-diff confirmation requirement.
-
-## Shadow snapshots
-
-In either mode, before launching a writer for a project folder without Git, set `folder` to its real path and create `G=$(mktemp -d)` outside the folder. Run `git --git-dir="$G/.git" --work-tree="$folder" init -q`, then with the same Git options run `add -A -f` and `commit --allow-empty -m "Writer baseline"` (add `-c user.name=... -c user.email=...` before `commit` if identity is missing). Use that commit as the writer's base.
-
-The forced baseline hashes and stores every ignored file, including dependency and build files, which can be slow and take up substantial space; it also copies ignored secrets such as `.env` into the scratch Git directory that the parent removes at close.
-
-A folder containing nested Git repositories is out of scope for shadow checks; dispatch each nested repository as its own Git workspace.
-
-On return, compare `git --git-dir="$G/.git" --work-tree="$folder" status --porcelain --untracked-files=all --ignored` with the writer's surface; every listed path counts against the surface. A file ignored at baseline now shows as ` M` if modified, ` D` if deleted, or ` T` if its type changes (for example, if a symlink replaces the file); `!!` lists only ignored files created after the baseline. Build the candidate commit as below with the same Git options; for a shadow candidate, the parent adds the writer's paths to the temporary index with `git add -A -f -- <paths>` because plain `git add` exits 1 for a deletion inside an ignored directory and for a new `!!` file. Give `verify` the shadow Git directory with both commit pins. The parent removes `G` at close.
 
 ## What the parent passes
 

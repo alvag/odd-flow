@@ -1,6 +1,6 @@
 # <Feature title>
 
-Objective: <one line>. Branch: `<branch>`. Delivery: `ask-on-risk`. Runner: `<test command>`.
+Objective: <one line>. Branch: `<branch>`. Runner: `<test command>`.
 Profile: `<profile name or none>`.
 
 ## Specs

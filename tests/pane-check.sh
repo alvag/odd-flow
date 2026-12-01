@@ -750,7 +750,7 @@ out=$(grep -F -- "$per_launch_rule" "$ROOT/skills/odd-flow/references/orca-dispa
 expect "dispatch guide requires fresh placement on every launch" 0 "$ec" "$per_launch_rule"
 
 create_recovery_rule='**Create:** Run `ORCA terminal list --worktree current --limit 1000 --json`.'
-out=$(grep -F -- "$create_recovery_rule" "$ROOT/skills/odd-flow/references/orca-dispatch.md"); ec=$?
+out=$(grep -F -- "$create_recovery_rule" "$ROOT/skills/odd-flow/references/orca-recovery.md"); ec=$?
 expect "dispatch guide requests 1000 terminals for create recovery" 0 "$ec" "$create_recovery_rule"
 
 role_rule='Pass the unit’s own role to `--role`; never hardcode a role in a reused helper or loop.'
