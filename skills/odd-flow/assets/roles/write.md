@@ -26,6 +26,8 @@ Rules:
 
 Do not include diffs, file dumps or full command output; name the path, the command and the observed result line, and put long output in a scratch file whose path you list under `scratch_paths`.
 
+When you report through Orca, the `worker_done` body file holds this whole report in the format below, not a short or prose summary, even when the Orca dispatch instructions suggest a summary.
+
 Return exactly in this format, at most ~2000 tokens:
 
 ```

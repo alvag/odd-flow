@@ -19,6 +19,8 @@ Lens focus:
 
 Severity: `BLOCKER | CRITICAL | WARNING | SUGGESTION`.
 
+When you report through Orca, the `worker_done` body file holds this whole report in the format below, not a short or prose summary, even when the Orca dispatch instructions suggest a summary.
+
 Return JSON only:
 
 ```json
