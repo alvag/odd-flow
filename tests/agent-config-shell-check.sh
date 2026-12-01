@@ -217,6 +217,49 @@ if [[ "$symlinks" == 1 ]]; then
   ln -sf "../src/app.py" "$W8/.agents/hooks.json"
   run_check "$T/spec-everyday.md" "$T/snap_sym.json" "$D_SYM" "$W8"
   expect is_exit1_with '.agents/hooks.json'
+
+  label='new .claude directory symlink exposing settings.json is flagged (exit 1)'
+  W9="$T/w9"
+  mkdir -p "$W9"
+  run_snapshot "$W9" "$T/snap_w9.json"
+  D_W9=$(out_clean)
+  mkdir -p "$W9/cfg"
+  printf '{"hooks":1}\n' >"$W9/cfg/settings.json"
+  ln -s cfg "$W9/.claude"
+  run_check "$T/spec-everyday.md" "$T/snap_w9.json" "$D_W9" "$W9"
+  expect is_exit1_with '.claude'
+
+  label='new .agents directory symlink exposing hooks.json is flagged (exit 1)'
+  W10="$T/w10"
+  mkdir -p "$W10"
+  run_snapshot "$W10" "$T/snap_w10.json"
+  D_W10=$(out_clean)
+  mkdir -p "$W10/cfg"
+  printf '{"hooks":[]}\n' >"$W10/cfg/hooks.json"
+  ln -s cfg "$W10/.agents"
+  run_check "$T/spec-everyday.md" "$T/snap_w10.json" "$D_W10" "$W10"
+  expect is_exit1_with '.agents'
+
+  label='new nested sub/.claude directory symlink is flagged (exit 1)'
+  W11="$T/w11"
+  mkdir -p "$W11/sub"
+  run_snapshot "$W11" "$T/snap_w11.json"
+  D_W11=$(out_clean)
+  mkdir -p "$W11/cfg"
+  printf '{"hooks":1}\n' >"$W11/cfg/settings.json"
+  ln -s ../cfg "$W11/sub/.claude"
+  run_check "$T/spec-everyday.md" "$T/snap_w11.json" "$D_W11" "$W11"
+  expect is_exit1_with 'sub/.claude'
+
+  label='new ordinary symlink node_modules/.bin/tool is not flagged (exit 0)'
+  W12="$T/w12"
+  mkdir -p "$W12"
+  run_snapshot "$W12" "$T/snap_w12.json"
+  D_W12=$(out_clean)
+  mkdir -p "$W12/node_modules/.bin" "$W12/node_modules/x"
+  ln -s ../x "$W12/node_modules/.bin/tool"
+  run_check "$T/spec-everyday.md" "$T/snap_w12.json" "$D_W12" "$W12"
+  expect is_exit0_empty
 fi
 
 label='exact file grant in spec allows modification (exit 0)'

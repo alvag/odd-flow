@@ -32,6 +32,8 @@ AGENT_CONFIG_PATTERNS = (
     r"(?:(?:hooks|mcp_config|plugins|skills|agents)\.json\Z|agents/|plugins/[^/]+/)",
 )
 AGENT_CONFIG = re.compile(rf"(?:\A|/)(?:{'|'.join(AGENT_CONFIG_PATTERNS)})")
+# Customization root folder names matched by AGENT_CONFIG_PATTERNS; keep both in sync.
+AGENT_CONFIG_ROOTS = frozenset({".claude", ".codex", ".agents", ".agent", "_agents", "_agent"})
 SNAPSHOT_VERSION = 1
 SNAPSHOT_TYPES = frozenset({"file", "symlink", "other"})
 HEX_SHA256 = re.compile(r"[0-9a-f]{64}\Z")
@@ -169,7 +171,8 @@ def scan_agent_config(root):
             except OSError as exc:
                 raise SurfaceError(f"cannot inspect {rel_posix!r}: {exc}") from exc
             if is_link:
-                if AGENT_CONFIG.search(rel_posix.casefold()):
+                folded = rel_posix.casefold()
+                if AGENT_CONFIG.search(folded) or any(part in AGENT_CONFIG_ROOTS for part in folded.split("/")):
                     try:
                         target = os.readlink(entry.path)
                     except OSError as exc:
