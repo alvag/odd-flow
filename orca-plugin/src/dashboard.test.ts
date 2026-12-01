@@ -1,14 +1,14 @@
 import { test } from 'node:test'
 import { assert } from 'orca/testing'
 import {
-  attentionItems, currentWork, featureOwners, hiddenDashboardWork, parseFeatureDoc, parseGit, parseOrcaTime, selectFeatureDoc, workerRows
+  attentionItems, featureOwners, hiddenDashboardWork, parseFeatureDoc, parseOrcaTime, selectFeatureDoc, workerRows
 } from './dashboard'
 import type { RawDispatch, RawTask } from './dashboard'
 import type { Agent } from './protocol'
 
 const created = '2026-11-25 15:56:54'
 const completed = '2026-11-25T16:00:15.238Z'
-const noneHidden = { runs: new Set<string>(), openRuns: new Set<string>(), activeTaskIds: new Set<string>() }
+const noneHidden = { runs: new Set<string>(), activeTaskIds: new Set<string>() }
 const header = '# Orca profile and mode panel plugin\n\nObjective: control profiles. Branch: `feat/orca-profile-plugin`.\n'
 const table = [
   '## Tasks',
@@ -147,27 +147,6 @@ test('orders active workers first then newest', () => {
   ])
 })
 
-test("builds current work from the coordinator's newest run", () => {
-  const result = currentWork([
-    { id: 'newest-overall', objective: 'Other work', created_at: '2026-11-25T16:30:00Z' },
-    { id: 'old', objective: 'Old work', created_at: '2026-11-25T15:00:00Z', coordinator_handle: 'coordinator' },
-    { id: 'run', objective: 'Current work', created_at: '2026-11-25T15:30:00Z', coordinator_handle: 'coordinator' }
-  ], [
-    task('old-result', { run_id: 'old', status: 'completed', result: '{"subject":"Other run"}', completed_at: completed }),
-    task('first', { status: 'completed', completed_at: '2026-11-25T15:58:00Z', result: '{"subject":"First result"}' }),
-    task('last', { status: 'completed', completed_at: completed, result: '{"subject":"Latest result","spec":"Not panel data"}' })
-  ], 'coordinator', noneHidden)
-  assert.deepEqual(result, {
-    objective: 'Current work',
-    startedAt: Date.parse('2026-11-25T15:30:00Z'),
-    tasks: [
-      { title: 'Task first', status: 'completed', startedAt: Date.UTC(2026, 10, 25, 15, 56, 54), endedAt: Date.parse('2026-11-25T15:58:00Z') },
-      { title: 'Task last', status: 'completed', startedAt: Date.UTC(2026, 10, 25, 15, 56, 54), endedAt: Date.parse(completed) }
-    ],
-    lastResult: { title: 'Task last', subject: 'Latest result' }
-  })
-})
-
 const stale = '2026-11-25T15:00:00Z'
 const cutoff = Date.parse(completed)
 const now = cutoff + 12 * 60 * 60 * 1000
@@ -175,27 +154,6 @@ const now = cutoff + 12 * 60 * 60 * 1000
 function run(id: string, created_at = stale) {
   return { id, objective: id, coordinator_handle: 'coordinator', created_at }
 }
-
-test('selects the newest visible run, ignoring bookkeeping updates to stale finished runs', () => {
-  const staleRun = { ...run('stale'), updated_at: new Date(now).toISOString() }
-  const olderOpenRun = run('older-open', '2026-11-25T14:00:00Z')
-  const runs = [staleRun, olderOpenRun]
-  const tasks = [
-    task('finished', { run_id: 'stale', status: 'completed', created_at: stale, completed_at: stale }),
-    task('open', { run_id: 'older-open', status: 'dispatched' })
-  ]
-  const dispatches = [dispatch('finished', { state: 'succeeded' })]
-  const hidden = hiddenDashboardWork(runs, tasks, dispatches, now)
-  assert.equal(currentWork(runs, tasks, 'coordinator', hidden)?.objective, 'older-open')
-  assert.equal(currentWork([staleRun], tasks, 'coordinator', hidden), null)
-})
-
-test('keeps an old run with an unfinished ready task and no dispatch in Current work', () => {
-  const runs = [run('old')]
-  const tasks = [task('queued', { run_id: 'old', status: 'ready', created_at: stale, completed_at: null })]
-  const hidden = hiddenDashboardWork(runs, tasks, [], now)
-  assert.equal(currentWork(runs, tasks, 'coordinator', hidden)?.objective, 'old')
-})
 
 test('keeps runs with unfinished tasks, active dispatches or activity at the cutoff', () => {
   const runs = ['dispatched', 'active-dispatch', 'task-ended'].map((id) => run(id))
@@ -244,12 +202,6 @@ test('raises attention for a blocked coordinator and blocked active workers only
     { label: 'Task active — codex/gpt-6-luna', since: 123 }
   ])
   assert.deepEqual(attentionItems(agent('coordinator', 'waiting'), workers), alerts.slice(1))
-})
-
-test('parses git summary', () => {
-  assert.deepEqual(parseGit('main\n', ' M one\n?? two\nR  old -> three\n', 'a1b2345\x001764087654\n'), {
-    branch: 'main', changedFiles: 3, lastCommit: { hash: 'a1b2345', at: 1764087654000 }
-  })
 })
 
 test('treats stopped, abandoned and unsupervised dispatches as finished', () => {

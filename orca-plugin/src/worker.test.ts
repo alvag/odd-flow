@@ -1760,7 +1760,7 @@ const runListArgv = ['orchestration', 'run-list', '--environment', 'local', '--j
 const taskSpecMarker = 'private-task-spec-not-for-the-panel'
 
 async function dashboardFixture(
-  root: string | null, { failGit = false, matchWorkspace = true, finished = false } = {}
+  root: string | null, { matchWorkspace = true, finished = false } = {}
 ) {
   const started = finished ? '2020-11-25T16:00:00Z' : '2026-11-25T16:00:00Z'
   const timestamp = Date.parse(started)
@@ -1805,10 +1805,8 @@ async function dashboardFixture(
         }] })
       }
       assert.equal(executable, 'git')
-      assert.deepEqual(argv.slice(0, 2), ['-C', root])
-      if (argv.includes('branch')) return { stdout: 'feature/dashboard\n', stderr: '' }
-      if (failGit) throw new Error('git status failed')
-      return { stdout: argv.includes('status') ? ' M changed\n' : 'abc123\x001764086400\n', stderr: '' }
+      assert.deepEqual(argv, ['-C', root, 'branch', '--show-current'])
+      return { stdout: 'feature/dashboard\n', stderr: '' }
     }
   }, {
     'agents.list': { agents },
@@ -1839,17 +1837,12 @@ test('attaches a dashboard per coordinator', async (t) => {
     assert.equal(dashboard?.terminalId, 'codex')
     assert.equal(dashboard?.feature?.path, 'odd/tasks/dashboard.md')
     assert.deepEqual(dashboard?.feature?.tasks, [{ id: 'T2', work: 'Gather sources', status: 'in_progress' }])
-    assert.equal(dashboard?.current, null)
-    assert.equal(dashboard?.git?.changedFiles, 1)
-    assert.equal(dashboard?.git?.lastCommit?.hash, 'abc123')
-    assert.deepEqual(dashboard?.workers.map(({ title, agent, needsYou }) => [title, agent, needsYou]),
-      [['Gather data', 'codex/gpt-6-luna', true]])
     assert.deepEqual(dashboard?.attention, [
       { label: 'This session is blocked', since: timestamp },
       { label: 'Gather data — codex/gpt-6-luna', since: timestamp }
     ])
     assert.deepEqual(dashboard?.errors, {})
-    assert.deepEqual(state.dashboards?.claude.workers, [])
+    assert.deepEqual(state.dashboards?.claude.attention, [])
     assert.deepEqual(calls.filter((argv) => argv[1] === 'worker-list' && argv.includes('--run')), [
       [...workerListArgv.slice(0, 4), '--run', 'removed', '--json'],
       [...workerListArgv.slice(0, 4), '--run', 'run-1', '--json']
@@ -1860,43 +1853,48 @@ test('attaches a dashboard per coordinator', async (t) => {
 })
 
 test('keeps other sections when one source fails', async (t) => {
-  const { worker } = await dashboardFixture(await temp(t), { failGit: true, matchWorkspace: false })
+  const root = await temp(t)
+  await mkdir(join(root, 'odd'), { recursive: true })
+  await writeFile(join(root, 'odd/tasks'), 'not a directory')
+  const { worker, timestamp } = await dashboardFixture(root, { matchWorkspace: false })
   try {
     const { dashboards } = await worker.request('state')
-    assert.ok(dashboards?.codex.errors.git, 'git error should be reported')
+    assert.ok(dashboards?.codex.errors.feature, 'feature error should be reported')
     assert.equal(dashboards?.codex.errors.workspace, undefined)
-    assert.equal(dashboards?.codex.git, null)
-    assert.equal(dashboards?.codex.current?.objective, 'Build dashboard')
-    assert.equal(dashboards?.codex.current?.tasks[0].title, 'Gather data')
-    assert.equal(dashboards?.codex.workers[0].title, 'Gather data')
+    assert.equal(dashboards?.codex.feature, null)
+    assert.deepEqual(dashboards?.codex.attention, [
+      { label: 'This session is blocked', since: timestamp },
+      { label: 'Gather data — codex/gpt-6-luna', since: timestamp }
+    ])
   } finally {
     await worker.deactivate()
   }
 })
 
-test('keeps the Git summary when only a hidden worker supplies the workspace path', async (t) => {
+test('finds the workspace path for feature tasks when only a hidden worker supplies it', async (t) => {
   const root = await temp(t)
+  const doc = await scriptAt(join(root, 'odd/tasks/dashboard.md'))
+  await writeFile(doc, '# Dashboard\n\nBranch: `feature/dashboard`\n\n## Tasks\n| ID | Work | Status |\n| --- | --- | --- |\n| T1 | Gather sources | done |\n')
   const { worker } = await dashboardFixture(root, { matchWorkspace: false, finished: true })
   try {
     const { dashboards } = await worker.request('state')
-    assert.deepEqual(dashboards?.codex.workers, [])
-    assert.equal(dashboards?.codex.current, null)
     assert.equal(dashboards?.codex.errors.workspace, undefined)
-    assert.equal(dashboards?.codex.git?.lastCommit?.hash, 'abc123')
+    assert.equal(dashboards?.codex.feature?.path, 'odd/tasks/dashboard.md')
   } finally {
     await worker.deactivate()
   }
 })
 
-test('hides tasks and git when the workspace path is unknown', async () => {
-  const { worker, calls } = await dashboardFixture(null)
+test('hides feature tasks when the workspace path is unknown', async () => {
+  const { worker, calls, timestamp } = await dashboardFixture(null)
   try {
     const { dashboards } = await worker.request('state')
     assert.ok(dashboards?.codex.errors.workspace, 'workspace error should be reported')
     assert.equal(dashboards?.codex.feature, null)
-    assert.equal(dashboards?.codex.current, null)
-    assert.equal(dashboards?.codex.git, null)
-    assert.equal(dashboards?.codex.workers[0].title, 'Gather data')
+    assert.deepEqual(dashboards?.codex.attention, [
+      { label: 'This session is blocked', since: timestamp },
+      { label: 'Gather data — codex/gpt-6-luna', since: timestamp }
+    ])
     assert.equal(calls.some((argv) => argv[0] === '-C'), false)
   } finally {
     await worker.deactivate()
@@ -1907,7 +1905,7 @@ test('never sends task specs to the panel', async (t) => {
   const { worker } = await dashboardFixture(await temp(t))
   try {
     const state = await worker.request('state')
-    assert.equal(state.dashboards?.codex.workers[0].title, 'Gather data')
+    assert.equal(state.dashboards?.codex.attention[1]?.label, 'Gather data — codex/gpt-6-luna')
     assert.equal(JSON.stringify(state).includes(taskSpecMarker), false)
     assert.equal(JSON.stringify(state).includes('"spec":'), false)
     assert.equal(worker.logs.some((line) => line.includes(taskSpecMarker)), false)
@@ -1924,7 +1922,7 @@ test('assigns a cited feature doc only to its owning session while keeping specs
   const worker = await fixture({ profileScript: currentScript }, [agent('codex'), agent('claude')], {
     runExecutable: async (executable, argv) => {
       if (executable === 'git') {
-        return { stdout: argv.includes('branch') ? 'feature/dashboard\n' : argv.includes('status') ? '' : 'abc123\x001764086400\n', stderr: '' }
+        return { stdout: 'feature/dashboard\n', stderr: '' }
       }
       if (argv[1] === 'worker-list' && !argv.includes('--run')) return cliOk({ workers: [] })
       if (argv[1] === 'run-list') {
@@ -1967,7 +1965,6 @@ test('assigns a cited feature doc only to its owning session while keeping specs
     const state = await worker.request('state')
     assert.equal(state.dashboards?.codex.feature?.path, 'odd/tasks/dashboard.md')
     assert.equal(state.dashboards?.claude.feature, null)
-    assert.equal(state.dashboards?.claude.current?.objective, 'Research work')
     assert.equal(JSON.stringify(state).includes(taskSpecMarker), false)
     assert.equal(JSON.stringify(state).includes('"spec":'), false)
   } finally {
@@ -1975,7 +1972,7 @@ test('assigns a cited feature doc only to its owning session while keeping specs
   }
 })
 
-test('reloads dashboard workers across repeated state requests and cached older runs', async (t) => {
+test('reloads dashboard runs across repeated state requests and cached older runs', async (t) => {
   const root = await temp(t)
   const started = new Date().toISOString()
   const runs = Array.from({ length: 10 }, (_, index) => ({
@@ -1988,7 +1985,7 @@ test('reloads dashboard workers across repeated state requests and cached older 
   const worker = await fixture({ profileScript: currentScript }, [agent('codex')], {
     runExecutable: async (executable, argv) => {
       if (executable === 'git') {
-        return { stdout: argv.includes('branch') ? 'feature/dashboard\n' : argv.includes('status') ? '' : 'abc123\x001764086400\n', stderr: '' }
+        return { stdout: 'feature/dashboard\n', stderr: '' }
       }
       if (argv[1] === 'worker-list' && !argv.includes('--run')) {
         return cliOk({ workers: [{ dispatchId: 'd_0', terminal: 't_0', state: 'succeeded', liveness: 'unverifiable' }], nextCursor: null })
@@ -2000,21 +1997,25 @@ test('reloads dashboard workers across repeated state requests and cached older 
         return cliOk({ runs: all, nextCursor: null })
       }
       const run = argv[argv.indexOf('--run') + 1]
+      const needsAttention = run === 'run_0' || run === 'run_new'
       if (argv[1] === 'task-list') {
         return cliOk({
           runId: run,
           tasks: [{
             id: `task_${run}`, parent_id: null, created_by_terminal_handle: 'codex',
             task_title: `Task ${run}`, display_name: `Task ${run}`, spec: taskSpecMarker,
-            status: 'completed', created_at: started, completed_at: started, run_id: run, result: null
+            status: needsAttention ? 'dispatched' : 'completed', created_at: started,
+            completed_at: needsAttention ? null : started, run_id: run, result: null
           }]
         })
       }
       return cliOk({
         workers: [{
-          dispatchId: `ctx_${run}`, taskId: `task_${run}`, state: 'succeeded', liveness: 'unverifiable',
-          terminal: 't_0', terminalState: 'retained', workspace: `ws::${root}`, host: 'local',
-          attention: ['unverifiable']
+          dispatchId: `ctx_${run}`, taskId: `task_${run}`,
+          state: needsAttention ? 'running' : 'succeeded',
+          liveness: 'unverifiable',
+          terminal: `t_${run}`, terminalState: 'retained', workspace: `ws::${root}`, host: 'local',
+          attention: [needsAttention ? 'input' : 'unverifiable']
         }],
         scope: { run, source: 'flag' }
       })
@@ -2030,12 +2031,12 @@ test('reloads dashboard workers across repeated state requests and cached older 
   try {
     const first = await worker.request('state')
     assert.deepEqual(first.dashboards?.codex.errors, {})
-    assert.equal(first.dashboards?.codex.workers.length, 10)
+    assert.deepEqual(first.dashboards?.codex.attention.map(({ label }) => label), ['Task run_0'])
 
     includeNewRun = true
     const second = await worker.request('state')
     assert.deepEqual(second.dashboards?.codex.errors, {})
-    assert.equal(second.dashboards?.codex.workers.length, 11)
+    assert.deepEqual(second.dashboards?.codex.attention.map(({ label }) => label), ['Task run_new', 'Task run_0'])
   } finally {
     await worker.deactivate()
   }
@@ -2045,27 +2046,36 @@ test('names the failing command and reason in dashboard workers error without pr
   const root = await temp(t)
   const started = '2026-11-25T16:00:00Z'
   const sessionUuid = '12345678-1234-1234-1234-1234567890ab'
-  const worker = await fixture({ profileScript: currentScript }, [agent('codex')], {
+  let failRunList = false
+  const worker = await fixture({ profileScript: currentScript }, [agent('codex'), agent('claude')], {
     runExecutable: async (executable, argv) => {
       if (executable === 'git') {
-        return { stdout: argv.includes('branch') ? 'feature/dashboard\n' : argv.includes('status') ? '' : 'abc123\x001764086400\n', stderr: '' }
+        return { stdout: 'feature/dashboard\n', stderr: '' }
       }
       if (argv[1] === 'worker-list' && !argv.includes('--run')) {
         return cliOk({ workers: [] })
       }
       if (argv[1] === 'run-list') {
-        return cliOk({ runs: [{ id: 'run_1', objective: 'Build', coordinator_handle: 'codex', created_at: started }] })
+        if (failRunList) throw new Error(`run-list failed for ${sessionUuid}`)
+        return cliOk({ runs: [
+          { id: 'run_1', objective: 'Build', coordinator_handle: 'codex', created_at: started },
+          { id: 'run_2', objective: 'Other', coordinator_handle: 'claude', created_at: started }
+        ] })
       }
-      if (argv[1] === 'task-list') {
+      const run = argv[argv.indexOf('--run') + 1]
+      if (argv[1] === 'task-list' && run === 'run_1') {
         throw Object.assign(new Error('ignored'), {
           stderr: `boom on task_deadbeef\nfor session ${sessionUuid} ` + 'x'.repeat(200)
         })
       }
-      return cliOk({ workers: [], scope: { run: 'run_1', source: 'flag' } })
+      if (argv[1] === 'task-list') {
+        return cliOk({ tasks: [], runId: run })
+      }
+      return cliOk({ workers: [], scope: { run, source: 'flag' } })
     }
   }, {
-    'agents.list': { agents: [agent('codex')] },
-    'workspace.readContext': { workspaceId: 'focus', branch: 'feature/dashboard', displayName: 'Dashboard', terminals: [{ id: 'codex' }] },
+    'agents.list': { agents: [agent('codex'), agent('claude')] },
+    'workspace.readContext': { workspaceId: 'focus', branch: 'feature/dashboard', displayName: 'Dashboard', terminals: [{ id: 'codex' }, { id: 'claude' }] },
     'workspace.list': {
       workspaces: [{ id: 'focus', kind: 'worktree', name: 'Dashboard', path: root, branch: 'feature/dashboard', hostId: 'local' }],
       truncated: false
@@ -2074,11 +2084,17 @@ test('names the failing command and reason in dashboard workers error without pr
   try {
     const { dashboards } = await worker.request('state')
     const err = dashboards?.codex.errors.workers ?? ''
-    assert.match(err, /^Could not load all Orca work for this session: task-list: boom on/)
+    assert.match(err, /^Could not load all Orca work for this session; Needs you may be incomplete: task-list: boom on/)
     assert.equal(/[\r\n]/.test(err), false)
     assert.equal(err.includes('task_deadbeef'), false)
     assert.equal(err.includes(sessionUuid), false)
-    assert.ok(err.length <= 220, 'workers error should be at most 220 characters')
+    assert.ok(err.length <= 240, 'workers error should be at most 240 characters')
+    assert.equal(dashboards?.claude.errors.workers, undefined)
+
+    failRunList = true
+    const failedAll = await worker.request('state')
+    assert.match(failedAll.dashboards?.codex.errors.workers ?? '', /Needs you may be incomplete: run-list: run-list failed for \[session\]$/)
+    assert.match(failedAll.dashboards?.claude.errors.workers ?? '', /Needs you may be incomplete: run-list: run-list failed for \[session\]$/)
   } finally {
     await worker.deactivate()
   }
@@ -2174,83 +2190,75 @@ async function sessionDashboardFixture(
   }
 }
 
-test('keeps an old run visible when its task list fails and a worker is still running', async (t) => {
-  const session = await sessionDashboardFixture(t, -13 * 60 * 60, [{ id: 'running', seconds: -1 }], 'task-list')
-  const dashboard = await session.dashboard()
-  assert.match(dashboard?.errors.workers ?? '', /Could not load all Orca work/)
-  assert.equal(dashboard?.current?.objective, 'Dashboard work')
-})
-
-test('keeps a cached old run current with its active dispatch past the refresh limit', async (t) => {
+test("keeps a cached old run's active dispatch in Needs you past the refresh limit", async (t) => {
   const old = -13 * 60 * 60
   const session = await sessionDashboardFixture(t, old, [
-    { id: 'running', seconds: old, finished: true, dispatchState: 'running' }
+    { id: 'running', seconds: old, finished: true, dispatchState: 'running', attention: ['input'] }
   ])
-  assert.equal((await session.dashboard())?.current?.objective, 'Dashboard work')
+  assert.deepEqual((await session.dashboard())?.attention, [{ label: 'running', since: Date.parse(sessionWorkTime(old)) }])
 
   session.addNewerRuns(10)
   const dashboard = await session.dashboard()
-  assert.equal(dashboard?.current?.objective, 'Dashboard work')
-  assert.deepEqual(dashboard?.workers.map(({ dispatchId, state }) => ({ dispatchId, state })), [
-    { dispatchId: 'running', state: 'running' }
-  ])
+  assert.deepEqual(dashboard?.attention, [{ label: 'running', since: Date.parse(sessionWorkTime(old)) }])
 })
 
-test('keeps an old run with completed tasks visible when its worker list fails', async (t) => {
+test('keeps an old run with completed tasks in feature ownership when its worker list fails', async (t) => {
   const old = -13 * 60 * 60
+  const path = 'odd/tasks/old.md'
   const session = await sessionDashboardFixture(t, old, [
-    { id: 'finished', seconds: old, finished: true }
+    { id: 'finished', seconds: old, spec: path, finished: true }
   ], 'worker-list')
+  await writeFile(await scriptAt(join(session.root, path)), '# Old\n\nBranch: `feature/old`\n\n## Tasks\n| ID | Work | Status |\n| --- | --- | --- |\n| 1 | Work | in_progress |\n')
   const dashboard = await session.dashboard()
-  assert.match(dashboard?.errors.workers ?? '', /worker-list: Worker list failed/)
-  assert.equal(dashboard?.current?.objective, 'Dashboard work')
+  assert.match(dashboard?.errors.workers ?? '', /Needs you may be incomplete: worker-list: Worker list failed/)
+  assert.equal(dashboard?.feature?.path, path)
 })
 
 test('keeps session sightings for live blank terminals but forgets absent terminals', async (t) => {
+  const path = 'odd/tasks/previous.md'
+  const featureText = '# Previous\n\nBranch: `feature/previous`\n\n## Tasks\n| ID | Work | Status |\n| --- | --- | --- |\n| 1 | Work | in_progress |\n'
+
   await t.test('a live terminal keeps its last sighting through blank session IDs', async (t) => {
-    const session = await sessionDashboardFixture(t, -1)
+    const session = await sessionDashboardFixture(t, -2, [{ id: 'prev', seconds: -1, spec: path, finished: true }])
+    await writeFile(await scriptAt(join(session.root, path)), featureText)
     await session.switchSession()
-    assert.equal((await session.dashboard())?.current, null)
+    assert.equal((await session.dashboard())?.feature, null)
   })
 
   await t.test('a reappearing terminal has no stale session boundary', async (t) => {
-    const session = await sessionDashboardFixture(t, -1)
+    const session = await sessionDashboardFixture(t, -2, [{ id: 'prev', seconds: -1, spec: path, finished: true }])
+    await writeFile(await scriptAt(join(session.root, path)), featureText)
     await session.switchSession(true)
-    assert.equal((await session.dashboard())?.current?.objective, 'Dashboard work')
+    assert.equal((await session.dashboard())?.feature?.path, path)
   })
 })
 
 for (const [label, blank] of [['an empty', ''], ['a whitespace', '  ']] as const) {
   test(`keeps the last session sighting through ${label} session ID`, async (t) => {
-    const session = await sessionDashboardFixture(t, -1, [
-      { id: 'before-sighting', seconds: -1, finished: true }, { id: 'after-sighting', seconds: 5, finished: true }
+    const beforePath = 'odd/tasks/before.md'
+    const afterPath = 'odd/tasks/after.md'
+    const session = await sessionDashboardFixture(t, -2, [
+      { id: 'before-sighting', seconds: -1, spec: beforePath, finished: true },
+      { id: 'after-sighting', seconds: 5, spec: afterPath, finished: true }
     ], undefined, true)
+    await writeFile(await scriptAt(join(session.root, beforePath)), '# Before\n\nBranch: `other`\n\n## Tasks\n| ID | Work | Status |\n| --- | --- | --- |\n| 1 | Before | in_progress |\n')
+    await writeFile(await scriptAt(join(session.root, afterPath)), '# After\n\nBranch: `other`\n\n## Tasks\n| ID | Work | Status |\n| --- | --- | --- |\n| 1 | After | in_progress |\n')
     await session.readAs('session-a', 500)
     const unreported = await session.readAs(blank, 10_500)
     assert.equal(unreported.error, undefined)
     assert.deepEqual(unreported.agents.map(({ sessionId, reason }) => [sessionId, reason]),
       [[blank, 'No session ID reported.']])
     const switched = await session.readAs('session-b', 20_500)
-    assert.deepEqual(switched.dashboards?.codex.workers.map(({ dispatchId }) => dispatchId), ['after-sighting'])
+    assert.equal(switched.dashboards?.codex.feature?.path, afterPath)
   })
 }
 
-test('hides a run created before the old session was last seen by a status refresh', async (t) => {
-  const session = await sessionDashboardFixture(t, -1)
+test('keeps a finished task created in the same second as the last sighting for feature ownership', async (t) => {
+  const path = 'odd/tasks/same-second.md'
+  const session = await sessionDashboardFixture(t, -2, [{ id: 'same-second', seconds: 0, spec: path, finished: true }])
+  await writeFile(await scriptAt(join(session.root, path)), '# Same second\n\nBranch: `other`\n\n## Tasks\n| ID | Work | Status |\n| --- | --- | --- |\n| 1 | Work | in_progress |\n')
   await session.switchSession()
-  assert.equal((await session.dashboard())?.current, null)
-})
-
-test('keeps a run created in the same second as the last sighting', async (t) => {
-  const session = await sessionDashboardFixture(t, 0)
-  await session.switchSession()
-  assert.equal((await session.dashboard())?.current?.objective, 'Dashboard work')
-})
-
-test('keeps a run created between the last sighting and blank session IDs', async (t) => {
-  const session = await sessionDashboardFixture(t, 5)
-  await session.switchSession()
-  assert.equal((await session.dashboard())?.current?.objective, 'Dashboard work')
+  assert.equal((await session.dashboard())?.feature?.path, path)
 })
 
 test('scopes worker dispatches by task creation, keeping work started before the switch was noticed', async (t) => {
@@ -2261,15 +2269,7 @@ test('scopes worker dispatches by task creation, keeping work started before the
   ])
   await session.switchSession()
   const dashboard = await session.dashboard()
-  assert.deepEqual(dashboard?.workers.map(({ dispatchId }) => dispatchId), ['previous-active', 'not-yet-seen', 'same-second'])
   assert.deepEqual(dashboard?.attention, [{ label: 'previous-active', since: Date.parse(sessionWorkTime(-1)) }])
-  assert.equal(dashboard?.current?.objective, 'Dashboard work')
-})
-
-test('keeps an earlier run with an unfinished task and no dispatch after a session change', async (t) => {
-  const session = await sessionDashboardFixture(t, -2, [{ id: 'open', seconds: -1, dispatchState: null }])
-  await session.switchSession()
-  assert.equal((await session.dashboard())?.current?.objective, 'Dashboard work')
 })
 
 test('excludes previous-session task citations from feature ownership', async (t) => {
@@ -2291,10 +2291,11 @@ test('keeps feature ownership from unfinished work after a session change', asyn
 })
 
 test('sets no session boundary on first sight of a terminal', async (t) => {
-  const session = await sessionDashboardFixture(t, -20, [{ id: 'existing', seconds: -20, finished: true }])
+  const path = 'odd/tasks/existing.md'
+  const session = await sessionDashboardFixture(t, -20, [{ id: 'existing', seconds: -20, spec: path, finished: true }])
+  await writeFile(await scriptAt(join(session.root, path)), '# Existing\n\nBranch: `other`\n\n## Tasks\n| ID | Work | Status |\n| --- | --- | --- |\n| 1 | Work | in_progress |\n')
   const dashboard = await session.dashboard()
-  assert.equal(dashboard?.current?.objective, 'Dashboard work')
-  assert.deepEqual(dashboard?.workers.map(({ dispatchId }) => dispatchId), ['existing'])
+  assert.equal(dashboard?.feature?.path, path)
 })
 
 test('status refresh runs no task-list, run-list or git', async () => {

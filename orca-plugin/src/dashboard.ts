@@ -1,5 +1,5 @@
 import { hasWorkerAttention, isNeedsHumanState } from './blocked-alert'
-import type { Agent, Attention, CurrentWork, FeatureDoc, FeatureTask, GitSummary, WorkerRow } from './protocol'
+import type { Agent, Attention, FeatureDoc, FeatureTask, WorkerRow } from './protocol'
 
 export type RawTask = {
   id: string
@@ -232,12 +232,10 @@ export function hiddenDashboardWork(
     }
   }
   const hiddenRuns = new Set<string>()
-  const openRuns = new Set<string>()
   for (const [id, { latest, open }] of activity) {
-    if (open) openRuns.add(id)
-    else if (latest !== null && latest < cutoff) hiddenRuns.add(id)
+    if (!open && latest !== null && latest < cutoff) hiddenRuns.add(id)
   }
-  return { runs: hiddenRuns, openRuns, activeTaskIds }
+  return { runs: hiddenRuns, activeTaskIds }
 }
 
 export function workerRows(input: {
@@ -298,49 +296,4 @@ export function attentionItems(coordinator: Agent, workers: DashboardWorker[]): 
     })
   }
   return attention
-}
-
-function resultSubject(result: string | null): string | null {
-  if (result === null) return null
-  try {
-    const subject: unknown = JSON.parse(result)?.subject
-    return typeof subject === 'string' && subject.trim() ? subject : null
-  } catch {
-    return null
-  }
-}
-
-export function currentWork(
-  runs: RawRun[], tasks: RawTask[], coordinator: string,
-  hidden: Pick<ReturnType<typeof hiddenDashboardWork>, 'runs' | 'openRuns'>, sessionBoundary?: number
-): CurrentWork | null {
-  const run = runs.filter((item) => item.coordinator_handle === coordinator && !hidden.runs.has(item.id))
-    .map((item) => ({ item, startedAt: parseOrcaTime(item.created_at) }))
-    .filter(({ item, startedAt }) => hidden.openRuns.has(item.id) || !beforeSession(startedAt, sessionBoundary))
-    .sort((a, b) => newestFirst(a.startedAt, b.startedAt))[0]
-  if (!run) return null
-
-  const work: CurrentWork = { objective: run.item.objective, startedAt: run.startedAt, tasks: [], lastResult: null }
-  let latest: { task: RawTask; endedAt: number } | null = null
-  for (const task of tasks) {
-    if (task.run_id !== run.item.id) continue
-    const endedAt = parseOrcaTime(task.completed_at)
-    work.tasks.push({ title: task.task_title, status: task.status, startedAt: parseOrcaTime(task.created_at), endedAt })
-    if (endedAt !== null && (latest === null || endedAt > latest.endedAt)) latest = { task, endedAt }
-  }
-  if (latest) {
-    const subject = resultSubject(latest.task.result)
-    if (subject !== null) work.lastResult = { title: latest.task.task_title, subject }
-  }
-  return work
-}
-
-export function parseGit(branch: string, porcelain: string, log: string): GitSummary {
-  const [hash, seconds] = log.trim().split('\x00')
-  const at = /^\d+$/.test(seconds ?? '') ? Number(seconds) * 1000 : NaN
-  return {
-    branch: branch.trim() || null,
-    changedFiles: porcelain.split('\n').filter((line) => line.trim()).length,
-    lastCommit: hash && Number.isFinite(at) ? { hash, at } : null
-  }
 }

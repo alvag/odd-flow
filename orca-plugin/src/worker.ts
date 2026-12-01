@@ -7,7 +7,7 @@ import type { HostMethods } from 'orca/host'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { createBlockedAlertTracker, deliverBlockedAlerts, formatWaitDuration, hasWorkerAttention, isNeedsHumanState,
   type BlockedAlertCandidate } from './blocked-alert'
-import { attentionItems, currentWork, featureOwners, hiddenDashboardWork, isActiveDispatch, parseGit, parseOrcaTime, selectFeatureDoc,
+import { attentionItems, featureOwners, hiddenDashboardWork, isActiveDispatch, parseOrcaTime, selectFeatureDoc,
   workerRows, type FeatureOwnership, type RawDispatch, type RawRun, type RawTask } from './dashboard'
 import { promptWithWorkerMarker, windowsTokenDirectoryChecker } from './prompt-hook'
 import { isAgentKind, isMode, type Agent, type AgentRow, type Dashboard, type OddState, type ProfileList,
@@ -699,18 +699,20 @@ export function createWorker({
     async function workspaceData(root: string, fallbackBranch: string | undefined, signal: AbortSignal) {
       const gitEnv = { ...isolatedEnv(), GIT_OPTIONAL_LOCKS: '0',
         GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.fsmonitor', GIT_CONFIG_VALUE_0: 'false' }
-      const git = async (...argv: string[]) => {
+      const branch = async () => {
         signal.throwIfAborted()
-        return (await runExecutable('git', ['-C', root, ...argv], gitEnv, signal, TIMEOUT_MS)).stdout
+        return (await runExecutable('git', ['-C', root, 'branch', '--show-current'], gitEnv, signal, TIMEOUT_MS)).stdout
       }
-      const branch = git('branch', '--show-current')
-      const [summary, featureSource] = await Promise.allSettled([
-        Promise.all([branch, git('status', '--porcelain'), git('log', '-1', '--format=%h%x00%ct')])
-          .then(([name, porcelain, log]) => parseGit(name, porcelain, log)),
-        Promise.all([featureDocs(root, signal), branch.catch(() => fallbackBranch ?? '')])
-          .then(([docs, name]) => ({ docs, branch: name.trim() }))
-      ])
-      return { summary, featureSource }
+      try {
+        const [docs, name] = await Promise.all([
+          featureDocs(root, signal),
+          branch().catch(() => fallbackBranch ?? '')
+        ])
+        return { docs, branch: name.trim() }
+      } catch (error) {
+        if (signal.aborted) throw error
+        return null
+      }
     }
 
     async function dashboardsFor(
@@ -746,34 +748,33 @@ export function createWorker({
           dispatches, tasks, agents: snapshot.agents, coordinator: terminalId, runs, hidden, sessionBoundary
         })
         const dashboard: Dashboard = {
-          terminalId, workers, attention: attentionItems(row, workers), feature: null, current: null, git: null, errors: {}
+          terminalId, attention: attentionItems(row, workers), feature: null, errors: {}
         }
         const workerError = listError ?? failed.get(terminalId)
-        if (workerError) dashboard.errors.workers = `Could not load all Orca work for this session: ${workerError}`
+        if (workerError) {
+          dashboard.errors.workers = `Could not load all Orca work for this session; Needs you may be incomplete: ${workerError}`
+        }
         const root = workspace.root ?? (!workspace.remote ? [...workspaceCandidates]
           .map(dispatchRoot).find((path) => path !== undefined) : undefined)
         if (!root) {
           dashboard.errors.workspace = 'Workspace path is unavailable.'
           return [terminalId, dashboard]
         }
-        const { summary, featureSource } = await loadWorkspace(root, workspace.branch)
-        if (summary.status === 'fulfilled') dashboard.git = summary.value
-        else dashboard.errors.git = 'Could not read Git status for this workspace.'
-        if (featureSource.status === 'fulfilled') {
+        const featureSource = await loadWorkspace(root, workspace.branch)
+        if (featureSource) {
           let owners = ownershipByRoot.get(root)
           if (!owners) {
             owners = featureOwners({
-              docs: featureSource.value.docs, tasks, runs, openSessions, hidden, sessionBoundaries
+              docs: featureSource.docs, tasks, runs, openSessions, hidden, sessionBoundaries
             })
             ownershipByRoot.set(root, owners)
           }
-          dashboard.feature = selectFeatureDoc(featureSource.value.docs, featureSource.value.branch, {
+          dashboard.feature = selectFeatureDoc(featureSource.docs, featureSource.branch, {
             owners, session: terminalId
           })
         } else {
           dashboard.errors.feature = 'Could not read feature documents for this workspace.'
         }
-        if (!dashboard.feature) dashboard.current = currentWork(runs, tasks, terminalId, hidden, sessionBoundary)
         return [terminalId, dashboard]
       }))
       return Object.fromEntries(entries)
