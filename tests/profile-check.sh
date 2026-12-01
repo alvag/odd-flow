@@ -178,7 +178,7 @@ before=$(sha256 < "$T/profiles.json")
 ARGS="save BADS --roles-file $T/bad.json --yes"; out=$(run CLAUDE_CODE_SESSION_ID=s1); ec=$?
 expect "review-second effort requires model" "role 'review-second': 'effort' requires 'model'" "$out" 2 $ec
 after=$(sha256 < "$T/profiles.json")
-expect "rejected save leaves file unchanged" "$before" "$after" 0 0
+expect "rejected save leaves file unchanged" "${before:-no digest}" "$after" 0 0
 cp "$EX" "$T/profiles.json"
 
 ARGS="use B"; out=$(run ORCA_PANE_KEY=tab:pane); ec=$?
