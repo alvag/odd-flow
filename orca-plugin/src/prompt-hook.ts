@@ -222,13 +222,10 @@ class WindowsTokenDirectoryChecker {
       })
     }
 
+    while (this.queue[0] && performance.now() >= this.queue[0].deadline) this.timeout(this.queue[0])
     const request = this.queue.shift()
     if (!request) return
     this.current = request
-    if (performance.now() >= request.deadline) {
-      this.timeout(request)
-      return
-    }
     this.child.stdin.write(`${request.nonce} ${Buffer.from(request.dir, 'utf8').toString('base64')}\n`)
   }
 
