@@ -253,16 +253,44 @@ def load_guard():
     return module
 
 
-def record_worker_surfaces(session_id, prompt, payload):
-    """Record the agent hook and settings files that a worker's first prompt names exactly."""
+def write_exclusive_json(record, data):
+    if record is None:
+        return
+    record.parent.mkdir(parents=True, exist_ok=True)
+    # Exclusive creation keeps any later prompt from widening the record.
+    with record.open("x", encoding="ascii") as stream:
+        json.dump(data, stream)
+
+
+def record_worker_surfaces(session_id, prompt, payload, role=""):
+    """Record the agent hook/settings files, worker role, and action grants from a worker's first prompt."""
     try:
-        keys = load_guard().named_agent_config(prompt, payload)
-        record = session_marker(session_id, "worker-surfaces")
-        record.parent.mkdir(parents=True, exist_ok=True)
-        # Exclusive creation keeps any later prompt from widening the record.
-        with record.open("x", encoding="ascii") as stream:
-            json.dump(keys, stream)
-    except Exception:  # Without a readable record the guard grants no exception.
+        guard = load_guard()
+    except Exception:
+        guard = None
+    if guard is not None:
+        try:
+            write_exclusive_json(
+                session_marker(session_id, "worker-surfaces"),
+                guard.named_agent_config(prompt, payload),
+            )
+        except Exception:  # Without a readable record the guard grants no exception.
+            pass
+        if role == "write":
+            try:
+                write_exclusive_json(
+                    session_marker(session_id, "worker-action-grants"),
+                    guard.worker_spec_grants(prompt, payload),
+                )
+            except Exception:
+                pass
+    try:
+        record = session_marker(session_id, "worker-roles")
+        if record is not None:
+            record.parent.mkdir(parents=True, exist_ok=True)
+            with record.open("x", encoding="ascii") as stream:
+                stream.write(role)
+    except Exception:
         pass
 
 
@@ -272,6 +300,25 @@ def worker_surfaces(session_id):
         return set() if record is None else set(json.loads(record.read_text(encoding="ascii")))
     except (OSError, ValueError, TypeError):
         return set()
+
+
+def worker_role(session_id):
+    record = session_marker(session_id, "worker-roles")
+    try:
+        return "" if record is None else record.read_text(encoding="ascii")
+    except (OSError, ValueError):
+        return ""
+
+
+def worker_action_grants(session_id):
+    record = session_marker(session_id, "worker-action-grants")
+    try:
+        if record is None:
+            return set(), set()
+        data = json.loads(record.read_text(encoding="ascii"))
+        return set(data.get("commands", ())), set(data.get("files", ()))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return set(), set()
 
 
 def mark_first_prompt(session_id, prompt, payload):
@@ -288,14 +335,23 @@ def mark_first_prompt(session_id, prompt, payload):
         marker.parent.mkdir(parents=True, exist_ok=True)
         # Exclusive creation keeps any later prompt from changing the recorded role.
         with marker.open("x", encoding="ascii") as stream:
-            worker = bool(lines) and (
-                consume_worker_token(last_line.strip())
-                or prompt.startswith(ORCA_WORKER_PREFIXES)
-                or WORKER_ROLE.fullmatch(lines[0].rstrip())
-            )
+            token_line = last_line.strip()
+            token_valid = bool(lines) and consume_worker_token(token_line)
+            role = ""
+            if token_valid:
+                match = WORKER_MARKER.fullmatch(token_line)
+                role = match.group(1).lower() if match else ""
+            elif lines and (match := WORKER_ROLE.fullmatch(lines[0].rstrip())):
+                role = match.group(1).lower()
+            elif prompt.startswith(ORCA_WORKER_PREFIXES):
+                for line in lines:
+                    if match := WORKER_ROLE.fullmatch(line.rstrip()):
+                        role = match.group(1).lower()
+                        break
+            worker = bool(lines) and (token_valid or prompt.startswith(ORCA_WORKER_PREFIXES) or bool(role))
             stream.write("worker" if worker else "parent")
         if worker:
-            record_worker_surfaces(session_id, prompt, payload)
+            record_worker_surfaces(session_id, prompt, payload, role=role)
     except (OSError, ValueError):
         pass
 

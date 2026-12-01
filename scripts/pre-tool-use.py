@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Check writer launches, parent edits and worker agent-config edits in Claude Code, Codex and Antigravity."""
 
+import getpass
 import glob
 import importlib.util
 import json
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
+import posixpath
 import re
 import sys
 import time
@@ -1434,6 +1436,967 @@ def names_only_decoys(command):
     )
 
 
+DESTRUCTIVE_GIT_SUBCOMMANDS = {
+    "reset", "clean", "checkout", "switch", "restore", "rebase",
+    "cherry-pick", "merge", "pull", "revert", "am", "update-ref",
+}
+GIT_BRANCH_DESTRUCTIVE_LONG = {"--delete", "--force", "--move"}
+GIT_GLOBAL_VALUE_FLAGS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}
+JS_PACKAGE_MANAGERS = {"npm", "pnpm", "yarn", "bun"}
+JS_INSTALL_SUBCOMMANDS = {"install", "i", "add", "ci"}
+ENV_EXEMPT_SUFFIXES = {"example", "sample", "template"}
+SECRET_BASENAMES = {".netrc", ".npmrc", ".pypirc", "id_rsa", "id_ed25519"}
+OTHER_HOME_RE = re.compile(r"^/(?:users|home)/([^/]+)(?:/|$)", re.IGNORECASE)
+PYTHON_PROGRAM_RE = re.compile(r"^(?:python(?:\d+(?:\.\d+)*)?|py)$", re.IGNORECASE)
+PYTHON_VALUE_FLAGS = {"-W", "-X", "-c", "-m"}
+NPX_VALUE_FLAGS = {"-p", "--package", "-c", "--call", "--cache", "--userconfig"}
+RUNNER_VALUE_FLAGS = {
+    "uv": {"--directory", "--project", "--python", "--with", "--with-editable", "--with-requirements", "--from", "-p"},
+    "poetry": {"-C", "--directory", "--python"},
+    "bundle": {"--gemfile"},
+    "bundler": {"--gemfile"},
+    "npm": {"--prefix", "-C", "--userconfig", "--cache", "--workspace", "-w"},
+    "pnpm": {"--dir", "-C", "--filter"},
+    "yarn": {"--cwd"},
+    "bun": {"--cwd"},
+}
+TOOL_DIR_FLAGS = {
+    "npm": {"--prefix", "-C"},
+    "pnpm": {"--dir", "-C"},
+    "yarn": {"--cwd"},
+    "bun": {"--cwd"},
+    "uv": {"--directory", "--project"},
+    "poetry": {"-C", "--directory"},
+    "composer": {"-d", "--working-dir"},
+}
+FORMATTER_VALUE_FLAGS = {
+    "prettier": {
+        "--config", "-c", "--ignore-path", "--plugin", "--parser", "--tab-width", "--print-width",
+        "--trailing-comma", "--end-of-line", "--html-whitespace-sensitivity", "--prose-wrap",
+        "--quote-props", "--arrow-parens", "--embedded-language-formatting", "--loglevel",
+        "--stdin-filepath", "--config-precedence", "--cache-location", "--cache-strategy",
+    },
+    "eslint": {
+        "-c", "--config", "--env", "--ext", "--global", "--parser", "--parser-options", "--plugin",
+        "--rule", "--rulesdir", "--ignore-path", "--ignore-pattern", "--resolve-plugins-relative-to",
+        "--report-unused-disable-directives-severity", "--max-warnings", "-f", "--format",
+        "-o", "--output-file", "--cache-location", "--cache-strategy", "--stdin-filename", "--concurrency",
+    },
+    "black": {
+        "-c", "--code", "-l", "--line-length", "-t", "--target-version", "--config",
+        "--include", "--exclude", "--extend-exclude", "--force-exclude", "--stdin-filename",
+        "-W", "--workers",
+    },
+    "ruff-format": {
+        "--config", "--line-length", "--target-version", "--exclude", "--extend-exclude",
+        "--stdin-filename", "--output-format", "--range",
+    },
+    "ruff-check": {
+        "--config", "--select", "--extend-select", "--ignore", "--extend-ignore", "--exclude",
+        "--extend-exclude", "--fixable", "--unfixable", "--output-format", "-o", "--output-file",
+        "--target-version", "--stdin-filename", "--cache-dir", "--per-file-ignores",
+        "--extend-per-file-ignores",
+    },
+    "gofmt": set(),
+}
+
+
+def writer_action_reason(what):
+    return (
+        f"writers do not run {what} on their own initiative. The spec grants it only by listing this exact "
+        "command under ## Verification (a secret file: an exact entry under ## Allowed edit surfaces). "
+        "Return the command with a reason; do not retry another way."
+    )
+
+
+def verification_commands(prompt):
+    """Extract whitespace-normalized lines under ## Verification outside code fences."""
+    if not isinstance(prompt, str):
+        return []
+    surface = load_surface()
+    lines = list(surface.outside_fences(prompt, []))
+    commands = []
+    in_section = False
+    for i, line in enumerate(lines):
+        if line.strip() == "## Verification" or surface.ATX_HEADING.match(line) or (
+            line.strip() and i + 1 < len(lines) and surface.SETEXT_UNDERLINE.fullmatch(lines[i + 1])
+        ):
+            in_section = line.strip() == "## Verification"
+            continue
+        if not in_section:
+            continue
+        normalized = " ".join(line.split())
+        if normalized:
+            commands.append(normalized)
+    return sorted(set(commands))
+
+
+def named_surface_files(prompt, payload):
+    """Return keys of exact non-glob, non-directory entries under ## Allowed edit surfaces."""
+    cwd, workspaces = edit_location(payload)
+    root = workspace_root(cwd, workspaces)
+    named = set()
+    for entry in load_surface().check(prompt):
+        if glob.has_magic(entry) or entry.endswith(("/", "\\")):
+            continue
+        paths = agent_config_paths(edit_target(root, entry), root)
+        lexical, resolved = paths[:2]
+        if (not resolved.is_dir()
+                and workspace_spelling(lexical, root).is_relative_to(root)
+                and workspace_spelling(resolved, root).is_relative_to(root)):
+            named.update(agent_config_key(path, root) for path in paths)
+    return sorted(named)
+
+
+def worker_spec_grants(prompt, payload):
+    """Snapshot Verification command grants and exact surface file grants from a writer's first prompt."""
+    commands = []
+    files = []
+    try:
+        commands = verification_commands(prompt)
+    except Exception:
+        pass
+    try:
+        files = named_surface_files(prompt, payload)
+    except Exception:
+        pass
+    return {"commands": commands, "files": files}
+
+
+def home_dir():
+    home = os.environ.get("HOME") or os.environ.get("USERPROFILE")
+    if home:
+        return Path(home)
+    try:
+        return Path.home()
+    except Exception:
+        return None
+
+
+def current_username():
+    for var in ("USER", "LOGNAME", "USERNAME"):
+        if value := os.environ.get(var):
+            return value
+    try:
+        return getpass.getuser()
+    except Exception:
+        return None
+
+
+def resolve_dir_token(target, dynamic, base_dir):
+    """Resolve a literal directory token relative to base_dir, or return None when non-literal."""
+    if dynamic or not target or target == "-":
+        return None
+    if target == "~" or target.startswith(("~/", "~\\")):
+        home = home_dir()
+        if home is None:
+            return None
+        rest = target[2:].lstrip("/\\")
+        return Path(os.path.normpath(home / rest if rest else home))
+    if Path(target).is_absolute():
+        return Path(os.path.normpath(target))
+    if base_dir is None:
+        return None
+    return Path(os.path.normpath(base_dir / target))
+
+
+def update_directory_state(words, raw_words, current_dir, dir_stack, *, posix):
+    start, _, _ = command_start(words, posix=posix, raw_words=raw_words)
+    if start >= len(words):
+        return current_dir
+    prog = program_name(words[start][0])
+    if prog not in DIRECTORY_CHANGES:
+        return current_dir
+    if prog in {"popd", "pop-location"}:
+        return dir_stack.pop() if dir_stack else None
+    target = None
+    for word, dynamic in words[start + 1:]:
+        if word == "--":
+            continue
+        if word.startswith("-") and word != "-":
+            continue
+        target = (word, dynamic)
+        break
+    if prog in {"pushd", "push-location"}:
+        dir_stack.append(current_dir)
+    if target is None:
+        return home_dir()
+    return resolve_dir_token(target[0], target[1], current_dir)
+
+
+def read_posix_word_and_subs(command, pos, current_dir, dir_stack):
+    """Read one POSIX shell word and yield simple commands inside its substitutions."""
+    parts = []
+    substitution_part = '"$"'
+    while fragment := WORD_FRAGMENT.match(command, pos):
+        pos = fragment.end()
+        if fragment[0] == "$(":
+            end = yield from iter_posix_simple_commands(
+                command, pos, substitution=True, initial_dir=current_dir, initial_stack=list(dir_stack),
+            )
+            if end is None:
+                return None, pos
+            pos = end
+            parts.append(substitution_part)
+            continue
+        if fragment[0] == "`":
+            body = BACKTICK_BODY.match(command, pos)
+            if body is None:
+                return None, pos
+            inner = re.sub(r"\\([$`\\\n])", lambda m: m[1].replace("\n", ""), body[1])
+            yield from iter_posix_simple_commands(
+                inner, 0, substitution=False, initial_dir=current_dir, initial_stack=list(dir_stack),
+            )
+            pos = body.end()
+            parts.append(substitution_part)
+            continue
+        if fragment[0] != '"':
+            parts.append(fragment[0])
+            continue
+        parts.append('"')
+        while quoted := QUOTED_FRAGMENT.match(command, pos):
+            pos = quoted.end()
+            if quoted[0] == "$(":
+                end = yield from iter_posix_simple_commands(
+                    command, pos, substitution=True, initial_dir=current_dir, initial_stack=list(dir_stack),
+                )
+                if end is None:
+                    return None, pos
+                pos = end
+                parts.append("$")
+            elif quoted[0] == "`":
+                body = BACKTICK_BODY.match(command, pos)
+                if body is None:
+                    return None, pos
+                inner = re.sub(r'\\([$`"\\\n])', lambda m: m[1].replace("\n", ""), body[1])
+                yield from iter_posix_simple_commands(
+                    inner, 0, substitution=False, initial_dir=current_dir, initial_stack=list(dir_stack),
+                )
+                pos = body.end()
+                parts.append("$")
+            else:
+                parts.append(quoted[0])
+                if quoted[0] == '"':
+                    break
+        else:
+            return None, pos
+    return shell_word("".join(parts)), pos
+
+
+def iter_posix_simple_commands(command, pos=0, *, substitution=False, initial_dir=None, initial_stack=()):
+    """Yield (words, raw_words, redirects, normalized, effective_dir) for each POSIX simple command."""
+    words = []
+    raw_words = []
+    redirects = []
+    segment_parts = []
+    cases = []
+    redirect_op = None
+    seen_redirection = False
+    stdin_pipe = False
+    depth = int(substitution)
+    current_dir = initial_dir
+    dir_stack = list(initial_stack)
+    paren_stack = []
+
+    def emit(op=None):
+        nonlocal current_dir
+        if words or redirects:
+            normalized = " ".join("".join(segment_parts).split())
+            yield list(words), list(raw_words), list(redirects), normalized, current_dir
+            if words and op not in {"|", "|&"}:
+                current_dir = update_directory_state(words, raw_words, current_dir, dir_stack, posix=True)
+
+    while pos < len(command):
+        token = SHELL_TOKEN.match(command, pos)
+        if token is None:
+            return pos if substitution else None
+        pos = token.end()
+        kind, value = token.lastgroup, token[0]
+        if cases and cases[-1] == "pattern_word":
+            if kind == "operator" and value == "|":
+                cases[-1] = "pattern_alt"
+                continue
+            if kind == "operator" and value == ")":
+                cases[-1] = "body"
+                seen_redirection = False
+                continue
+            if kind in {"word", "operator", "redirect"}:
+                cases.pop()
+                saved_word, saved_raw = pattern_word
+                words.append(saved_word)
+                raw_words.append(saved_raw)
+        if kind == "space":
+            segment_parts.append(" ")
+        elif kind == "comment":
+            continue
+        elif kind == "redirect":
+            if cases and cases[-1] in {"subject", "in", "pattern", "pattern_alt"}:
+                cases.pop()
+            redirect_op = value
+            seen_redirection = True
+            segment_parts.append(value)
+        elif kind == "word":
+            word, pos = yield from read_posix_word_and_subs(command, token.start(), current_dir, dir_stack)
+            if word is None:
+                return pos if substitution else None
+            raw_word = command[token.start():pos]
+            segment_parts.append(raw_word)
+            keyword = uncontinued_word(raw_word)
+            if redirect_op is None and cases and cases[-1] == "in" and keyword != "in":
+                cases.pop()
+            if redirect_op is not None:
+                redirects.append((redirect_op, word[0], word[1]))
+                redirect_op = None
+            elif cases and cases[-1] == "subject":
+                cases[-1] = "in"
+            elif cases and cases[-1] == "in":
+                cases[-1] = "pattern"
+                words.clear()
+                raw_words.clear()
+                redirects.clear()
+                segment_parts.clear()
+                seen_redirection = False
+            elif (keyword == "esac" and not words and not seen_redirection
+                  and cases and cases[-1] in {"pattern", "body"}):
+                cases.pop()
+            elif cases and cases[-1] in {"pattern", "pattern_alt"}:
+                cases[-1] = "pattern_word"
+                pattern_word = word, raw_word
+            else:
+                if keyword == "case" and not seen_redirection:
+                    prefixes = [uncontinued_word(w) for w in raw_words]
+                    if all(w in POSIX_PREFIXES for w in prefixes):
+                        cases.append("subject")
+                words.append(word)
+                raw_words.append(raw_word)
+        elif kind == "operator":
+            if cases and cases[-1] in {"subject", "in"} and value != "\n":
+                cases.pop()
+            if cases and cases[-1] in {"pattern", "pattern_alt"}:
+                if value == "(":
+                    cases[-1] = "pattern_alt"
+                    continue
+                if value == "\n":
+                    continue
+                cases.pop()
+            if value == "\n" and stdin_pipe and not words and not redirects:
+                continue
+            yield from emit(value)
+            stdin_pipe = value in {"|", "|&"}
+            words.clear()
+            raw_words.clear()
+            redirects.clear()
+            segment_parts.clear()
+            redirect_op = None
+            seen_redirection = False
+            if cases and value in {";;", ";&", ";;&"}:
+                cases[-1] = "pattern"
+            if substitution:
+                if value == "(":
+                    depth += 1
+                    paren_stack.append((current_dir, list(dir_stack)))
+                elif value == ")":
+                    depth -= 1
+                    if depth == 0:
+                        return pos
+                    if paren_stack:
+                        current_dir, dir_stack = paren_stack.pop()
+            else:
+                if value == "(":
+                    paren_stack.append((current_dir, list(dir_stack)))
+                elif value == ")" and paren_stack:
+                    current_dir, dir_stack = paren_stack.pop()
+    yield from emit(None)
+    return pos if substitution else None
+
+
+def iter_powershell_simple_commands(command, initial_dir):
+    """Yield (words, raw_words, redirects, normalized, effective_dir) for PowerShell statements."""
+    ps_token = re.compile(
+        r"(?P<space>[ \t]+)|(?P<comment><#[\s\S]*?#>|#[^\r\n]*)|"
+        r"(?P<separator>\r?\n|&&|\|\||[;|])|"
+        r"(?P<redirect>[0-9*]?(?:>>|>&|[<>]))|"
+        r"""(?P<single>'(?:[^']|'')*')|(?P<double>"(?:[^"`]|`[\s\S])*")|"""
+        r"""(?P<bare>[^\s;|&'"<>#]+)"""
+    )
+    words = []
+    raw_words = []
+    redirects = []
+    segment_parts = []
+    redirect_op = None
+    current_dir = initial_dir
+    dir_stack = []
+    pos = 0
+
+    def emit(sep=None):
+        nonlocal current_dir
+        if words or redirects:
+            normalized = " ".join("".join(segment_parts).split())
+            yield list(words), list(raw_words), list(redirects), normalized, current_dir
+            if words and sep != "|":
+                current_dir = update_directory_state(words, raw_words, current_dir, dir_stack, posix=False)
+
+    while pos < len(command):
+        match = ps_token.match(command, pos)
+        if match is None:
+            pos += 1
+            continue
+        pos = match.end()
+        kind, raw = match.lastgroup, match[0]
+        if kind == "space":
+            segment_parts.append(" ")
+        elif kind == "comment":
+            continue
+        elif kind == "redirect":
+            redirect_op = raw
+            segment_parts.append(raw)
+        elif kind == "separator":
+            yield from emit(raw)
+            words.clear()
+            raw_words.clear()
+            redirects.clear()
+            segment_parts.clear()
+            redirect_op = None
+        else:
+            segment_parts.append(raw)
+            if kind == "single":
+                value, dynamic = raw[1:-1].replace("''", "'"), False
+            elif kind == "double":
+                inner = raw[1:-1]
+                dynamic = "$" in inner or "`" in inner
+                value = inner
+            else:
+                dynamic = any(ch in raw for ch in "$`*?[")
+                value = raw
+            if redirect_op is not None:
+                redirects.append((redirect_op, value, dynamic))
+                redirect_op = None
+            else:
+                words.append((value, dynamic))
+                raw_words.append(raw)
+    yield from emit(None)
+
+
+def is_in_workspace(directory, root):
+    if directory is None:
+        return False
+    candidates = [Path(os.path.normpath(directory))]
+    try:
+        candidates.append(directory.resolve())
+    except OSError:
+        pass
+    return any(workspace_spelling(candidate, root).is_relative_to(root) for candidate in candidates)
+
+
+def env_wrapper_dir(words, raw_words, base_dir, *, posix):
+    """Apply any env -C/--chdir option in command wrappers, returning (resolved_dir, is_known)."""
+    start = 0
+    shell_assignment, env_assignment = posix, False
+    effective = base_dir
+    while start < len(words):
+        if posix:
+            start = posix_prefix_end(raw_words, start)
+            if start >= len(words):
+                break
+        word, _ = words[start]
+        if ((shell_assignment and re.match(r"[a-zA-Z_]\w*=", raw_words[start]))
+                or (env_assignment and re.match(r"[a-zA-Z_]\w*=", word))):
+            start += 1
+            continue
+        wrapper = program_name(word)
+        if wrapper not in COMMAND_WRAPPERS:
+            break
+        start += 1
+        while start < len(words) and words[start][0].startswith("-"):
+            option, opt_dyn = words[start]
+            start += 1
+            if option == "--":
+                break
+            takes_value = WRAPPER_VALUE_OPTIONS.get(wrapper, ())
+            if option.startswith("--"):
+                opt_key, attached, val = option.partition("=")
+                val_dyn = opt_dyn
+            else:
+                for i, flag in enumerate(option[1:], 2):
+                    if "-" + flag in takes_value:
+                        opt_key, attached, val = "-" + flag, option[i:], option[i:]
+                        val_dyn = opt_dyn
+                        break
+                else:
+                    continue
+            if opt_key in takes_value and not attached:
+                if start < len(words):
+                    val, val_dyn = words[start]
+                    start += 1
+                else:
+                    val, val_dyn = "", True
+            if wrapper == "env" and opt_key in {"-C", "--chdir"}:
+                effective = resolve_dir_token(val, val_dyn, effective)
+        if wrapper == "timeout":
+            start += 1
+        shell_assignment, env_assignment = False, wrapper == "env"
+    return effective
+
+
+def is_secret_candidate(candidate, dynamic, current_dir, root, granted_files, current_user):
+    """Return True if candidate names a secret file/directory not granted by exact surface."""
+    if not candidate:
+        return False
+    slash = candidate.replace("\\", "/")
+    stripped = slash.rstrip("/")
+    base = PurePosixPath(stripped).name.casefold() if stripped else ""
+    env_secret = base == ".env" or (
+        base.startswith(".env.") and base.removeprefix(".env.") not in ENV_EXEMPT_SUFFIXES
+    )
+    home = home_dir()
+    norm_slash = posixpath.normpath(slash)
+    home_secret = (
+        base in SECRET_BASENAMES
+        or norm_slash in {"~/.ssh", "$HOME/.ssh", "${HOME}/.ssh"}
+        or norm_slash.startswith(("~/.ssh/", "$HOME/.ssh/", "${HOME}/.ssh/"))
+        or norm_slash in {"~/.aws/credentials", "$HOME/.aws/credentials", "${HOME}/.aws/credentials"}
+        or norm_slash.startswith(("~/.aws/credentials/", "$HOME/.aws/credentials/", "${HOME}/.aws/credentials/"))
+        or norm_slash in {"~/.netrc", "$HOME/.netrc", "${HOME}/.netrc"}
+    )
+    if not home_secret and home is not None and not dynamic:
+        resolved = resolve_dir_token(candidate, dynamic, current_dir)
+        if resolved is not None:
+            for check_path in (resolved,):
+                if (check_path == home / ".ssh" or check_path.is_relative_to(home / ".ssh")
+                        or check_path == home / ".aws" / "credentials"
+                        or check_path.is_relative_to(home / ".aws" / "credentials")
+                        or check_path == home / ".netrc"):
+                    home_secret = True
+                    break
+
+    other_home = False
+    paths_to_check = [posixpath.normpath(slash)]
+    if not dynamic and current_dir is not None and not slash.startswith(("~", "$")):
+        joined = Path(os.path.normpath(current_dir / candidate))
+        paths_to_check.append(joined.as_posix())
+        try:
+            paths_to_check.append(joined.resolve().as_posix())
+        except OSError:
+            pass
+    for check_p in paths_to_check:
+        if match := OTHER_HOME_RE.match(check_p):
+            user = match.group(1)
+            if current_user is None or user.casefold() != current_user.casefold():
+                other_home = True
+                break
+
+    if not (env_secret or home_secret or other_home):
+        return False
+
+    # Only workspace-relative exact surface entries can grant a secret file.
+    if not dynamic and current_dir is not None and not other_home and granted_files:
+        try:
+            target_path = edit_target(current_dir, candidate)
+            resolved = target_path.resolve()
+            if (not resolved.is_dir()
+                    and workspace_spelling(resolved, root).is_relative_to(root)
+                    and any(agent_config_key(path, root) in granted_files
+                            for path in agent_config_paths(target_path, root))):
+                return False
+        except Exception:
+            pass
+    return True
+
+
+def secret_read_denial(words, start, redirects, current_dir, root, granted_files, current_user):
+    candidates = []
+    for word, dynamic in words[start + 1:]:
+        candidates.append((word, dynamic))
+        if word.startswith("-") and "=" in word:
+            _, _, val = word.partition("=")
+            if val:
+                candidates.append((val, dynamic))
+    for op, target, dynamic in redirects:
+        if op in {"<", "0<", "<>"} or (op.endswith("<") and not op.endswith(("<<", "<<<"))):
+            candidates.append((target, dynamic))
+    for cand, dynamic in candidates:
+        if is_secret_candidate(cand, dynamic, current_dir, root, granted_files, current_user):
+            return writer_action_reason(f"secret read ({cand})")
+    return None
+
+
+def git_command_in_workspace(args, effective_dir, root):
+    """Resolve git -C, --git-dir, --work-tree and return (in_workspace, subcommand, sub_args)."""
+    git_dir_ctx = effective_dir
+    explicit_git_dir = None
+    explicit_work_tree = None
+    has_explicit_git_dir = False
+    has_explicit_work_tree = False
+    i = 0
+    subcommand = ""
+    sub_args = []
+    while i < len(args):
+        word, dynamic = args[i]
+        if not word.startswith("-"):
+            subcommand = word.casefold()
+            sub_args = args[i + 1:]
+            break
+        if word in GIT_GLOBAL_VALUE_FLAGS:
+            val, val_dyn = args[i + 1] if i + 1 < len(args) else ("", True)
+            if word == "-C":
+                git_dir_ctx = resolve_dir_token(val, val_dyn, git_dir_ctx)
+            elif word == "--git-dir":
+                has_explicit_git_dir = True
+                explicit_git_dir = resolve_dir_token(val, val_dyn, git_dir_ctx)
+            elif word == "--work-tree":
+                has_explicit_work_tree = True
+                explicit_work_tree = resolve_dir_token(val, val_dyn, git_dir_ctx)
+            i += 2
+            continue
+        if word.startswith("-C") and len(word) > 2:
+            git_dir_ctx = resolve_dir_token(word[2:], dynamic, git_dir_ctx)
+        elif word.startswith("--git-dir="):
+            has_explicit_git_dir = True
+            explicit_git_dir = resolve_dir_token(word.partition("=")[2], dynamic, git_dir_ctx)
+        elif word.startswith("--work-tree="):
+            has_explicit_work_tree = True
+            explicit_work_tree = resolve_dir_token(word.partition("=")[2], dynamic, git_dir_ctx)
+        i += 1
+
+    if has_explicit_work_tree or has_explicit_git_dir:
+        in_ws = (
+            (has_explicit_work_tree and is_in_workspace(explicit_work_tree, root))
+            or (has_explicit_git_dir and is_in_workspace(explicit_git_dir, root))
+        )
+    else:
+        in_ws = is_in_workspace(git_dir_ctx, root)
+    return in_ws, subcommand, sub_args
+
+
+def first_positional_after(args, value_flags):
+    """Return (subcommand, index_after_subcommand, overridden_dir_tuple_or_None)."""
+    dir_override = None
+    has_dir_override = False
+    i = 0
+    while i < len(args):
+        word, dynamic = args[i]
+        if word == "--":
+            i += 1
+            break
+        if not word.startswith("-"):
+            return word.casefold(), i + 1, (dir_override if has_dir_override else False)
+        key, equal, val = word.partition("=")
+        if key in value_flags:
+            if not equal:
+                val, dynamic = args[i + 1] if i + 1 < len(args) else ("", True)
+                i += 1
+            if key in {"--dir", "-C", "--prefix", "--cwd", "--directory", "--project", "-d", "--working-dir"}:
+                has_dir_override = True
+                dir_override = (val, dynamic)
+        i += 1
+    if i < len(args):
+        return args[i][0].casefold(), i + 1, (dir_override if has_dir_override else False)
+    return "", i, (dir_override if has_dir_override else False)
+
+
+def parse_formatter_args(args, value_flags):
+    """Split formatter arguments into (flags, target_tuples)."""
+    flags = set()
+    targets = []
+    i = 0
+    after_double_dash = False
+    while i < len(args):
+        word, dynamic = args[i]
+        if after_double_dash:
+            targets.append((word, dynamic))
+            i += 1
+            continue
+        if word == "--":
+            after_double_dash = True
+            i += 1
+            continue
+        if word.startswith("-"):
+            key, equal, _ = word.partition("=")
+            flags.add(key)
+            if key in value_flags and not equal:
+                i += 2
+                continue
+            i += 1
+            continue
+        targets.append((word, dynamic))
+        i += 1
+    return flags, targets
+
+
+def is_repo_wide_targets(targets, effective_dir, root):
+    if not targets:
+        return True
+    for target, dynamic in targets:
+        if target in {".", "./", ".\\"}:
+            return True
+        if not dynamic and effective_dir is not None:
+            resolved = Path(os.path.normpath(effective_dir / target))
+            candidates = [resolved]
+            try:
+                candidates.append(resolved.resolve())
+            except OSError:
+                pass
+            if any(workspace_spelling(cand, root) == root for cand in candidates):
+                return True
+    return False
+
+
+def unwrap_runner(prog, args, effective_dir):
+    """Unwrap npx/bunx/pnpx/bundle exec/uv run/poetry run/npm exec into (prog, args, effective_dir)."""
+    for _ in range(3):
+        if prog in {"npx", "bunx", "pnpx"}:
+            i = 0
+            while i < len(args):
+                word, _ = args[i]
+                if word == "--":
+                    i += 1
+                    break
+                if not word.startswith("-"):
+                    break
+                key, equal, _ = word.partition("=")
+                i += 2 if key in NPX_VALUE_FLAGS and not equal else 1
+            if i < len(args):
+                prog = program_name(args[i][0])
+                args = args[i + 1:]
+                continue
+        elif prog in {"uv", "poetry", "bundle", "bundler", *JS_PACKAGE_MANAGERS}:
+            sub, sub_idx, dir_ov = first_positional_after(args, RUNNER_VALUE_FLAGS.get(prog, set()))
+            expected_sub = "exec" if prog in {"bundle", "bundler", *JS_PACKAGE_MANAGERS} else "run"
+            if sub == expected_sub:
+                if dir_ov is not False:
+                    effective_dir = resolve_dir_token(dir_ov[0], dir_ov[1], effective_dir)
+                rest = args[sub_idx:]
+                j = 0
+                while j < len(rest) and rest[j][0].startswith("-"):
+                    if rest[j][0] == "--":
+                        j += 1
+                        break
+                    j += 1
+                if j < len(rest):
+                    prog = program_name(rest[j][0])
+                    args = rest[j + 1:]
+                    continue
+        break
+    return prog, args, effective_dir
+
+
+def writer_workspace_command_denial(prog, args, effective_dir, root):
+    """Check destructive git, installs, migrations, and repo-wide formatters inside workspace."""
+    if prog == "git":
+        in_ws, sub, sub_args = git_command_in_workspace(args, effective_dir, root)
+        if not in_ws or not sub:
+            return None
+        if sub in DESTRUCTIVE_GIT_SUBCOMMANDS:
+            return writer_action_reason(f"destructive git (git {sub})")
+        if sub == "stash":
+            if not sub_args or sub_args[0][0].casefold() not in {"list", "show"}:
+                return writer_action_reason("destructive git (git stash)")
+            return None
+        if sub == "branch":
+            for arg, _ in sub_args:
+                if arg == "--":
+                    break
+                if arg in GIT_BRANCH_DESTRUCTIVE_LONG or (
+                    arg.startswith("-") and not arg.startswith("--") and any(c in "dDfmM" for c in arg[1:])
+                ):
+                    return writer_action_reason("destructive git (git branch)")
+        return None
+
+    # Check tool directory flags before unwrapping runners so out-of-workspace installs/runs stay exempt.
+    dir_flags = TOOL_DIR_FLAGS.get(prog, set())
+    sub, sub_idx, dir_ov = first_positional_after(args, dir_flags | RUNNER_VALUE_FLAGS.get(prog, set()))
+    check_dir = resolve_dir_token(dir_ov[0], dir_ov[1], effective_dir) if dir_ov is not False else effective_dir
+    if not is_in_workspace(check_dir, root):
+        return None
+
+    # Package installs checked before unwrapping runners (e.g. uv add, poetry install, bundle install).
+    if prog in JS_PACKAGE_MANAGERS and sub in JS_INSTALL_SUBCOMMANDS:
+        return writer_action_reason(f"package install ({prog} {sub})")
+    if prog in {"pip", "pip3"} and sub == "install":
+        return writer_action_reason(f"package install ({prog} install)")
+    if prog == "uv":
+        if sub in {"add", "sync"}:
+            return writer_action_reason(f"package install (uv {sub})")
+        if sub == "pip":
+            pip_sub, _, _ = first_positional_after(args[sub_idx:], {"--python"})
+            if pip_sub == "install":
+                return writer_action_reason("package install (uv pip install)")
+    if prog == "poetry" and sub in {"add", "install"}:
+        return writer_action_reason(f"package install (poetry {sub})")
+    if prog == "cargo" and sub in {"add", "install"}:
+        return writer_action_reason(f"package install (cargo {sub})")
+    if prog == "gem" and sub == "install":
+        return writer_action_reason("package install (gem install)")
+    if prog in {"bundle", "bundler"} and sub == "install":
+        return writer_action_reason("package install (bundle install)")
+    if prog == "composer" and sub in {"install", "require"}:
+        return writer_action_reason(f"package install (composer {sub})")
+    if prog == "go" and sub in {"get", "install"}:
+        return writer_action_reason(f"package install (go {sub})")
+    if prog == "brew" and sub == "install":
+        return writer_action_reason("package install (brew install)")
+
+    # Check cargo fmt before runner unwrapping.
+    if prog == "cargo" and sub == "fmt":
+        rest = args[sub_idx:]
+        if any(w == "--check" for w, _ in rest):
+            return None
+        targets = []
+        if ("--", False) in [(w, False) for w, _ in rest]:
+            idx = next(k for k, (w, _) in enumerate(rest) if w == "--")
+            targets = [(w, d) for w, d in rest[idx + 1:] if not w.startswith("-")]
+        if is_repo_wide_targets(targets, check_dir, root):
+            return writer_action_reason("repository-wide formatter (cargo fmt)")
+        return None
+
+    # Unwrap runners (npx, bunx, pnpx, bundle exec, uv run, poetry run, npm/pnpm/yarn/bun exec).
+    prog, args, check_dir = unwrap_runner(prog, args, check_dir)
+    if not is_in_workspace(check_dir, root):
+        return None
+
+    # Handle python -m <module> and python manage.py migrate.
+    if PYTHON_PROGRAM_RE.match(prog):
+        i = 0
+        while i < len(args):
+            word, _ = args[i]
+            if word == "--":
+                i += 1
+                break
+            if word == "-m" and i + 1 < len(args):
+                prog = args[i + 1][0].casefold()
+                args = args[i + 2:]
+                break
+            if word.startswith("-m") and len(word) > 2:
+                prog = word[2:].casefold()
+                args = args[i + 1:]
+                break
+            if word.startswith("-"):
+                i += 2 if word in PYTHON_VALUE_FLAGS else 1
+                continue
+            if program_basename(word) == "manage.py":
+                sub, _, _ = first_positional_after(args[i + 1:], set())
+                if sub == "migrate":
+                    return writer_action_reason("database migration (manage.py migrate)")
+            break
+        else:
+            return None
+        if prog == "pip":
+            sub, _, _ = first_positional_after(args, {"--python"})
+            if sub == "install":
+                return writer_action_reason("package install (python -m pip install)")
+            return None
+
+    # Migrations.
+    if program_basename(prog) == "manage.py":
+        sub, _, _ = first_positional_after(args, set())
+        if sub == "migrate":
+            return writer_action_reason("database migration (manage.py migrate)")
+    elif prog in {"rails", "rake"}:
+        for word, _ in args:
+            w = word.casefold()
+            if w == "db:migrate" or (w.startswith("db:migrate:") and w != "db:migrate:status"):
+                return writer_action_reason(f"database migration ({prog} db:migrate)")
+    elif prog == "prisma":
+        sub, _, _ = first_positional_after(args, {"--schema"})
+        if sub == "migrate":
+            return writer_action_reason("database migration (prisma migrate)")
+    elif prog == "alembic":
+        sub, _, _ = first_positional_after(args, {"-c", "--config", "-n", "--name", "-x"})
+        if sub in {"upgrade", "downgrade"}:
+            return writer_action_reason(f"database migration (alembic {sub})")
+    elif prog == "knex":
+        sub, _, _ = first_positional_after(args, {"--knexfile", "--cwd", "--env"})
+        if sub.startswith("migrate:"):
+            return writer_action_reason(f"database migration (knex {sub})")
+    elif prog in {"sequelize", "sequelize-cli"}:
+        sub, _, _ = first_positional_after(args, {"--config", "--env", "--options-path"})
+        if sub == "db:migrate" or (sub.startswith("db:migrate:") and sub != "db:migrate:status"):
+            return writer_action_reason("database migration (sequelize db:migrate)")
+
+    # Repository-wide formatters.
+    if prog == "prettier":
+        flags, targets = parse_formatter_args(args, FORMATTER_VALUE_FLAGS["prettier"])
+        if ("--write" in flags or "-w" in flags) and not (flags & {"--help", "-h", "--version", "-v"}):
+            if is_repo_wide_targets(targets, check_dir, root):
+                return writer_action_reason("repository-wide formatter (prettier --write)")
+    elif prog == "eslint":
+        flags, targets = parse_formatter_args(args, FORMATTER_VALUE_FLAGS["eslint"])
+        if "--fix" in flags and not (flags & {"--help", "-h", "--version", "-v"}):
+            if is_repo_wide_targets(targets, check_dir, root):
+                return writer_action_reason("repository-wide formatter (eslint --fix)")
+    elif prog == "black":
+        flags, targets = parse_formatter_args(args, FORMATTER_VALUE_FLAGS["black"])
+        if not (flags & {"--check", "--diff", "--help", "-h", "--version", "-c", "--code"}) and not any(
+            f.startswith("-c") for f in flags
+        ):
+            if is_repo_wide_targets(targets, check_dir, root):
+                return writer_action_reason("repository-wide formatter (black)")
+    elif prog == "ruff":
+        sub, sub_idx, _ = first_positional_after(args, {"--config"})
+        if sub == "format":
+            flags, targets = parse_formatter_args(args[sub_idx:], FORMATTER_VALUE_FLAGS["ruff-format"])
+            if not (flags & {"--check", "--diff", "--help", "-h", "--version"}):
+                if is_repo_wide_targets(targets, check_dir, root):
+                    return writer_action_reason("repository-wide formatter (ruff format)")
+        else:
+            ruff_args = args[sub_idx:] if sub == "check" else args
+            flags, targets = parse_formatter_args(ruff_args, FORMATTER_VALUE_FLAGS["ruff-check"])
+            if (flags & {"--fix", "--fix-only"}) and not (flags & {"--diff", "--no-fix", "--help", "-h", "--version"}):
+                if is_repo_wide_targets(targets, check_dir, root):
+                    return writer_action_reason("repository-wide formatter (ruff --fix)")
+    elif prog == "gofmt":
+        flags, targets = parse_formatter_args(args, FORMATTER_VALUE_FLAGS["gofmt"])
+        if "-w" in flags and not (flags & {"-h", "--help"}):
+            if is_repo_wide_targets(targets, check_dir, root):
+                return writer_action_reason("repository-wide formatter (gofmt -w)")
+    return None
+
+
+def writer_action_denial(payload, command, *, powershell):
+    """Deny disallowed writer shell actions unless granted in the worker's snapshotted spec."""
+    try:
+        agent_id = payload.get("agent_id")
+        native = isinstance(agent_id, str) and bool(agent_id)
+        session_id = payload.get("conversationId") if ANTIGRAVITY else payload.get("session_id")
+        prompt_hook = load_prompt_hook()
+        marked_writer = (
+            prompt_hook.is_worker_session(session_id)
+            and prompt_hook.worker_role(session_id) == "write"
+        )
+        if not (native or marked_writer):
+            return None
+        if native:
+            granted_commands, granted_files = set(), set()
+        else:
+            granted_commands, granted_files = prompt_hook.worker_action_grants(session_id)
+        cwd, workspaces = edit_location(payload)
+        try:
+            root = workspace_root(cwd, workspaces)
+        except Exception:
+            root = Path(os.path.normpath(cwd))
+        current_user = current_username()
+        posix = not powershell
+        iterator = (
+            iter_powershell_simple_commands(command, cwd)
+            if powershell else iter_posix_simple_commands(command, initial_dir=cwd)
+        )
+        for words, raw_words, redirects, normalized, cmd_dir in iterator:
+            if normalized in granted_commands:
+                continue
+            start, _, _ = command_start(words, posix=posix, raw_words=raw_words)
+            if reason := secret_read_denial(words, start, redirects, cmd_dir, root, granted_files, current_user):
+                return reason
+            if start >= len(words):
+                continue
+            effective_dir = env_wrapper_dir(words, raw_words, cmd_dir, posix=posix)
+            prog = program_name(words[start][0])
+            if reason := writer_workspace_command_denial(prog, words[start + 1:], effective_dir, root):
+                return reason
+    except Exception:
+        return None
+    return None
+
+
 def denial_reason(payload, *, read_launches=bash_launches):
     tool = payload.get("tool_name")
     tool_input = payload.get("tool_input") or {}
@@ -1462,6 +2425,8 @@ def denial_reason(payload, *, read_launches=bash_launches):
         if git_bash:
             # Git Bash reads CR LF as LF, so a backslash before it continues the line.
             command = command.replace("\r\n", "\n")
+        if reason := writer_action_denial(payload, command, powershell=(read_launches is powershell_launches)):
+            return reason
         command_text = command.casefold() if read_launches is powershell_launches else command
         orchestration_count = join_split_words(command_text).count("orchestration")
         lowered = command.casefold()
@@ -1585,7 +2550,13 @@ def antigravity_main():
             workspaces = payload.get("workspacePaths")
             normalized = {"cwd": payload.get("cwd") or (workspaces[0] if isinstance(workspaces, list) and workspaces else None)}
             if name == "run_command":
-                normalized |= {"tool_name": "Bash", "tool_input": {"command": args.get("CommandLine")}}
+                normalized |= {
+                    "tool_name": "Bash",
+                    "tool_input": {"command": args.get("CommandLine")},
+                    "conversationId": payload.get("conversationId"),
+                    "agent_id": payload.get("agent_id"),
+                    "workspacePaths": workspaces,
+                }
             else:
                 normalized |= {"tool_name": "Agent", "tool_input": {"prompt": args.get("Prompt")}}
             if name == "run_command" and sys.platform == "win32":

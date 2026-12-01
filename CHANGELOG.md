@@ -11,6 +11,8 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Added
 
+- Writers and native subagents can no longer run workspace-scoped destructive Git commands, package installs, database migrations, or repository-wide formatters, nor read secret files or another user's home through shell tools (`Bash`, `PowerShell`, `run_command`), unless the worker's first prompt grants the exact command under `## Verification` or exact file under `## Allowed edit surfaces`. Parent, unmarked, and non-writer worker sessions stay exempt (#187).
+
 - Workers and native subagents can no longer edit agent hook and settings files of Claude Code, Codex or Antigravity through the guarded edit tools, in either mode. A worker may edit one only when its first prompt names that exact file under `## Allowed edit surfaces`; native subagents get no exception, and `Bash` and `run_command` writes are not covered. See [Allowed edit surfaces](skills/odd-flow/references/delegation.md#allowed-edit-surfaces).
 
 - `skills/odd-flow/references/escalation.md` sets what the main session settles itself and what goes to the person. The main session answers worker permission prompts with Orca's `orchestration approve` and `deny`, never with pane keystrokes; approval needs the Orca setting "Let coordinators approve worker permission prompts". Verified with a Claude Code worker on macOS only.
