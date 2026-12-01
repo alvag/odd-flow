@@ -357,6 +357,36 @@ check_bash(
     reason_parts=("## Allowed edit surfaces",),
 )
 
+# 7. Compound Verification grants and non-matching cwd/USER home check.
+compound_writer = worker(
+    "w-compound",
+    surfaces=("src/app.py",),
+    verification=("npm ci && npm test", "cd src && npm install"),
+)
+check_bash("allow", "compound grant: npm ci && npm test", "npm ci && npm test", compound_writer)
+check_bash("allow", "compound grant (whitespace): npm ci && npm test", "npm  ci  &&\t npm test", compound_writer)
+check_bash("allow", "compound grant: cd src && npm install", "cd src && npm install", compound_writer)
+check_bash("deny", "part of compound grant alone: npm ci", "npm ci", compound_writer)
+check_bash("deny", "part of compound grant alone: npm install", "npm install", compound_writer)
+
+for label, cmd in (
+    ("git status", "git status"),
+    ("cat src/app.py", "cat src/app.py"),
+    ("pytest tests", "pytest tests"),
+):
+    check_all_runtimes(
+        "allow", f"cwd=/home/dev/proj USER=root allows {label}", cmd, writers,
+        cwd="/home/dev/proj", USER="root",
+    )
+check_all_runtimes(
+    "deny", "cwd=/home/dev/proj USER=root denies literal /home/bob/notes.txt",
+    "cat /home/bob/notes.txt", writers, cwd="/home/dev/proj", USER="root",
+)
+check_bash(
+    "deny", "cwd=/home/dev/proj USER=root denies ~bob/notes.txt",
+    "cat ~bob/notes.txt", writers["claude"], cwd="/home/dev/proj", USER="root",
+)
+
 for expected, (total, failed) in counts.items():
     print(f"{expected} cases: {total}, failed: {failed}")
 sys.exit(any(failed for _, failed in counts.values()))

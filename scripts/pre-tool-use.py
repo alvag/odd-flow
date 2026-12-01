@@ -1447,6 +1447,7 @@ JS_INSTALL_SUBCOMMANDS = {"install", "i", "add", "ci"}
 ENV_EXEMPT_SUFFIXES = {"example", "sample", "template"}
 SECRET_BASENAMES = {".netrc", ".npmrc", ".pypirc", "id_rsa", "id_ed25519"}
 OTHER_HOME_RE = re.compile(r"^/(?:users|home)/([^/]+)(?:/|$)", re.IGNORECASE)
+OTHER_TILDE_RE = re.compile(r"^~([^/\\+-][^/\\]*)(?:/|$)")
 PYTHON_PROGRAM_RE = re.compile(r"^(?:python(?:\d+(?:\.\d+)*)?|py)$", re.IGNORECASE)
 PYTHON_VALUE_FLAGS = {"-W", "-X", "-c", "-m"}
 NPX_VALUE_FLAGS = {"-p", "--package", "-c", "--call", "--cache", "--userconfig"}
@@ -1938,6 +1939,35 @@ def env_wrapper_dir(words, raw_words, base_dir, *, posix):
     return effective
 
 
+def path_inside_any(norm_str, bases):
+    candidate = Path(norm_str)
+    resolved_candidate = None
+    try:
+        resolved_candidate = candidate.resolve()
+    except OSError:
+        pass
+    for base in bases:
+        if base is None:
+            continue
+        base_paths = [Path(os.path.normpath(base))]
+        try:
+            base_paths.append(base.resolve())
+        except OSError:
+            pass
+        for check_base in base_paths:
+            for check_target in (candidate, resolved_candidate):
+                if check_target is None:
+                    continue
+                if check_target.is_relative_to(check_base):
+                    return True
+                try:
+                    if workspace_spelling(check_target, check_base).is_relative_to(check_base):
+                        return True
+                except OSError:
+                    pass
+    return False
+
+
 def is_secret_candidate(candidate, dynamic, current_dir, root, granted_files, current_user):
     """Return True if candidate names a secret file/directory not granted by exact surface."""
     if not candidate:
@@ -1960,30 +1990,32 @@ def is_secret_candidate(candidate, dynamic, current_dir, root, granted_files, cu
     )
     if not home_secret and home is not None and not dynamic:
         resolved = resolve_dir_token(candidate, dynamic, current_dir)
-        if resolved is not None:
-            for check_path in (resolved,):
-                if (check_path == home / ".ssh" or check_path.is_relative_to(home / ".ssh")
-                        or check_path == home / ".aws" / "credentials"
-                        or check_path.is_relative_to(home / ".aws" / "credentials")
-                        or check_path == home / ".netrc"):
-                    home_secret = True
-                    break
+        if resolved is not None and (
+            resolved == home / ".ssh" or resolved.is_relative_to(home / ".ssh")
+            or resolved == home / ".aws" / "credentials"
+            or resolved.is_relative_to(home / ".aws" / "credentials")
+            or resolved == home / ".netrc"
+        ):
+            home_secret = True
 
     other_home = False
-    paths_to_check = [posixpath.normpath(slash)]
-    if not dynamic and current_dir is not None and not slash.startswith(("~", "$")):
-        joined = Path(os.path.normpath(current_dir / candidate))
-        paths_to_check.append(joined.as_posix())
-        try:
-            paths_to_check.append(joined.resolve().as_posix())
-        except OSError:
-            pass
-    for check_p in paths_to_check:
-        if match := OTHER_HOME_RE.match(check_p):
-            user = match.group(1)
-            if current_user is None or user.casefold() != current_user.casefold():
-                other_home = True
-                break
+    if slash.startswith("/"):
+        if not path_inside_any(norm_slash, (home, root)):
+            if match := OTHER_HOME_RE.match(norm_slash):
+                user = match.group(1)
+                if current_user is None or user.casefold() != current_user.casefold():
+                    other_home = True
+    elif slash.startswith("~/") and home is not None:
+        expanded = posixpath.normpath(f"{home.as_posix()}/{slash[2:]}")
+        if not path_inside_any(expanded, (home, root)):
+            if match := OTHER_HOME_RE.match(expanded):
+                user = match.group(1)
+                if current_user is None or user.casefold() != current_user.casefold():
+                    other_home = True
+    elif match := OTHER_TILDE_RE.match(slash):
+        user = match.group(1)
+        if current_user is None or user.casefold() != current_user.casefold():
+            other_home = True
 
     if not (env_secret or home_secret or other_home):
         return False
@@ -2369,6 +2401,8 @@ def writer_action_denial(payload, command, *, powershell):
             granted_commands, granted_files = set(), set()
         else:
             granted_commands, granted_files = prompt_hook.worker_action_grants(session_id)
+        if " ".join(command.split()) in granted_commands:
+            return None
         cwd, workspaces = edit_location(payload)
         try:
             root = workspace_root(cwd, workspaces)
@@ -2455,20 +2489,38 @@ def read_writer_launch_count(record):
     if record is None:
         return 0
     try:
-        count = int(record.read_text(encoding="ascii").strip())
-        return count if count > 0 else 0
-    except (OSError, ValueError):
+        data = record.read_bytes()
+    except OSError:
         return 0
+    if not data or data.strip(b"1"):
+        return 0
+    return len(data)
 
 
-def write_writer_launch_count(record, count):
-    if record is None:
+def append_writer_launch_count(record, launches):
+    if record is None or launches <= 0:
         return
     try:
         record.parent.mkdir(parents=True, exist_ok=True)
-        record.write_text(str(max(0, count)), encoding="ascii")
+        fd = os.open(record, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            os.write(fd, b"1" * launches)
+        finally:
+            os.close(fd)
     except OSError:
         pass
+
+
+def reset_writer_launch_count(record):
+    if record is None:
+        return
+    try:
+        record.unlink(missing_ok=True)
+    except OSError:
+        try:
+            record.write_bytes(b"")
+        except OSError:
+            pass
 
 
 def seam_check_update(payload, *, writer_launches=0, committing=False):
@@ -2485,11 +2537,11 @@ def seam_check_update(payload, *, writer_launches=0, committing=False):
         if prompt_hook.mode_state(session_id).get("mode") != "full-delegation":
             return None
         record = prompt_hook.session_marker(session_id, WRITER_LAUNCH_BUCKET)
-        count = read_writer_launch_count(record)
         if committing:
+            count = read_writer_launch_count(record)
             total = count + max(0, writer_launches)
             if count or writer_launches > 0:
-                write_writer_launch_count(record, 0)
+                reset_writer_launch_count(record)
             if total >= 2:
                 return (
                     f"{total} writer launches ran since the last commit. "
@@ -2497,7 +2549,7 @@ def seam_check_update(payload, *, writer_launches=0, committing=False):
                     "then retry; the retry passes."
                 )
             return None
-        write_writer_launch_count(record, count + writer_launches)
+        append_writer_launch_count(record, writer_launches)
     except Exception:
         return None
     return None

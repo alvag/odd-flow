@@ -292,12 +292,24 @@ launch_native("allow", "writer launch with unwritable CLAUDE_PLUGIN_DATA", WRITE
 check_commit("allow", "commit with unwritable CLAUDE_PLUGIN_DATA", "parent-blocked",
              CLAUDE_PLUGIN_DATA=str(blocked))
 
+import concurrent.futures
 import hashlib
 corrupt_key = hashlib.sha256(b"parent-corrupt").hexdigest()
 (data / "writer-launches").mkdir(parents=True, exist_ok=True)
 (data / "writer-launches" / corrupt_key).write_text("not-a-number")
 prompt("parent-corrupt", "work", **FULL)
 check_commit("allow", "commit with corrupt count record treated as 0", "parent-corrupt", **FULL)
+
+# Concurrent writer launches must not lose counts (10 rounds).
+for round_num in range(10):
+    session = f"parent-race-{round_num}"
+    prompt(session, "work", **FULL)
+    payload = native_launch_payload(WRITER_BRIEF, session)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: hook("pre-tool-use.py", payload, None, **FULL), range(2)))
+    assert all(r.returncode == 0 and not r.stderr and not r.stdout for r in results), results
+    check_commit("deny", f"concurrent launches round {round_num} denied once", session, count=2, **FULL)
+    check_commit("allow", f"concurrent launches round {round_num} retry allowed", session, **FULL)
 
 for expected, (total, failed) in counts.items():
     print(f"{expected} cases: {total}, failed: {failed}")
