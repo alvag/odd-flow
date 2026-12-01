@@ -173,4 +173,4 @@ For an agent without the plugin, `skills/odd-flow/scripts/init.py` can write the
 
 - A new instruction must answer an observed failure.
 - A rule that a hook or script can enforce goes into that hook or script, not into prompt text.
-- `tests/instruction-budget-check.sh` caps the words the main session loads.
+- `tests/instruction-budget-check.sh` caps the words of two fixed file sets (the always-read set and the low-risk path), not everything a session reads.

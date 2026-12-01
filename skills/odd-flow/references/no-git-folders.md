@@ -1,17 +1,17 @@
 # Folders without Git
 
-Load before launching a writer for a project folder without Git, in either mode, inside or outside Orca.
+Load before launching a writer for a folder without Git, in either mode, inside or outside Orca.
 
 ## Project folders without Git
 
-Get the folder's real path (`pwd -P` in the folder). Inside Orca, if it is not registered, register it with `orca repo add --path "$folder" --kind folder`. Take the [shadow snapshot](#shadow-snapshots) before launch.
+Get the folder's real path (`pwd -P` in the folder) and take the [shadow snapshot](#shadow-snapshots) before launch; subagent fallbacks skip the Orca terminal steps below.
 
-Skip pane placement: a split runs in the parent's workspace. In place of [terminal step 2](orca-dispatch.md#launch-one-worker):
+Orca-only terminal steps (skip pane placement, which uses the parent's workspace): if unregistered, run `orca repo add --path "$folder" --kind folder`. Replace [terminal step 2](orca-dispatch.md#launch-one-worker):
 
 - Codex: run `ORCA terminal create --worktree "path:$folder" --title "<T# role: short title>" --command "$CMD" --json` and keep the terminal `handle`. Set `CMD` in the same shell command straight from the resolve JSON (`CMD=$(python3 <skill-dir>/scripts/profile.py resolve <role> --json | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["terminal_command"])')`); never paste its text inside the quotes, where the parent's shell would expand `$`, backticks or `"`.
 - Other agents: run `ORCA agent launch --surface terminal --worktree "path:$folder" <flags> --json` and keep `outcome.handle`.
 
-Use the other terminal steps unchanged.
+Other Orca terminal steps run unchanged.
 
 At task close, if you registered the folder for this task, wait until the writer's terminal is closed, then run `orca project setup-delete --setup <id> --force` using the setup whose `path` in `orca project setups --json` matches the folder's real path. Leave any pre-existing entry in place.
 

@@ -1,12 +1,8 @@
-# Worker spec template
+# Worker spec body template
 
-Fill every `<...>` and delete sections that do not apply to the role. Keep the headings exactly as written. Close every code fence with at most three spaces of indentation, or the rest of the spec, including `## Allowed edit surfaces`, becomes code.
+Fill every `<...>` and delete sections that do not apply to the role; `scripts/spec.py` adds the `# Role:` header and role prompt. Keep the headings exactly as written. Close every code fence with at most three spaces of indentation, or the rest of the spec, including `## Allowed edit surfaces`, becomes code.
 
 ```markdown
-# Role: <explore | write | verify | review | refute>
-
-<paste the body of assets/roles/<role>.md here>
-
 ## Task
 
 Spec: odd/tasks/<feature>.md, T<n>, S<a>-S<b>. Read the document until "## Log".

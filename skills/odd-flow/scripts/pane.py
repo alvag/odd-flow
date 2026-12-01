@@ -7,6 +7,7 @@ import errno
 import io
 import json
 import os
+from pathlib import Path
 import re
 import struct
 import subprocess
@@ -27,7 +28,7 @@ else:
 # Isolated mode omits the script directory. Always import the bundled profile.
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 sys.dont_write_bytecode = True
-from profile import ProfileError, configure_cli_output, load_profiles, orca_line, orca_terminal, resolve_role
+from profile import BASE_ROLES, ROLES, ProfileError, configure_cli_output, load_profiles, orca_line, orca_terminal, resolve_role
 
 
 SPLIT_HINT = "A pane may have opened. Check terminal list and close it."
@@ -373,11 +374,45 @@ def pane_lock(path):
         os.close(fd)
 
 
+def read_spec_role(path):
+    try:
+        spec_path = Path(path)
+        if not spec_path.is_file():
+            raise OSError("not a readable regular file")
+        text = spec_path.read_text(encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        raise ProfileError(f"cannot read spec file {path!r}: {exc}") from exc
+    first = next((line.strip() for line in text.lstrip("\ufeff").splitlines() if line.strip()), "")
+    match = re.fullmatch(r"# Role:[ \t]+([A-Za-z0-9-]+)", first, re.IGNORECASE | re.ASCII)
+    if not match:
+        raise ProfileError(f"spec file {path!r} has no valid first-line '# Role: <role>' header")
+    role = match.group(1).lower()
+    if role not in BASE_ROLES:
+        raise ProfileError(f"unknown role '{role}' in {path!r} (known: {', '.join(BASE_ROLES)})")
+    return role
+
+
+def role_base(role):
+    return "review" if role in ROLES and role.startswith("review-") else role
+
+
+def resolve_open_role(args):
+    if args.role is None and args.spec_file is None:
+        raise ProfileError("pass --role or --spec-file")
+    spec_role = read_spec_role(args.spec_file) if args.spec_file is not None else None
+    if args.role is not None and spec_role is not None:
+        if args.role != spec_role and role_base(args.role) != spec_role:
+            raise ProfileError(f"--role {args.role!r} does not match spec role {spec_role!r}")
+        return args.role
+    return spec_role if spec_role is not None else args.role
+
+
 def open_pane(args):
+    role_name = resolve_open_role(args)
     parent = orca_terminal()
     if parent is None:
         raise ProfileError(orca_line())
-    role = resolve_role(load_profiles(), args.role)
+    role = resolve_role(load_profiles(), role_name)
     try:
         min_cols = int(os.environ.get("ODD_FLOW_SPLIT_MIN_COLS", "160"))
         if min_cols <= 0:
@@ -528,7 +563,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     open_cmd = sub.add_parser("open", help="open a split pane or tab")
-    open_cmd.add_argument("--role", required=True)
+    open_cmd.add_argument("--role", help="worker role (required unless --spec-file is given)")
+    open_cmd.add_argument("--spec-file", help="worker spec file whose first line gives # Role: <role>")
     open_cmd.add_argument("--title", required=True)
     open_cmd.add_argument("--cols", type=int, help="override the measured parent width")
     open_cmd.add_argument("--json", action="store_true")

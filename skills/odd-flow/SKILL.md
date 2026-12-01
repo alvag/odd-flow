@@ -9,12 +9,12 @@ metadata:
 
 ## Activation Contract
 
-- Load on `/odd-flow` (in Claude Code, `/odd-flow:odd-flow`) with no argument, `--profile <p>`, `--profile-default <p>`, `--profiles`, `--create-profile <p>`, `--mode <m>`, `--profile-mode <p> <m>`, `init` or `check [--json]`, or on a request to work in ODD, manage profiles or run role workers through Orca.
+- Load on `/odd-flow` (in Claude Code, `/odd-flow:odd-flow`) with no argument, `--profile <p>`, `--profile-default <p>`, `--profiles`, `--create-profile <p>`, `--mode <m>`, `--profile-mode <p> <m>`, `init` or `check [--json]`, or to work in ODD, manage profiles or run Orca role workers.
 - Once loaded, ODD governs every later request of this session.
 
 ## Hard Rules
 
-1. Follow the active mode file, named by the `mode:` line of `scripts/profile.py show`: `references/mode-organic.md` or `references/mode-full-delegation.md`. Load only that one; when a later `mode:` line names the other file, it replaces the earlier mode's rules, including the core block injected at session start.
+1. Follow the active mode file, named by the `mode:` line of `scripts/profile.py show`: `references/mode-organic.md` or `references/mode-full-delegation.md`. Load only that one; a later `mode:` line for the other file replaces the earlier rules, including the session-start core block.
 2. Before every launch, resolve the role with `scripts/profile.py resolve <role>`; never reuse flags from memory. Print its `notice` line.
 3. If a launch fails because of the agent or model, report role, profile and error. Never switch model or agent on your own; the Without Orca fallback is the only sanctioned switch, and its notice names it.
 4. Quote user requirements verbatim; hand work to workers by reference, never by paraphrase.
@@ -23,7 +23,7 @@ metadata:
 
 ## Execution Steps
 
-1. On activation with a profile or mode command (`--profile`, `--profile-default`, `--profiles`, `--create-profile`, `--mode`, `--profile-mode`), load `references/profiles.md` and follow its Commands section. Otherwise run `python3 <skill-dir>/scripts/profile.py show`. Report the profile and mode lines in one sentence, and load the mode file the `mode:` line names.
+1. For a profile or mode command (`--profile`, `--profile-default`, `--profiles`, `--create-profile`, `--mode`, `--profile-mode`), load `references/profiles.md` (Commands). Otherwise run `python3 <skill-dir>/scripts/profile.py show`. Report the profile and mode lines in one sentence, and load the mode file the `mode:` line names.
 2. Run each request through ODD: Authorize, Explore, Resolve uncertainty, Classify, Track (large only), Implement, Close.
 3. For `/odd-flow check [--json]`, run `python3 -I <skill-dir>/scripts/install_check.py [--json]`, relay its output, and never reinstall on the user's behalf as part of the check.
 
@@ -39,7 +39,8 @@ Load a reference only when its step starts.
 |---|---|
 | Any request in an active session | `references/odd-protocol.md`, the active mode file |
 | A delegation trigger may hold, or any writer launch | `references/delegation.md` |
-| Launching a worker, and on every wake | `references/orca-dispatch.md` (outside Orca, its Without Orca section), `assets/spec-template.md`, `assets/roles/<role>.md` |
+| Launching a worker, and on every wake | `references/orca-dispatch.md` (outside Orca: Without Orca section) |
+| Launching a worker | `assets/spec-template.md` |
 | Resolved agent is codex | `references/orca-codex.md` |
 | Parent or worker is antigravity | `references/orca-antigravity.md` |
 | `pane.py` fails, split timeout, Windows parent | `references/orca-recovery.md` |
