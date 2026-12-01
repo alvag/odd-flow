@@ -165,5 +165,6 @@ For an agent without the plugin, `skills/odd-flow/scripts/init.py` can write the
 ## Checks
 
 - Run all test suites with `bash tests/run.sh`.
+- `tests/run.sh` unsets `CLAUDE_PLUGIN_DATA` and `PLUGIN_DATA`. When you run a suite or a hook probe directly, unset them or point them at scratch: an inherited value can name another plugin's real data directory.
 - `claude plugin validate .`
-- `echo '{"source":"startup"}' | python3 -I scripts/session-start.py`
+- `echo '{"source":"startup"}' | env -u CLAUDE_PLUGIN_DATA -u PLUGIN_DATA python3 -I scripts/session-start.py`
