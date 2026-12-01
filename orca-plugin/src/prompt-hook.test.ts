@@ -376,7 +376,9 @@ for (const [name, readSnapshot, reason, hint] of [
       assert.deepEqual(readdirSync(dir), [])
       assertIssuanceFailure(logs, dir, reason)
       assert.ok(logs[0].includes(hint), logs[0])
-      assert.ok(!logs[0].includes('private'))
+      for (const injected of ['private stderr', 'private path', 'private output', 'D:(A;;FA;;;']) {
+        assert.ok(!logs[0].includes(injected), logs[0])
+      }
       assert.ok(!logs[0].includes(sid))
       assert.ok(!logs[0].includes('S-1-5-x'))
       assert.ok(!logs[0].includes(`\u017f${sid.slice(1)}`))
@@ -752,7 +754,7 @@ test('a queued PowerShell check that times out leaves the in-flight check runnin
   assert.equal(children.length, 1)
 })
 
-test('a queued PowerShell check already expired at dequeue fails alone and keeps the child', async (t) => {
+test('a queued PowerShell check already expired at dequeue fails alone and keeps the child', { timeout: 3000 }, async (t) => {
   const { children, dir } = await fakePromptWorker(t)
   let now = 0
   t.mock.method(performance, 'now', () => now)
@@ -761,11 +763,15 @@ test('a queued PowerShell check already expired at dequeue fails alone and keeps
   const expired = windowsTokenDirectoryChecker.check(`${dir}-expired`, 1500)
   const next = windowsTokenDirectoryChecker.check(`${dir}-next`, 10_000)
   const request = await children[0].request()
+  // Collected rather than awaited: with the timers mocked, an unsettled verdict would never resolve.
+  let expiredVerdict: unknown
+  void expired.then(verdict => { expiredVerdict = verdict })
   // The deadline passes without a timer tick, so the reply is handled before the expired check's timer.
   now = 1500
   children[0].reply(request)
   assert.deepEqual(await inFlight, { ok: true })
-  assert.deepEqual(await expired, {
+  await nextTurn()
+  assert.deepEqual(expiredVerdict, {
     ok: false,
     reason: 'worker-tokens PowerShell owner, DACL and current user SID check timed out. Fix the permissions of worker-tokens; see orca-plugin/README.md.'
   })
