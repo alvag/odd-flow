@@ -517,7 +517,7 @@ sessions_path=$(native_path "$SF/sessions")
 sessions_errno=$(python3 -I -c 'import errno, sys; print(OSError(errno.ENOTDIR, "Not a directory", sys.argv[1]), end="")' "$sessions_path")
 expect "sessions as file: prune keeps full path in errno" "$prune_zero"$'\n'"odd-flow: $sessions_path: cannot read session bindings: $sessions_errno" "$out" 2 $ec exact
 
-python3 -I - "$P" "$T" "$read_restricted" "$write_restricted" <<'PY'
+python3 -I - "$P" "$T" "$read_restricted" "$write_restricted" "$search_restricted" <<'PY'
 import atexit
 import errno
 import hashlib
@@ -531,7 +531,7 @@ import tempfile
 import time
 from pathlib import Path
 
-script, scratch, read_restricted, write_restricted = sys.argv[1:]
+script, scratch, read_restricted, write_restricted, search_restricted = sys.argv[1:]
 root = Path(scratch) / "session-state"
 if sys.platform == "win32":
     temp = Path(os.environ["TEMP"])
@@ -765,6 +765,30 @@ if read_restricted == "1":
         unreadable_prompt_dir.chmod(0o700)
     assert unreadable_result.returncode == 2, unreadable_result
     assert unreadable_worker.is_file(), unreadable_worker
+
+# A symlinked prompt-sessions folder must keep old worker records in that data dir.
+linked_worker = file(linked_bucket / "worker-roles" / old_key, expired_by_default, [])
+if (linked_bucket / "prompt-sessions").is_symlink():
+    linked_result = subprocess.run([sys.executable, "-I", script, "prune"], env=env,
+                                   capture_output=True, text=True)
+    assert linked_worker.is_file(), linked_result
+
+# A non-searchable prompt-sessions folder keeps old worker records and reports each inspect error once.
+if search_restricted == "1":
+    held_key = hashlib.sha256(b"held session").hexdigest()
+    held_prompt = file(data_dirs[0] / "prompt-sessions" / held_key, now, [])
+    held_worker = file(data_dirs[0] / "worker-roles" / held_key, expired_by_default, [])
+    try:
+        held_prompt.parent.chmod(0o600)
+        held_result = subprocess.run([sys.executable, "-I", script, "prune"], env=env,
+                                     capture_output=True, text=True)
+    finally:
+        held_prompt.parent.chmod(0o700)
+    assert held_result.returncode == 2, held_result
+    assert held_worker.is_file(), held_worker
+    inspect_lines = [line for line in held_result.stderr.splitlines()
+                     if f"{held_prompt}: cannot inspect prompt-hook record:" in line]
+    assert len(inspect_lines) == 1, held_result.stderr
 PY
 fixture_status=$?
 if [[ "$fixture_status" == 0 ]]; then

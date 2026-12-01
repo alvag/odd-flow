@@ -604,6 +604,30 @@ class SessionCleanupCheck(unittest.TestCase):
         self.assertEqual((result.returncode, result.stderr), (0, b""))
         self.assertIn(load_error_note, context(result))
 
+    @unittest.skipIf(os.name == "nt", "POSIX symlink")
+    def test_linked_prompt_sessions_keeps_worker_records(self):
+        outside = self.state / "outside-prompts"
+        outside.mkdir(parents=True)
+        (outside / key("linked")).write_text("worker")
+        self.data.mkdir(parents=True, exist_ok=True)
+        (self.data / "prompt-sessions").symlink_to(outside, target_is_directory=True)
+        workers = [record(self.data / b / key("linked"))
+                   for b in ("worker-surfaces", "worker-roles", "worker-action-grants", "writer-launches")]
+        self.output(self.hook(CLAUDE_PLUGIN_DATA=self.data))
+        for path in workers:
+            self.assertTrue(path.exists(), path)
+
+    @unittest.skipIf(os.name == "nt" or os.geteuid() == 0, "POSIX permissions")
+    def test_unsearchable_prompt_sessions_keeps_worker_records(self):
+        prompt = record(self.data / "prompt-sessions" / key("held"), 1)
+        worker = record(self.data / "worker-roles" / key("held"))
+        prompt.parent.chmod(0o600)
+        try:
+            self.output(self.hook(CLAUDE_PLUGIN_DATA=self.data))
+        finally:
+            prompt.parent.chmod(0o700)
+        self.assertTrue(worker.exists())
+
 
 unittest.main(verbosity=2)
 PY

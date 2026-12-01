@@ -1005,8 +1005,11 @@ def _windows_mtime(ticks):
     return (ticks - 116_444_736_000_000_000) / 10_000_000
 
 
-def _pin_windows_chain(pins, base, parts, parent=None):
-    """Pin each directory and return the leaf handle, or None if missing or linked."""
+_LINKED_STATE_DIR = object()
+
+
+def _pin_windows_chain(pins, base, parts, parent=None, *, linked=None):
+    """Pin each directory and return the leaf handle, None if missing, or linked if a reparse point."""
     path = base
     if parent is not None:
         kernel32, handle = parent
@@ -1032,7 +1035,7 @@ def _pin_windows_chain(pins, base, parts, parent=None):
         except OSError as exc:
             raise _state_path_error(exc, target) from exc
         if part is not None and info.dwFileAttributes & 0x0400:  # FILE_ATTRIBUTE_REPARSE_POINT
-            return None
+            return linked
         if not info.dwFileAttributes & 0x10:  # FILE_ATTRIBUTE_DIRECTORY
             error = NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR))
             raise _state_path_error(error, target)
@@ -1076,17 +1079,18 @@ def _remove_pinned_windows_file(kernel32, parent, path, scanned_id, cutoff, labe
 
 
 @contextmanager
-def _open_state_dir(base, *parts, pinned_parent=None):
+def _open_state_dir(base, *parts, pinned_parent=None, linked=None):
     """Follow the configured base, but not symlinks inside odd-flow state.
 
     pinned_parent is base already opened by the caller, who keeps ownership of it.
-    Yield None for a missing or linked directory. Otherwise yield a directory
-    descriptor or, on Windows, the pinned leaf handle and scanned IDs.
+    Yield None for a missing directory, or `linked` for a symlinked/junctioned
+    directory. Otherwise yield a directory descriptor or, on Windows, the pinned
+    leaf handle and scanned IDs.
     """
     if os.name == "nt":
         with ExitStack() as pins:
-            leaf = _pin_windows_chain(pins, base, parts, pinned_parent)
-            yield (*leaf, {}) if leaf is not None else None
+            leaf = _pin_windows_chain(pins, base, parts, pinned_parent, linked=linked)
+            yield (*leaf, {}) if isinstance(leaf, tuple) else leaf
         return
     flags = os.O_RDONLY | os.O_DIRECTORY
     try:
@@ -1101,16 +1105,15 @@ def _open_state_dir(base, *parts, pinned_parent=None):
         for part in parts:
             path /= part
             try:
-                child = None if stat.S_ISLNK(os.lstat(part, dir_fd=fd).st_mode) else os.open(
-                    part, flags | os.O_NOFOLLOW, dir_fd=fd
-                )
+                if stat.S_ISLNK(os.lstat(part, dir_fd=fd).st_mode):
+                    yield linked
+                    return
+                child = os.open(part, flags | os.O_NOFOLLOW, dir_fd=fd)
             except FileNotFoundError:
-                child = None
-            except OSError as exc:
-                raise _state_path_error(exc, path) from exc
-            if child is None:
                 yield None
                 return
+            except OSError as exc:
+                raise _state_path_error(exc, path) from exc
             os.close(fd)
             fd = child
         yield fd
@@ -1290,7 +1293,7 @@ def _list_state_files(fd, folder, label, cutoff, errors, deadline, *, remove=Fal
                 yield path
 
 
-def _prompt_session_present(prompt_fd, prompt_folder, entry, errors):
+def _prompt_session_present(prompt_fd, prompt_folder, entry, errors, reported_prompt_errors=None):
     """Return True when prompt-sessions/<entry> exists or its absence cannot be verified."""
     if prompt_fd is None:
         return False
@@ -1305,7 +1308,11 @@ def _prompt_session_present(prompt_fd, prompt_folder, entry, errors):
         return False
     except OSError as exc:
         detail = _state_path_error(exc, prompt_path)
-        _record_state_error(errors, f"{prompt_path}: cannot inspect prompt-hook record: {detail}", exc)
+        message = f"{prompt_path}: cannot inspect prompt-hook record: {detail}"
+        if reported_prompt_errors is None or message not in reported_prompt_errors:
+            if reported_prompt_errors is not None:
+                reported_prompt_errors.add(message)
+            _record_state_error(errors, message, exc)
         return True
     return True
 
@@ -1314,6 +1321,7 @@ def _scan_session_state(data_dirs, cutoff, *, remove, errors=None, deadline=None
                         start_index=0, progress=None):
     result = {key: [] for key in ("session_bindings", "prompt_sessions", "session_modes", "worker_records")}
     bindings_found = False
+    reported_prompt_errors = set()
     if start_index == 0 and progress is None:
         # Discovery may yield pinned handles that stay open only while the generator is suspended.
         scan_order = enumerate(_state_folders(data_dirs))
@@ -1329,6 +1337,7 @@ def _scan_session_state(data_dirs, cutoff, *, remove, errors=None, deadline=None
                 progress.update(exhausted=True, next_index=index)
             break
         folder = base.joinpath(*parts)
+        errors_before = len(errors) if errors is not None else 0
         try:
             with ExitStack() as stack:
                 fd = stack.enter_context(_open_state_dir(base, *parts, pinned_parent=parent))
@@ -1346,14 +1355,22 @@ def _scan_session_state(data_dirs, cutoff, *, remove, errors=None, deadline=None
                                 prompt_checked = True
                                 try:
                                     prompt_fd = stack.enter_context(
-                                        _open_state_dir(base, *parts[:-1], "prompt-sessions", pinned_parent=parent)
+                                        _open_state_dir(
+                                            base, *parts[:-1], "prompt-sessions",
+                                            pinned_parent=parent, linked=_LINKED_STATE_DIR,
+                                        )
                                     )
                                 except OSError as exc:
-                                    _record_state_error(
-                                        errors, f"{prompt_folder}: cannot read prompt-hook records: {exc}", exc,
-                                    )
+                                    message = f"{prompt_folder}: cannot read prompt-hook records: {exc}"
+                                    if message not in reported_prompt_errors:
+                                        reported_prompt_errors.add(message)
+                                        _record_state_error(errors, message, exc)
                                     break
-                            if _prompt_session_present(prompt_fd, prompt_folder, path.name, errors):
+                                if prompt_fd is _LINKED_STATE_DIR:
+                                    break
+                            if _prompt_session_present(
+                                prompt_fd, prompt_folder, path.name, errors, reported_prompt_errors,
+                            ):
                                 continue
                         try:
                             if not remove_session_file(path, dir_fd=fd, label=label):
@@ -1368,6 +1385,8 @@ def _scan_session_state(data_dirs, cutoff, *, remove, errors=None, deadline=None
             if errors is None:
                 raise
             errors.append(exc)
+        if key == "prompt_sessions" and errors is not None:
+            reported_prompt_errors.update(str(error) for error in errors[errors_before:])
         # A folder that stops at the deadline is passed over so a later start reaches the next ones.
         if deadline is not None and time.monotonic() >= deadline:
             if progress is not None:

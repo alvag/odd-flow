@@ -919,6 +919,25 @@ runpy.run_path(script, run_name="__main__")
         self.assertTrue(errors and "cannot inspect prompt-hook record" in errors[0], errors)
         self.assert_present([doubt_worker, active_prompt, *active_workers])
 
+    def test_junction_prompt_sessions_keeps_worker_records(self):
+        outside = self.outside / "linked-prompts"
+        outside.mkdir(parents=True, exist_ok=True)
+        (outside / key("linked")).write_bytes(b"worker")
+        self.data.mkdir(parents=True, exist_ok=True)
+        junction(self.data / "prompt-sessions", outside)
+        worker_buckets = ("worker-surfaces", "worker-roles", "worker-action-grants", "writer-launches")
+        workers = [record(self.data / wb / key("linked")) for wb in worker_buckets]
+        lines, _ = self.prune()
+        self.assertEqual(lines, [
+            "no session bindings",
+            "removed 0 prompt-hook record(s) older than 30 days",
+            "removed 0 mode-notice record(s) older than 30 days",
+            "removed 0 worker record(s) older than 30 days",
+        ])
+        self.assert_present(workers)
+        self.cleanup(self.data)
+        self.assert_present(workers)
+
 
 unittest.main(verbosity=2)
 PY
