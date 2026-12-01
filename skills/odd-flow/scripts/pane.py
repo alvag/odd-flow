@@ -340,7 +340,7 @@ def recorded_width(path):
             age = time.time() - os.fstat(record.fileno()).st_mtime
             if not 0 <= age <= 10 * 60:
                 return None
-            return int(record.read(16))
+            return int(record.read(16)), age
     except (OSError, ValueError):
         return None
 
@@ -430,14 +430,16 @@ def open_pane(args):
         if command is None:
             result["reason"] = f"no split command for {role['agent']}"
             return result, role
-        saved_cols = None
+        saved_cols = saved_age = None
+        # The parent TTY can lag after a split closes. With the parent alone in its tab, a fresh record
+        # (written before pane.py's own right split, trusted for 10 minutes) wins over a narrow measured width.
         if (
             target is None and parent_alone and args.cols is None
             and cols is not None and cols < min_cols
         ):
             recorded = recorded_width(width_path)
-            if recorded is not None and recorded >= min_cols:
-                saved_cols = recorded
+            if recorded is not None and recorded[0] >= min_cols:
+                saved_cols, saved_age = recorded
         direction = None
         if target:
             result.update(placement="split-below", target=target, reason="right column exists")
@@ -445,7 +447,9 @@ def open_pane(args):
         elif (cols is not None and cols >= min_cols) or saved_cols is not None:
             reason = (
                 f"parent terminal has at least {min_cols} columns" if saved_cols is None
-                else f"parent terminal measured {cols} columns; recorded width is {saved_cols} columns"
+                else f"parent terminal measured {cols} columns; recorded width is {saved_cols} columns; "
+                     f"using the recorded width ({int(saved_age)}s old) "
+                     "because the parent TTY can lag after a split closes"
             )
             result.update(placement="split-right", target=parent, reason=reason)
             direction = "vertical"

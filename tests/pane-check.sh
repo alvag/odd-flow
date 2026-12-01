@@ -415,9 +415,9 @@ expect "consecutive launches: measure again and split right at 219 columns" 0 "$
 
 # Orca reports the parent alone again when the split closes, before the TTY grows.
 printf '219\n' >"$width_record"
-out=$(widths='110 110 110' settle_ms=200 open_pane --role verify); ec=$?
+out=$(record_age=90 widths='110 110 110' settle_ms=200 open_pane --role verify); ec=$?
 expect "parent alone after a split closes: use the fresh recorded width after settling" 0 "$ec" \
-  '"cols": 110, "min_cols": 160, "reason": "parent terminal measured 110 columns; recorded width is 219 columns"' \
+  '"cols": 110, "min_cols": 160, "reason": "parent terminal measured 110 columns; recorded width is 219 columns; using the recorded width (90s old) because the parent TTY can lag after a split closes"' \
   "$list_call$right_call$title_call"$'\n\nend argv\nsamples:\n0 True\n100 True'"$at_200"
 
 printf '219\n' >"$width_record"
@@ -815,7 +815,7 @@ if [[ -z "$windows" ]]; then
   printf '219\n' >"$width_record"
   out=$(posix_ttys='ttys006:80 ttys015 ??' settle_ms=0 open_pane --role verify); ec=$?
   expect "POSIX: unopenable outer TTY falls back to inner TTY and recorded width" 0 "$ec" \
-    '"placement": "split-right", "handle": "term_new", "parent": "term_parent", "target": "term_parent", "cols": 80, "min_cols": 160, "reason": "parent terminal measured 80 columns; recorded width is 219 columns"' \
+    '"placement": "split-right", "handle": "term_new", "parent": "term_parent", "target": "term_parent", "cols": 80, "min_cols": 160, "reason": "parent terminal measured 80 columns; recorded width is 219 columns;' \
     "$list_call$right_call$title_call"
 fi
 
