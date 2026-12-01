@@ -189,6 +189,9 @@ issue_208_allows = [
     ("grep --exclude=.env", "grep --exclude=.env -r foo src"),
     ("git check-ignore .env", "git check-ignore .env"),
     ("cat /Users/Shared/notes.txt", "cat /Users/Shared/notes.txt"),
+    ("arithmetic $((1<<2))", "echo $((1<<2))"),
+    ("arithmetic x=$((1 << 3))", "x=$((1 << 3)); echo $x"),
+    ("arithmetic ((x = 1 << 3))", "((x = 1 << 3))"),
 ]
 for cmd_label, cmd in issue_208_allows:
     for kind in ("write", "native subagent"):

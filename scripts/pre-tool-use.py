@@ -73,7 +73,7 @@ ORCHESTRATION_DECOY = re.compile(
 SHELL_QUOTING = str.maketrans("", "", "'\"`\\^$")
 NESTED_LAUNCH_ARG = re.compile(r"(?<![\w-])(?:orca|task-create|worker-start|--spec(?:-file)?)(?![\w-])",
                                re.IGNORECASE)
-SPEC_FLAGS = {"--spec", "--spec-file", "--task", "--retry-of"}
+SPEC_FLAGS = {"--spec", "--spec-file", "--task"}
 VALUE_FLAGS = {
     "--agent", "--base-branch", "--comment", "--deps", "--display-name", "--effort",
     "--environment", "--for", "--from", "--item", "--model", "--name", "--on", "--on-client",
@@ -863,6 +863,8 @@ def powershell_launches(command, *, scan):
 def launch_spec(verb, args):
     """Find the spec-or-task option, or return None for a help request."""
     selected = None
+    has_retry_of = False
+    retry_empty = False
     i = 0
     while i < len(args):
         word, dynamic = args[i]
@@ -879,11 +881,25 @@ def launch_spec(verb, args):
                 raise LaunchError(f"cannot parse {verb} arguments: {key} needs a value")
             value, dynamic = args[i]
             i += 1
+        if key == "--retry-of":
+            has_retry_of = True
+            retry_empty |= not value
         if key in SPEC_FLAGS:
             if selected is not None or not value:
                 raise LaunchError(f"cannot parse {verb} arguments: expected exactly one non-empty spec or task option")
             selected = key, value, dynamic
-    if selected is None or (selected[0] in {"--task", "--retry-of"} and verb != "worker-start"):
+    if has_retry_of:
+        if verb != "worker-start":
+            raise LaunchError(f"cannot parse {verb} arguments: --retry-of is only valid on worker-start")
+        if selected is None:
+            raise LaunchError(
+                f"cannot parse {verb} arguments: --retry-of requires --task; add --task <task_id> naming the failed Task"
+            )
+        if selected[0] != "--task":
+            raise LaunchError(f"cannot parse {verb} arguments: --retry-of cannot be combined with {selected[0]}")
+        if retry_empty:
+            raise LaunchError(f"cannot parse {verb} arguments: --retry-of needs a non-empty value")
+    if selected is None or (selected[0] == "--task" and verb != "worker-start"):
         raise LaunchError(f"cannot parse {verb} arguments: expected a spec file or inline spec")
     return selected
 
@@ -1448,9 +1464,7 @@ JS_INSTALL_SUBCOMMANDS = {"install", "i", "add", "ci"}
 ENV_EXEMPT_SUFFIXES = {"example", "sample", "template"}
 SECRET_BASENAMES = {".netrc", ".npmrc", ".pypirc", "id_rsa", "id_ed25519"}
 NON_READING_COMMANDS = {"echo", "printf"}
-EXCLUDE_INCLUDE_FLAGS = {
-    "--exclude", "--include", "--exclude-dir", "--include-dir", "--extend-exclude", "--force-exclude",
-}
+EXCLUDE_FLAGS = {"--exclude", "--exclude-dir", "--extend-exclude", "--force-exclude"}
 OTHER_HOME_RE = re.compile(r"^/(?:users|home)/([^/]+)(?:/|$)", re.IGNORECASE)
 OTHER_TILDE_RE = re.compile(r"^~([^/\\+-][^/\\]*)(?:/|$)")
 PYTHON_PROGRAM_RE = re.compile(r"^(?:python(?:\d+(?:\.\d+)*)?|py)$", re.IGNORECASE)
@@ -1522,6 +1536,7 @@ def verification_commands(prompt):
     surface = load_surface()
     raw_lines = prompt.splitlines()
     fence = None
+    fence_start = None
     in_fence = [False] * len(raw_lines)
     outside = list(raw_lines)
     for i, line in enumerate(raw_lines):
@@ -1530,11 +1545,16 @@ def verification_commands(prompt):
             outside[i] = ""
             if match and match[1].startswith(fence) and not match[2].strip():
                 fence = None
+                fence_start = None
             else:
                 in_fence[i] = True
         elif match and (match[1][0] == "~" or "`" not in match[2]):
             fence = match[1]
+            fence_start = i
             outside[i] = ""
+    if fence is not None:
+        for i in range(fence_start, len(raw_lines)):
+            in_fence[i] = False
 
     commands = []
     in_section = False
@@ -1812,17 +1832,19 @@ def iter_posix_simple_commands(
     redirect_op = None
     seen_redirection = False
     stdin_pipe = False
+    initial_pos = pos
     depth = int(substitution)
     current_dir = initial_dir
     dir_stack = list(initial_stack)
     paren_stack = []
+    arith_frames = []
 
     def emit(op=None):
         nonlocal current_dir
         if words or redirects:
             normalized = " ".join("".join(segment_parts).split())
             yield list(words), list(raw_words), list(redirects), normalized, current_dir
-            if words and op not in {"|", "|&"}:
+            if words and not arith_frames and op not in {"|", "|&"}:
                 current_dir = update_directory_state(words, raw_words, current_dir, dir_stack, posix=True)
 
     def flush_heredocs():
@@ -1845,6 +1867,24 @@ def iter_posix_simple_commands(
                 "Rewrite it cleanly, or return it with a reason."
             )
         return pos if substitution else None
+
+    def fail_arith(detail):
+        if strict:
+            raise WriterCommandParseError(
+                f"the writer action guard cannot parse this command ({detail}). "
+                "Rewrite it cleanly, or return it with a reason."
+            )
+        return pos if substitution else None
+
+    def is_arith_command_position():
+        if seen_redirection or (cases and cases[-1] != "body"):
+            return False
+        if not raw_words:
+            return True
+        end = posix_prefix_end(raw_words)
+        if end == len(raw_words):
+            return True
+        return end == len(raw_words) - 1 and uncontinued_word(raw_words[-1]) == "for"
 
     while pos < len(command):
         token = SHELL_TOKEN.match(command, pos)
@@ -1874,6 +1914,10 @@ def iter_posix_simple_commands(
         elif kind == "redirect":
             if cases and cases[-1] in {"subject", "in", "pattern", "pattern_alt"}:
                 cases.pop()
+            if arith_frames and value.lstrip("0123456789") in {"<<", "<<-"}:
+                arith_frames[-1][1] = True
+                segment_parts.append(value)
+                continue
             redirect_op = value
             seen_redirection = True
             segment_parts.append(value)
@@ -1916,7 +1960,7 @@ def iter_posix_simple_commands(
                 cases[-1] = "pattern_word"
                 pattern_word = word, raw_word
             else:
-                if keyword == "case" and not seen_redirection:
+                if not arith_frames and keyword == "case" and not seen_redirection:
                     prefixes = [uncontinued_word(w) for w in raw_words]
                     if all(w in POSIX_PREFIXES for w in prefixes):
                         cases.append("subject")
@@ -1940,6 +1984,11 @@ def iter_posix_simple_commands(
                 if not (yield from flush_heredocs()):
                     return pos if substitution else None
                 continue
+            start_dollar_arith = substitution and value == "(" and token.start() == initial_pos
+            start_cmd_arith = (
+                not start_dollar_arith and value == "(" and not arith_frames
+                and command.startswith("(", pos) and is_arith_command_position()
+            )
             yield from emit(value)
             stdin_pipe = value in {"|", "|&"}
             words.clear()
@@ -1956,18 +2005,34 @@ def iter_posix_simple_commands(
                 if value == "(":
                     depth += 1
                     paren_stack.append((current_dir, list(dir_stack)))
+                    if start_dollar_arith:
+                        arith_frames.append([len(paren_stack), False])
+                    elif start_cmd_arith:
+                        arith_frames.append([len(paren_stack) + 1, False])
                 elif value == ")":
                     depth -= 1
                     if depth == 0:
                         if heredocs:
                             return fail_unclosed_heredoc()
+                        if arith_frames:
+                            return fail_arith("unclosed arithmetic expression")
                         return pos
+                    if arith_frames and len(paren_stack) == arith_frames[-1][0]:
+                        _, saw_shift = arith_frames.pop()
+                        if saw_shift and not command.startswith(")", pos):
+                            return fail_arith("ambiguous arithmetic or subshell")
                     if paren_stack:
                         current_dir, dir_stack = paren_stack.pop()
             else:
                 if value == "(":
                     paren_stack.append((current_dir, list(dir_stack)))
+                    if start_cmd_arith:
+                        arith_frames.append([len(paren_stack) + 1, False])
                 elif value == ")" and paren_stack:
+                    if arith_frames and len(paren_stack) == arith_frames[-1][0]:
+                        _, saw_shift = arith_frames.pop()
+                        if saw_shift and not command.startswith(")", pos):
+                            return fail_arith("ambiguous arithmetic or subshell")
                     current_dir, dir_stack = paren_stack.pop()
     if strict and substitution:
         raise WriterCommandParseError(
@@ -1976,6 +2041,8 @@ def iter_posix_simple_commands(
         )
     if heredocs or (redirect_op is not None and redirect_op.lstrip("0123456789") in {"<<", "<<-"}):
         return fail_unclosed_heredoc()
+    if arith_frames:
+        return fail_arith("unclosed arithmetic expression")
     yield from emit(None)
     return pos if substitution else None
 
@@ -2229,7 +2296,7 @@ def secret_read_denial(words, start, redirects, current_dir, root, granted_files
                 i += 1
                 continue
             key, eq, val = word.partition("=")
-            if key.casefold() in EXCLUDE_INCLUDE_FLAGS:
+            if key.casefold() in EXCLUDE_FLAGS:
                 i += 1 if eq else 2
                 continue
             if word.startswith("-") and eq and val:
@@ -2897,7 +2964,7 @@ def denial_reason(payload, *, read_launches=bash_launches):
                     if selected is None:
                         continue
                     key, value, dynamic = selected
-                    if key in {"--task", "--retry-of"}:
+                    if key == "--task":
                         continue
                     source = "inline spec"
                     if surface is None:

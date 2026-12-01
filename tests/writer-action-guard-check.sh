@@ -461,8 +461,8 @@ secret_mention_allows = [
     ("printf .env >> .gitignore", "printf '%s\\n' .env >> .gitignore"),
     ("grep --exclude=.env", "grep --exclude=.env -r foo src"),
     ("grep --exclude .env", "grep --exclude .env -r foo src"),
-    ("grep --include=.env", "grep --include=.env -r foo src"),
     ("git check-ignore .env", "git check-ignore .env"),
+    ("git -C . check-ignore .env", "git -C . check-ignore .env"),
     ("cat /Users/Shared/notes.txt", "cat /Users/Shared/notes.txt"),
 ]
 for label, cmd in secret_mention_allows:
@@ -473,11 +473,18 @@ secret_read_denies = [
     ("grep X .env", "grep X .env"),
     ("grep --exclude=.env X .env", "grep --exclude=.env X .env"),
     ("grep --exclude-from=.env X src", "grep --exclude-from=.env X src"),
+    ("grep --include=.env -r foo src", "grep --include=.env -r foo src"),
+    ("grep -r --include=.env", "grep -r --include=.env '' ."),
+    ("grep -r --include .env", "grep -r --include .env '' ."),
+    ("rsync --include=.env", "rsync -a --include=.env --exclude='*' ./ out/"),
+    ("tar --include=.env", "tar -cf /tmp/x.tar --include=.env ."),
     ("cp .env x", "cp .env x"),
     ("source .env", "source .env"),
     ("echo $(cat .env)", "echo $(cat .env)"),
     ("echo foo < .env", "echo foo < .env"),
     ("git check-ignore .env < .env", "git check-ignore .env < .env"),
+    ("git -C . check-ignore .env < .env", "git -C . check-ignore .env < .env"),
+    ("git --git-dir=.env check-ignore foo", "git --git-dir=.env check-ignore foo"),
     ("cat /Users/Shared/.env", "cat /Users/Shared/.env"),
 ]
 for label, cmd in secret_read_denies:
@@ -499,8 +506,10 @@ for label, cmd in git_nondestructive_allows:
 
 git_destructive_denies = [
     ("git checkout -B feat", "git checkout -B feat"),
+    ("git checkout -b x -- src/app.py", "git checkout -b x -- src/app.py"),
     ("git checkout HEAD -- src/app.py", "git checkout HEAD -- src/app.py"),
     ("git switch -C feat", "git switch -C feat"),
+    ("git switch -c x -- src/app.py", "git switch -c x -- src/app.py"),
     ("git switch --discard-changes main", "git switch --discard-changes main"),
     ("git restore --staged --worktree src/app.py", "git restore --staged --worktree src/app.py"),
     ("git restore -SW src/app.py", "git restore -SW src/app.py"),
@@ -551,6 +560,45 @@ fenced_heading_writer = worker(
     prefix="# Role: write\n\nTask\n\n```markdown\n## Verification\ngit clean -fd\n```\n\n",
 )
 check_bash("deny", "fenced ## Verification heading grants nothing", "git clean -fd", fenced_heading_writer)
+
+unclosed_fence_writer = worker(
+    "w-unclosed-fence",
+    surfaces=("src/app.py",),
+    verification=("```sh", "npm install", "## Notes", "git clean -fd"),
+)
+check_all_runtimes("deny", "unclosed verification fence grants nothing (body)", "npm install", {
+    "claude": unclosed_fence_writer,
+    "codex": worker("w-unclosed-fence-codex", surfaces=("src/app.py",), verification=("```sh", "npm install", "## Notes", "git clean -fd"), runtime="codex"),
+    "antigravity": worker("w-unclosed-fence-agy", surfaces=("src/app.py",), verification=("```sh", "npm install", "## Notes", "git clean -fd"), runtime="antigravity", prefix="You are working inside Orca, a multi-agent IDE.\n"),
+})
+check_bash("deny", "unclosed verification fence grants nothing past heading", "git clean -fd", unclosed_fence_writer)
+
+# 13. Arithmetic << inside $(( )), (( )), and for (( ; ; )) is shift, not heredoc (B2/B3).
+for label, cmd in (
+    ("echo $((1<<2))", "echo $((1<<2))"),
+    ("x=$((1 << 3)); echo $x", "x=$((1 << 3)); echo $x"),
+    ("((x = 1 << 3))", "((x = 1 << 3))"),
+    ("(( (1 << 2) + (3 << 1) ))", "(( (1 << 2) + (3 << 1) ))"),
+    ("for ((i=0; i<<2; i++))", "for ((i=0; i<<2; i++)); do :; done"),
+):
+    check_all_runtimes("allow", f"writer arithmetic shift: {label}", cmd, writers)
+    check_all_runtimes("allow", f"native subagent arithmetic shift: {label}", cmd, parents, agent_id="sub-1")
+
+for label, cmd in (
+    ("((x=1<<EOF))", "((x=1<<EOF))\ngit reset --hard\nEOF"),
+    ("for ((;i<<EOF;))", "for ((i=0;i<<EOF;i++)); do :; done\ngit reset --hard\nEOF"),
+):
+    check_all_runtimes("deny", f"writer arithmetic shift hides nothing: {label}", cmd, writers)
+    check_all_runtimes("deny", f"native subagent arithmetic shift hides nothing: {label}", cmd, parents, agent_id="sub-1")
+    check_all_runtimes("allow", f"parent arithmetic shift: {label}", cmd, parents)
+
+for label, cmd in (
+    ("ambiguous $((1<<EOF) )", "echo $((1<<EOF) )"),
+    ("ambiguous ((x=1<<EOF); echo ok)", "((x=1<<EOF); echo ok)"),
+):
+    parts = ("odd-flow: the writer action guard cannot parse this command",)
+    check_all_runtimes("deny", f"writer ambiguous arithmetic fails closed: {label}", cmd, writers, reason_parts=parts)
+    check_all_runtimes("deny", f"native subagent ambiguous arithmetic fails closed: {label}", cmd, parents, agent_id="sub-1", reason_parts=parts)
 
 for expected, (total, failed) in counts.items():
     print(f"{expected} cases: {total}, failed: {failed}")
