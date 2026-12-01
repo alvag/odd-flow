@@ -11,6 +11,10 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Added
 
+- In full delegation, `PreToolUse` now counts admitted writer launches per parent session across Claude Code (`Agent`/`Task`, `Bash`/`PowerShell`), Codex (`spawn_agent`, `Bash`), and Antigravity (`invoke_subagent`, `run_command`), and denies the parent's next non-`--amend` `git commit` once when 2 or more writer launches ran since the last commit, resetting the count so the retry passes (#188).
+
+- Writers and native subagents can no longer run workspace-scoped destructive Git commands, package installs, database migrations, or repository-wide formatters, nor read secret files or another user's home through shell tools (`Bash`, `PowerShell`, `run_command`), unless the worker's first prompt grants the exact command under `## Verification` or exact file under `## Allowed edit surfaces`. Parent, unmarked, and non-writer worker sessions stay exempt (#187).
+
 - `skills/odd-flow/scripts/surface.py` adds `snapshot` and `agent-config` subcommands (sharing `AGENT_CONFIG` with `scripts/pre-tool-use.py`) so the parent can capture protected agent-config state outside the workspace before launching a writer and reject post-run shell writes (`Bash`, `run_command`), deletions, or symlink swaps to ungranted protected paths.
 
 - Workers and native subagents can no longer edit agent hook and settings files of Claude Code, Codex or Antigravity through the guarded edit tools, in either mode. A worker may edit one only when its first prompt names that exact file under `## Allowed edit surfaces`; native subagents get no exception, and the parent's post-run `surface.py agent-config` check catches `Bash` and `run_command` writes. See [Allowed edit surfaces](skills/odd-flow/references/delegation.md#allowed-edit-surfaces).
