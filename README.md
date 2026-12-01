@@ -168,3 +168,9 @@ For an agent without the plugin, `skills/odd-flow/scripts/init.py` can write the
 - `tests/run.sh` unsets `CLAUDE_PLUGIN_DATA` and `PLUGIN_DATA`. When you run a suite or a hook probe directly, unset them or point them at scratch: an inherited value can name another plugin's real data directory.
 - `claude plugin validate .`
 - `echo '{"source":"startup"}' | env -u CLAUDE_PLUGIN_DATA -u PLUGIN_DATA python3 -I scripts/session-start.py`
+
+## Contributing
+
+- A new instruction must answer an observed failure.
+- A rule that a hook or script can enforce goes into that hook or script, not into prompt text.
+- `tests/instruction-budget-check.sh` caps the words the main session loads.
