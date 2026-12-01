@@ -473,6 +473,11 @@ For a stream of reloads and logs, use `orca plugin dev watch orca-plugin --json`
 with the same approval procedure if Orca asks. Press Ctrl-C to stop the watch.
 Orca generates local typings under `.orca/`; do not commit them.
 
+To typecheck the plugin, run `bash tests/orca-plugin-typecheck.sh`. It installs
+dependencies with `npm ci`, which needs network access or a warm npm cache; if
+the install fails, the script prints a `SKIP` line and exits 0 without
+typechecking.
+
 The worker invokes Orca and Python directly with argument arrays, without
 a shell. The dispatch cache lives in the worker process. A cold scan reads
 all pages; later scans start at the newest page and stop after processing a
