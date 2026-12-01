@@ -2397,6 +2397,112 @@ def writer_action_denial(payload, command, *, powershell):
     return None
 
 
+WRITER_LAUNCH_BUCKET = "writer-launches"
+GIT_COMMIT_VALUE_LONG = {
+    "--file", "--author", "--date", "--message", "--reedit-message", "--reuse-message",
+    "--fixup", "--squash", "--trailer", "--template", "--cleanup", "--unified",
+    "--inter-hunk-context", "--pathspec-from-file",
+}
+GIT_COMMIT_VALUE_SHORT = set("FmcCtU")
+
+
+def is_git_commit_amend(sub_args):
+    """Return True when git commit options include --amend outside option values and --."""
+    i = 0
+    while i < len(sub_args):
+        word, _ = sub_args[i]
+        if word == "--":
+            break
+        if word == "--amend":
+            return True
+        if word.startswith("--"):
+            key, equal, _ = word.partition("=")
+            if key in GIT_COMMIT_VALUE_LONG and not equal:
+                i += 2
+                continue
+        elif word.startswith("-") and len(word) > 1:
+            for idx, ch in enumerate(word[1:], 2):
+                if ch in GIT_COMMIT_VALUE_SHORT:
+                    if not word[idx:]:
+                        i += 1
+                    break
+        i += 1
+    return False
+
+
+def has_non_amend_git_commit(payload, command, *, powershell):
+    """Return True when command contains a literal simple non-amend git commit."""
+    try:
+        cwd, _ = edit_location(payload)
+        posix = not powershell
+        iterator = (
+            iter_powershell_simple_commands(command, cwd)
+            if powershell else iter_posix_simple_commands(command, initial_dir=cwd)
+        )
+        for words, raw_words, _redirects, _normalized, cmd_dir in iterator:
+            start, _, _ = command_start(words, posix=posix, raw_words=raw_words)
+            if start >= len(words) or program_name(words[start][0]) != "git":
+                continue
+            _, sub, sub_args = git_command_in_workspace(words[start + 1:], cmd_dir, cwd)
+            if sub == "commit" and not is_git_commit_amend(sub_args):
+                return True
+    except Exception:
+        return False
+    return False
+
+
+def read_writer_launch_count(record):
+    if record is None:
+        return 0
+    try:
+        count = int(record.read_text(encoding="ascii").strip())
+        return count if count > 0 else 0
+    except (OSError, ValueError):
+        return 0
+
+
+def write_writer_launch_count(record, count):
+    if record is None:
+        return
+    try:
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text(str(max(0, count)), encoding="ascii")
+    except OSError:
+        pass
+
+
+def seam_check_update(payload, *, writer_launches=0, committing=False):
+    """Count admitted writer launches and remind the parent once before committing 2+ launches."""
+    if writer_launches <= 0 and not committing:
+        return None
+    try:
+        if payload.get("agent_id"):
+            return None
+        session_id = payload.get("conversationId") if ANTIGRAVITY else payload.get("session_id")
+        prompt_hook = load_prompt_hook()
+        if prompt_hook.is_worker_session(session_id):
+            return None
+        if prompt_hook.mode_state(session_id).get("mode") != "full-delegation":
+            return None
+        record = prompt_hook.session_marker(session_id, WRITER_LAUNCH_BUCKET)
+        count = read_writer_launch_count(record)
+        if committing:
+            total = count + max(0, writer_launches)
+            if count or writer_launches > 0:
+                write_writer_launch_count(record, 0)
+            if total >= 2:
+                return (
+                    f"{total} writer launches ran since the last commit. "
+                    "Run the project's test suite once on the combined result if it has one, "
+                    "then retry; the retry passes."
+                )
+            return None
+        write_writer_launch_count(record, count + writer_launches)
+    except Exception:
+        return None
+    return None
+
+
 def denial_reason(payload, *, read_launches=bash_launches):
     tool = payload.get("tool_name")
     tool_input = payload.get("tool_input") or {}
@@ -2415,6 +2521,7 @@ def denial_reason(payload, *, read_launches=bash_launches):
                 return str(exc)
         except Exception:
             return "internal error while checking the writer launch; verify the edit-surface guard before retrying."
+        return seam_check_update(payload, writer_launches=1)
     elif tool == "Bash" or (tool == "PowerShell" and not (CODEX or ANTIGRAVITY)):
         command = tool_input.get("command")
         if not isinstance(command, str):
@@ -2425,65 +2532,70 @@ def denial_reason(payload, *, read_launches=bash_launches):
         if git_bash:
             # Git Bash reads CR LF as LF, so a backslash before it continues the line.
             command = command.replace("\r\n", "\n")
-        if reason := writer_action_denial(payload, command, powershell=(read_launches is powershell_launches)):
+        powershell = read_launches is powershell_launches
+        if reason := writer_action_denial(payload, command, powershell=powershell):
             return reason
-        command_text = command.casefold() if read_launches is powershell_launches else command
+        command_text = command.casefold() if powershell else command
         orchestration_count = join_split_words(command_text).count("orchestration")
         lowered = command.casefold()
         mentions_orca_batch = git_bash and (
             any(name in lowered for name in ORCA_BATCH_PROGRAMS)
             or ("orca" in lowered and bool(SPLIT_BATCH_SUFFIX.search(lowered))))
-        if not mentions_orca_batch and (not orchestration_count or names_only_decoys(command)):
-            return None
-        surface = None
-        launches = []
-        try:
-            scan = LaunchScan(mentions_orca_batch=mentions_orca_batch)
+        writer_launches = 0
+        if mentions_orca_batch or (orchestration_count and not names_only_decoys(command)):
+            surface = None
+            launches = []
             try:
-                launches.extend(read_launches(command, scan=scan))
-            except PowerShellParseError:
-                if reason := powershell_parse_denial(command):
-                    raise LaunchError(f"{LAUNCH_ARGUMENTS_ERROR}: {reason}") from None
-            if scan.nested_script and (launches or orchestration_count > scan.literal_nonlaunches):
-                raise LaunchError(NESTED_SHELL_ERROR)
-            for verb, args, directory_changed in launches:
-                selected = launch_spec(verb, args)
-                if selected is None:
-                    continue
-                key, value, dynamic = selected
-                if key == "--task":
-                    continue
-                source = "inline spec"
-                if surface is None:
-                    surface = load_surface()
+                scan = LaunchScan(mentions_orca_batch=mentions_orca_batch)
                 try:
-                    if key == "--spec-file":
-                        if dynamic or any(c in value for c in "$`") or glob.has_magic(value) or value == "-":
-                            raise LaunchError(f"{value!r} is not a literal spec path")
-                        path_type = PureWindowsPath if read_launches is powershell_launches else Path
-                        if directory_changed and not path_type(value).is_absolute():
-                            raise LaunchError("pass an absolute --spec-file path or run the launch "
-                                              "without changing directory")
-                        source = f"spec file {value!r}"
-                        cwd = payload.get("cwd") or os.getcwd()
-                        spec = surface.read_spec(Path(cwd) / value)
-                    else:
-                        if dynamic:
-                            raise LaunchError("cannot parse the expanded inline spec")
-                        spec = value
-                    if surface.is_writer(spec):
-                        surface.check(spec)
-                except surface.SurfaceError as exc:
-                    raise LaunchError(f"{source}: {exc}") from exc
-            if len(RAW_LAUNCH.findall(command)) > len(launches):
-                raise LaunchError(f"{LAUNCH_ARGUMENTS_ERROR}: keep launch verbs out of quoted text "
-                                  "in the same command, or run the launch as its own plain command")
-        except LaunchError as exc:
-            hint = f" {PARSE_HINT}" if str(exc).startswith("cannot parse the orchestration launch") else ""
-            return f"{exc}.{hint} Pass a readable file with a literal spec path to --spec-file, and fix the spec before launching."
-        except Exception:
-            if launches or RAW_LAUNCH.search(command):
-                return "internal error while checking the orchestration launch; verify the edit-surface guard before retrying."
+                    launches.extend(read_launches(command, scan=scan))
+                except PowerShellParseError:
+                    if reason := powershell_parse_denial(command):
+                        raise LaunchError(f"{LAUNCH_ARGUMENTS_ERROR}: {reason}") from None
+                if scan.nested_script and (launches or orchestration_count > scan.literal_nonlaunches):
+                    raise LaunchError(NESTED_SHELL_ERROR)
+                for verb, args, directory_changed in launches:
+                    selected = launch_spec(verb, args)
+                    if selected is None:
+                        continue
+                    key, value, dynamic = selected
+                    if key == "--task":
+                        continue
+                    source = "inline spec"
+                    if surface is None:
+                        surface = load_surface()
+                    try:
+                        if key == "--spec-file":
+                            if dynamic or any(c in value for c in "$`") or glob.has_magic(value) or value == "-":
+                                raise LaunchError(f"{value!r} is not a literal spec path")
+                            path_type = PureWindowsPath if powershell else Path
+                            if directory_changed and not path_type(value).is_absolute():
+                                raise LaunchError("pass an absolute --spec-file path or run the launch "
+                                                  "without changing directory")
+                            source = f"spec file {value!r}"
+                            cwd = payload.get("cwd") or os.getcwd()
+                            spec = surface.read_spec(Path(cwd) / value)
+                        else:
+                            if dynamic:
+                                raise LaunchError("cannot parse the expanded inline spec")
+                            spec = value
+                        if surface.is_writer(spec):
+                            surface.check(spec)
+                            writer_launches += 1
+                    except surface.SurfaceError as exc:
+                        raise LaunchError(f"{source}: {exc}") from exc
+                if len(RAW_LAUNCH.findall(command)) > len(launches):
+                    raise LaunchError(f"{LAUNCH_ARGUMENTS_ERROR}: keep launch verbs out of quoted text "
+                                      "in the same command, or run the launch as its own plain command")
+            except LaunchError as exc:
+                hint = f" {PARSE_HINT}" if str(exc).startswith("cannot parse the orchestration launch") else ""
+                return f"{exc}.{hint} Pass a readable file with a literal spec path to --spec-file, and fix the spec before launching."
+            except Exception:
+                writer_launches = 0
+                if launches or RAW_LAUNCH.search(command):
+                    return "internal error while checking the orchestration launch; verify the edit-surface guard before retrying."
+        committing = has_non_amend_git_commit(payload, command, powershell=powershell)
+        return seam_check_update(payload, writer_launches=writer_launches, committing=committing)
     return None
 
 
@@ -2548,13 +2660,15 @@ def antigravity_main():
             decision, reason = antigravity_edit_decision(payload, args)
         elif name in {"run_command", "invoke_subagent"}:
             workspaces = payload.get("workspacePaths")
-            normalized = {"cwd": payload.get("cwd") or (workspaces[0] if isinstance(workspaces, list) and workspaces else None)}
+            normalized = {
+                "cwd": payload.get("cwd") or (workspaces[0] if isinstance(workspaces, list) and workspaces else None),
+                "conversationId": payload.get("conversationId"),
+                "agent_id": payload.get("agent_id"),
+            }
             if name == "run_command":
                 normalized |= {
                     "tool_name": "Bash",
                     "tool_input": {"command": args.get("CommandLine")},
-                    "conversationId": payload.get("conversationId"),
-                    "agent_id": payload.get("agent_id"),
                     "workspacePaths": workspaces,
                 }
             else:

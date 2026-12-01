@@ -63,3 +63,7 @@ In Claude Code (`Bash`, `PowerShell`), Codex (`Bash`) and Antigravity (`run_comm
 - **Secret reads** (any directory): arguments or input redirections naming `.env`/`.env.<suffix>` (except `.example`, `.sample`, `.template`), `~/.ssh`, `~/.aws/credentials`, `~/.netrc`/`.netrc`, `.npmrc`, `.pypirc`, `id_rsa`/`id_ed25519`, or another user's home (`/Users/<other>`, `/home/<other>`).
 - **Spec grants** (snapshotted write-once at the first prompt; none for native subagents): a simple command whose whitespace-normalized text matches a line under `## Verification`, or a secret file named as an exact non-glob, non-directory entry under `## Allowed edit surfaces`.
 - **Limits**: literal detection only; project scripts (`npm run ...`), `eval`, and interpreter one-liners (`python -c`, `node -e`) are not caught; generators are out of scope; file-read tools (Claude Code `Read`/`Grep`/`Glob`, Antigravity `view_file`) are not covered.
+
+## Seam-check reminder
+
+In full delegation, `PreToolUse` counts admitted writer launches per parent session across Claude Code, Codex and Antigravity and denies a non-`--amend` `git commit` once when two or more writer launches ran since the last commit, resetting the counter so the retry passes.
