@@ -1296,11 +1296,18 @@ def antigravity_edit_decision(payload, args):
     delegate = "Full delegation sends workspace changes to a bounded writer."
     target = None
     try:
+        agent_id = payload.get("agent_id")
+        native = isinstance(agent_id, str) and bool(agent_id)
         prompt_hook = load_prompt_hook()
-        if prompt_hook.is_worker_session(conversation):
-            reason = worker_edit_denial([args.get("Path"), args.get("TargetFile")], payload,
-                                        prompt_hook.worker_surfaces(conversation))
-            return ("deny" if reason else None), reason
+        worker = prompt_hook.is_worker_session(conversation)
+        if native or worker:
+            granted = set() if native else prompt_hook.worker_surfaces(conversation)
+            reason = worker_edit_denial([args.get("Path"), args.get("TargetFile")], payload, granted)
+            if reason:
+                return "deny", reason
+        # agent_id only adds the agent-config check; it does not exempt a call from the parent guard.
+        if worker:
+            return None, None
         mode = prompt_hook.mode_state(conversation).get("mode")
         if mode == "organic":
             return None, None

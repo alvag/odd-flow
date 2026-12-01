@@ -117,33 +117,52 @@ def codex(expected, label, body, session, **identity):
     report(expected, f"Codex {label}", passed, result)
 
 
-def agy(expected, label, name, args, session):
+def agy(expected, label, name, args, session, agent_id="", reason="agent hook or settings file", **overrides):
     result = hook("pre-tool-use.py", {
-        "toolCall": {"name": name, "args": args}, "conversationId": session,
+        "toolCall": {"name": name, "args": args}, "conversationId": session, "agent_id": agent_id,
         "cwd": str(workspace / "src"), "workspacePaths": [str(workspace)],
-    }, "antigravity")
+    }, "antigravity", **overrides)
     passed = result.returncode == 0 and not result.stderr
     if passed:
         output = json.loads(result.stdout)
         passed = output["decision"] == expected and (
-            expected == "allow" or "agent hook or settings file" in output.get("reason", ""))
+            expected == "allow" or reason in output.get("reason", ""))
     report(expected, f"Antigravity {label}", passed, result)
 
 
-protected = [
-    ".claude/settings.json", ".claude/settings.local.json", ".mcp.json", ".claude/hooks/guard.sh",
-    ".claude/agents/a.md", ".claude/skills/x/SKILL.md", ".claude/commands/c.md",
-    ".codex/config.toml", ".codex/hooks.json", ".codex/rules/r.rules", ".codex/hooks/h.py", ".codex/agents/a.toml",
-    ".agents/hooks.json", ".agents/mcp_config.json", ".agents/plugins.json", ".agents/skills.json",
-    ".agents/agents.json", ".agents/agents/a.md", ".agents/plugins/p/plugin.json",
-    ".agent/hooks.json", "_agents/hooks.json", "_agent/hooks.json",
+# One row per protected family: a protected path and a near path that stays open.
+families = [
+    (".claude/settings.json", ".claude/settings.example.json"),
+    (".claude/settings.local.json", ".claude/settings.local.json.bak"),
+    (".mcp.json", "mcp.json"),
+    (".claude/hooks/guard.sh", ".claude/hooks.md"),
+    (".claude/agents/a.md", ".claude/agents.md"),
+    (".claude/skills/x/SKILL.md", ".claude/skills.md"),
+    (".claude/commands/c.md", ".claude/commands.md"),
+    (".codex/config.toml", ".codex/config.toml.example"),
+    (".codex/hooks.json", ".codex/hooks.example.json"),
+    (".codex/rules/r.rules", ".codex/rules.md"),
+    (".codex/hooks/h.py", ".codex/hooks.md"),
+    (".codex/agents/a.toml", ".codex/agents.md"),
+    (".agents/hooks.json", ".agents/hooks.example.json"),
+    (".agents/mcp_config.json", ".agents/mcp_config.example.json"),
+    (".agents/plugins.json", ".agents/plugins/marketplace.json"),
+    (".agents/skills.json", ".agents/skills/x/SKILL.md"),
+    (".agents/agents.json", ".agents/agents.example.json"),
+    (".agents/agents/a.md", ".agents/agents.md"),
+    (".agents/plugins/p/plugin.json", ".agents/plugins/p.json"),
+    (".agent/hooks.json", "agent/hooks.json"),
+    ("_agents/hooks.json", "agents/hooks.json"),
+    ("_agent/hooks.json", "_agent/hooks/x.json"),
 ]
 add = "*** Add File: {}\n+x".format
 worker("plain")
 worker("codex-worker", runtime="codex")
 worker("agy-worker", runtime="antigravity")
-for target in protected:
+for number, (target, near) in enumerate(families):
     claude("deny", f"a worker write to {target}", target, "plain")
+    claude("allow", f"a worker write to the exactly named {target}", target, worker(f"family-{number}", target))
+    claude("allow", f"a worker write to the near path {near}", near, "plain")
 for tool in ("Write", "NotebookEdit"):
     claude("deny", f"a worker {tool} of .claude/settings.json", ".claude/settings.json", "plain", tool)
 for target in ("subdir/.agents/hooks.json", "subdir/.codex/config.toml", ".Claude/Settings.json"):
@@ -179,6 +198,10 @@ if symlinks:
     (workspace / ".mcp.json").symlink_to(workspace / "src/real.json")
     claude("deny", "a protected symlink entry with an unprotected referent", ".mcp.json", "plain")
     claude("allow", "an exactly named protected symlink", ".mcp.json", worker("link", ".mcp.json"))
+    (workspace / "notes.md").symlink_to(workspace / ".claude/settings.json")
+    claude("deny", "a write through a named alias of a protected file", "notes.md", worker("alias", "notes.md"),
+           reason=(".claude/settings.json", "agent hook or settings file"))
+    (workspace / "notes.md").unlink()
     (workspace / ".claude/settings.local.json").symlink_to(outside / "settings.json")
     claude("deny", "a named entry that resolves outside the worktree", ".claude/settings.local.json",
            worker("escape", ".claude/settings.local.json"))
@@ -251,6 +274,15 @@ agy("allow", "worker write_file of an ordinary file", "write_file", {"Path": "co
 worker("agy-exact", ".agents/hooks.json", runtime="antigravity")
 agy("allow", "worker write_file of the exactly named file", "write_file",
     {"Path": "../.agents/hooks.json"}, "agy-exact")
+prompt("agy-parent", "hello", "antigravity")
+hooks_file = {"Path": "../.agents/hooks.json"}
+agy("deny", "native subagent with an unknown marker", "write_file", hooks_file, "agy-unknown", "child")
+agy("deny", "native subagent with a parent marker in full delegation", "write_file", hooks_file, "agy-parent",
+    "child", **FULL)
+agy("deny", "native subagent despite a snapshot", "write_file", hooks_file, "agy-exact", "child")
+agy("allow", "organic parent write_file of a hook file, as before", "write_file", hooks_file, "agy-parent")
+agy("deny", "full-delegation write_file of an ordinary file with agent_id, as before", "write_file",
+    {"Path": "code.py"}, "agy-unknown", "child", reason="bounded writer", **FULL)
 
 for expected, (total, failed) in counts.items():
     print(f"{expected} cases: {total}, failed: {failed}")
