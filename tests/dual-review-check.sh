@@ -51,6 +51,8 @@ grep -qF 'A candidate-caused `BLOCKER` or `CRITICAL` is corroborated if both rev
     fail 'S6: findings on the same defect and location from both reviewers skip refute'
 grep -qE '^1\. If a correction is needed, ' <<< "$dual" ||
     fail 'S7: two clean reviews launch no correction or re-check'
+grep -qF "round 1 is the ordinary bounded correction, with the active mode's writer route and line bound. Then launch both reviewers as new workers in \`Mode: re-check\` with only the corrected finding rows and the correction diff." <<< "$dual" ||
+    fail 'S7: after a correction, launch both reviewers as new workers in Mode: re-check with only the corrected finding rows and correction diff'
 grep -qE 'At most two correction rounds; .*escalate.* to the user' <<< "$dual" ||
     fail 'S7: at most two correction rounds, then escalate survivors'
 grep -qF 'When the spec selects a variant, it replaces the lens assignment; `Mode: re-check` also replaces the review duties and return schema.' < <(head -n 1 "$prompt") ||

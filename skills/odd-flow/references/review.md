@@ -23,7 +23,7 @@ Pick only the lenses the change's consequences touch, one per concern.
 | `readability` | What others read or depend on changes: public APIs, messages, docs, structure |
 | `reliability` | Logic or observable behavior changes that tests should pin |
 
-Launch one `review` worker per lens, together, with `assets/roles/review.md` and the lens name.
+Launch one `review` worker per lens together via `scripts/spec.py` (`review`) and the lens name.
 
 ## Reducing findings
 
@@ -36,7 +36,7 @@ Launch one `review` worker per lens, together, with `assets/roles/review.md` and
 
 Triggers: [When](#when). Give a one-line forecast and wait for a yes: both reviewers' agents and models from `resolve review` and `resolve review-second`, note if they share one model (same resolved agent and model), and at most two correction rounds.
 
-Pin the change as in [Candidate](#candidate). Launch both reviewers concurrently with `assets/roles/review.md`, `Mode: dual`, the same pinned candidate and criteria, and the assigned ID prefix (`D1` for `review`, `D2` for `review-second`). Each covers all four lenses in one sweep and reports once without seeing the other's output.
+Pin the change as in [Candidate](#candidate). Launch both reviewers concurrently via `scripts/spec.py` (`review`) with `Mode: dual`, the pinned candidate, criteria, and assigned ID prefix (`D1` for `review`, `D2` for `review-second`). Each covers all four lenses in one sweep and reports once without seeing the other's output.
 
 Merge the reports. Apply step 1 of [Reducing findings](#reducing-findings). A candidate-caused `BLOCKER` or `CRITICAL` is corroborated if both reviewers report the same defect at the same location. Corroborated findings skip `refute`. Send single-source blocking findings to one `refute` batch and apply step 2 of Reducing findings to that batch, including its outcome rules and its limit on parent-run `refute`. The dual steps below replace only steps 3 and 4 (correction and validation).
 

@@ -753,14 +753,14 @@ create_recovery_rule='**Create:** Run `ORCA terminal list --worktree current --l
 out=$(grep -F -- "$create_recovery_rule" "$ROOT/skills/odd-flow/references/orca-recovery.md"); ec=$?
 expect "dispatch guide requests 1000 terminals for create recovery" 0 "$ec" "$create_recovery_rule"
 
-role_rule='Pass the unit’s own role to `--role`; never hardcode a role in a reused helper or loop.'
-mismatch_rule='Before `task-create`, compare the returned `agent`, `model` and `effort` with the same fields in the resolve JSON from step 1 (`null` means the profile does not set that field). On a mismatch, close the returned handle, if any, with `ORCA terminal close --terminal <handle>` and report the mismatch without launching.'
-out=$(grep -F -e "$role_rule" -e "$mismatch_rule" "$ROOT/skills/odd-flow/references/orca-dispatch.md")
+role_pointer='`pane.py` reads the role from the spec and resolves agent, model and effort itself; launch with what it returns.'
+spec_placement='`python3 <skill-dir>/scripts/pane.py open --spec-file <spec-file> --title "<T# role: short title>" --json`'
+out=$(grep -F -e "$role_pointer" -e "$spec_placement" "$ROOT/skills/odd-flow/references/orca-dispatch.md")
 ec=1
-if [[ "$out" == *"$role_rule"* && "$out" == *"$mismatch_rule"* ]]; then
+if [[ "$out" == *"$role_pointer"* && "$out" == *"$spec_placement"* ]]; then
   ec=0
 fi
-expect "dispatch guide checks the unit role before task creation" 0 "$ec" "$mismatch_rule"
+expect "dispatch guide resolves the role from the spec in pane.py" 0 "$ec" "$role_pointer"
 
 layout "$p"
 rm -f "$width_record"
