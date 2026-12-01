@@ -60,25 +60,29 @@ def validate_entry(entry):
     raise SurfaceError(f"{entry!r}: {rule}")
 
 
-def outside_fences(spec):
+def outside_fences(spec, unclosed):
+    """Yield lines outside code fences; append the opening line number of a fence left open to unclosed."""
     fence = None
-    for line in spec.splitlines():
+    for number, line in enumerate(spec.splitlines(), 1):
         match = FENCE.match(line)
         if fence:
             if match and match[1].startswith(fence) and not match[2].strip():
                 fence = None
         elif match and (match[1][0] == "~" or "`" not in match[2]):
-            fence = match[1]
+            fence, opened = match[1], number
         else:
             yield line
             continue
         # Keep a boundary so lines across a fence cannot form a setext heading.
         yield ""
+    if fence:
+        unclosed.append(opened)
 
 
 def check(spec):
     """Return normalized entries from all exact surface sections, or raise SurfaceError."""
-    lines = list(outside_fences(spec))
+    unclosed = []
+    lines = list(outside_fences(spec, unclosed))
     entries = []
     section_start = None
     for i, line in enumerate(lines):
@@ -99,7 +103,13 @@ def check(spec):
     if section_start == len(entries):
         raise SurfaceError(f"{HEADING} is empty; list at least one repo-relative path or narrow glob")
     if not entries:
-        raise SurfaceError(f"missing {HEADING}; add one repo-relative path or narrow glob per line")
+        message = f"missing {HEADING}; add one repo-relative path or narrow glob per line"
+        if unclosed:
+            message += (
+                f"; the code fence opened on line {unclosed[0]} is still open at end of input, "
+                "and a closing fence may be indented at most three spaces"
+            )
+        raise SurfaceError(message)
     return entries
 
 
