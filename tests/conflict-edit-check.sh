@@ -137,6 +137,36 @@ setup_conflict_pair(merge_repo_2, rebase=False)
 fsmon_repo = scratch / "fsmon_repo"
 setup_conflict_pair(fsmon_repo, rebase=False)
 
+# 1e. #194 stray GIT_WORK_TREE / tmp repo / bare-repo dotfiles fixtures
+other_repo = scratch / "other_repo"
+init_repo(other_repo)
+(other_repo / "odd/tasks").mkdir(parents=True)
+(other_repo / "other.txt").write_text("other\n", encoding="utf-8")
+
+tmp_repo = temp / "tmp_repo"
+init_repo(tmp_repo)
+(tmp_repo / "src").mkdir()
+(tmp_repo / "odd/tasks").mkdir(parents=True)
+(tmp_repo / "src/app.py").write_text("x = 1\n", encoding="utf-8")
+
+tmp_other_repo = temp / "tmp_other_repo"
+init_repo(tmp_other_repo)
+(tmp_other_repo / "other.txt").write_text("other\n", encoding="utf-8")
+
+dotfiles_home = scratch / "dotfiles_home"
+dotfiles_git = dotfiles_home / ".dotfiles"
+dotfiles_sub = dotfiles_home / "sub"
+(dotfiles_home / ".claude").mkdir(parents=True)
+(dotfiles_sub / ".claude").mkdir(parents=True)
+(dotfiles_home / "odd/tasks").mkdir(parents=True)
+(dotfiles_sub / "odd/tasks").mkdir(parents=True)
+(dotfiles_home / ".bashrc").write_text("export PATH=/usr/bin\n", encoding="utf-8")
+(dotfiles_home / ".claude/settings.json").write_text('{"home":true}\n', encoding="utf-8")
+(dotfiles_sub / ".claude/settings.json").write_text('{"sub":true}\n', encoding="utf-8")
+(dotfiles_sub / "note.txt").write_text("note\n", encoding="utf-8")
+subprocess.run(["git", "init", "--bare", "-q", "-b", "main", str(dotfiles_git)], env=git_env, check=True)
+dotfiles_env = {"GIT_DIR": str(dotfiles_git), "GIT_WORK_TREE": str(dotfiles_home)}
+
 # 2. Rebase conflict repo
 rebase_repo = scratch / "rebase_repo"
 setup_conflict_pair(rebase_repo, rebase=True)
@@ -278,6 +308,14 @@ if not shim_skip:
         "count_bin",
         f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{count_log}"\nexec "{real_git}" "$@"\n',
     )
+    fail_env_toplevel_bin = make_shim(
+        "fail_env_toplevel_bin",
+        f'#!/bin/sh\nif [ -n "${{GIT_WORK_TREE:-}}" ]; then\n  case " $* " in\n    *" --show-toplevel "*) exit 1 ;;\n  esac\nfi\nexec "{real_git}" "$@"\n',
+    )
+    slow_env_toplevel_bin = make_shim(
+        "slow_env_toplevel_bin",
+        f'#!/bin/sh\nif [ -n "${{GIT_WORK_TREE:-}}" ]; then\n  case " $* " in\n    *" --show-toplevel "*) exec sleep 2.5 ;;\n  esac\nfi\nexec "{real_git}" "$@"\n',
+    )
     fsmon_marker = scratch / "fsmon_ran.txt"
     fsmon_hook = scratch / "fsmon_hook.sh"
     fsmon_hook.write_text(f'#!/bin/sh\nprintf "ran\\n" >> "{fsmon_marker}"\n', encoding="utf-8")
@@ -309,7 +347,7 @@ def run_hook(payload, *, runtime=None, cwd=scratch, extra_env=None):
     )
 
 
-def check_claude(label, tool, target, cwd, expected, extra_env=None, suffix=""):
+def check_claude(label, tool, target, cwd, expected, extra_env=None, suffix="", expected_reason=None):
     global failed
     field = "notebook_path" if tool == "NotebookEdit" else "file_path"
     actual = run_hook(
@@ -330,9 +368,9 @@ def check_claude(label, tool, target, cwd, expected, extra_env=None, suffix=""):
             output = json.loads(actual.stdout)["hookSpecificOutput"]
             assert output["hookEventName"] == "PreToolUse"
             assert output["permissionDecision"] == expected
-            expected_reason = f"odd-flow: Parent edit denied for {target!r}. {DELEGATE}{suffix}"
-            assert output["permissionDecisionReason"] == expected_reason, (
-                f"{output['permissionDecisionReason']!r} != {expected_reason!r}"
+            reason = expected_reason or f"odd-flow: Parent edit denied for {target!r}. {DELEGATE}{suffix}"
+            assert output["permissionDecisionReason"] == reason, (
+                f"{output['permissionDecisionReason']!r} != {reason!r}"
             )
     except (AssertionError, ValueError, KeyError) as exc:
         failed += 1
@@ -374,7 +412,8 @@ def check_codex(label, body, cwd, denied_target=None, extra_env=None, suffix="",
 
 
 def check_antigravity(
-    label, target, cwd, denied=False, extra_env=None, suffix="", workspace_paths=None, omit_cwd=False
+    label, target, cwd, denied=False, extra_env=None, suffix="", workspace_paths=None, omit_cwd=False,
+    decision=None, expected_reason=None,
 ):
     global failed
     payload = {
@@ -386,17 +425,18 @@ def check_antigravity(
     if not omit_cwd:
         payload["cwd"] = str(cwd)
     actual = run_hook(payload, runtime="antigravity", extra_env=extra_env)
+    expected_decision = decision or ("deny" if denied else "allow")
     try:
         assert actual.returncode == 0 and not actual.stderr
         output = json.loads(actual.stdout)
-        if not denied:
+        if expected_decision == "allow":
             assert output == {"decision": "allow"}
         else:
-            expected_reason = f"odd-flow: Parent edit denied for {target!r}. {DELEGATE}{suffix}"
-            assert output == {"decision": "deny", "reason": expected_reason}, output
+            reason = expected_reason or f"odd-flow: Parent edit denied for {target!r}. {DELEGATE}{suffix}"
+            assert output == {"decision": expected_decision, "reason": reason}, output
     except (AssertionError, ValueError, KeyError) as exc:
         failed += 1
-        print(f"FAIL {label}: expected {'deny' if denied else 'allow'}, got {actual!r} ({exc})")
+        print(f"FAIL {label}: expected {expected_decision}, got {actual!r} ({exc})")
     else:
         print(f"PASS {label}")
 
@@ -652,6 +692,294 @@ else:
         denied=True,
     )
 
+# #194: stray GIT_WORK_TREE / GIT_DIR must not move primary workspace root across runtimes
+stray_wt_env = {"GIT_WORK_TREE": str(other_repo)}
+stray_both_env = {"GIT_DIR": str(other_repo / ".git"), "GIT_WORK_TREE": str(other_repo)}
+for env_name, env_val in (("GIT_WORK_TREE", stray_wt_env), ("GIT_DIR+GIT_WORK_TREE", stray_both_env)):
+    for tool in ("Edit", "Write"):
+        check_claude(
+            f"claude {tool}: stray {env_name} keeps workspace edit denied",
+            tool, "src/app.py", markers_repo, "deny", extra_env=env_val,
+        )
+    check_codex(
+        f"codex apply_patch: stray {env_name} keeps workspace edit denied",
+        "*** Update File: src/app.py\n@@\n-x = 1\n+x = 2",
+        markers_repo, denied_target="src/app.py", extra_env=env_val,
+    )
+    check_antigravity(
+        f"antigravity write_file: stray {env_name} keeps workspace edit denied",
+        "src/app.py", markers_repo, denied=True, extra_env=env_val,
+    )
+
+# Repo inside system temp must stay denied (not silently allowed) with stray GIT_WORK_TREE
+check_claude(
+    "claude Edit: repo inside TMPDIR denied despite stray GIT_WORK_TREE",
+    "Edit", "src/app.py", tmp_repo, "deny", extra_env=stray_wt_env,
+)
+check_codex(
+    "codex apply_patch: repo inside TMPDIR denied despite stray GIT_WORK_TREE",
+    "*** Update File: src/app.py\n@@\n-x = 1\n+x = 2",
+    tmp_repo, denied_target="src/app.py", extra_env=stray_wt_env,
+)
+check_antigravity(
+    "antigravity write_file: repo inside TMPDIR denied despite stray GIT_WORK_TREE",
+    "src/app.py", tmp_repo, denied=True, extra_env=stray_wt_env,
+)
+
+# Stripped-root allowances (odd/tasks/*.md, temp, conflict exception) keep working with stray GIT_WORK_TREE
+check_claude(
+    "claude Write: odd/tasks/*.md in stripped root allowed with stray GIT_WORK_TREE",
+    "Write", "odd/tasks/x.md", markers_repo, None, extra_env=stray_wt_env,
+)
+check_codex(
+    "codex apply_patch: odd/tasks/*.md in stripped root allowed with stray GIT_WORK_TREE",
+    "*** Add File: odd/tasks/x.md\n+task", markers_repo, extra_env=stray_wt_env,
+)
+check_antigravity(
+    "antigravity write_file: odd/tasks/*.md in stripped root allowed with stray GIT_WORK_TREE",
+    "odd/tasks/x.md", markers_repo, denied=False, extra_env=stray_wt_env,
+)
+check_claude(
+    "claude Edit: conflict exception works with stray GIT_WORK_TREE",
+    "Edit", "conflict.txt", merge_repo, None, extra_env=stray_wt_env,
+)
+check_codex(
+    "codex apply_patch: conflict exception works with stray GIT_WORK_TREE",
+    "*** Update File: conflict.txt\n@@\n-ours\n+resolved", merge_repo, extra_env=stray_wt_env,
+)
+check_antigravity(
+    "antigravity write_file: conflict exception works with stray GIT_WORK_TREE",
+    "conflict.txt", merge_repo, denied=False, extra_env=stray_wt_env,
+)
+
+# Target inside env-derived root: non-task files (even under system temp) stay denied; env_root/odd/tasks/*.md falls back to stripped decision
+abs_other = str(other_repo / "other.txt")
+check_claude(
+    "claude Edit: target other.txt in stray GIT_WORK_TREE denied",
+    "Edit", abs_other, markers_repo, "deny", extra_env=stray_wt_env,
+)
+check_codex(
+    "codex apply_patch: target other.txt in stray GIT_WORK_TREE denied",
+    f"*** Update File: {abs_other}\n@@\n-other\n+edited",
+    markers_repo, denied_target=abs_other, extra_env=stray_wt_env,
+)
+check_antigravity(
+    "antigravity write_file: target other.txt in stray GIT_WORK_TREE denied",
+    abs_other, markers_repo, denied=True, extra_env=stray_wt_env,
+)
+
+abs_other_task = str(other_repo / "odd/tasks/x.md")
+other_task_reason = (
+    f"odd-flow: Parent edit to {abs_other_task!r} outside the workspace requires confirmation. "
+    "The parent writes it only after the user named the file and confirmed the exact diff."
+)
+check_claude(
+    "claude Edit: target odd/tasks/x.md in stray GIT_WORK_TREE asks",
+    "Edit", abs_other_task, markers_repo, "ask", extra_env=stray_wt_env, expected_reason=other_task_reason,
+)
+check_codex(
+    "codex apply_patch: target odd/tasks/x.md in stray GIT_WORK_TREE external reason",
+    f"*** Update File: {abs_other_task}\n@@\n-other\n+edited",
+    markers_repo, extra_env=stray_wt_env, expected_reason=other_task_reason,
+)
+check_antigravity(
+    "antigravity write_file: target odd/tasks/x.md in stray GIT_WORK_TREE force_ask",
+    abs_other_task, markers_repo, decision="force_ask", extra_env=stray_wt_env, expected_reason=other_task_reason,
+)
+
+tmp_other_file = str(tmp_other_repo / "other.txt")
+tmp_wt_env = {"GIT_WORK_TREE": str(tmp_other_repo)}
+check_claude(
+    "claude Edit: target inside temp-located env root denied",
+    "Edit", tmp_other_file, markers_repo, "deny", extra_env=tmp_wt_env,
+)
+check_codex(
+    "codex apply_patch: target inside temp-located env root denied",
+    f"*** Update File: {tmp_other_file}\n@@\n-other\n+edited",
+    markers_repo, denied_target=tmp_other_file, extra_env=tmp_wt_env,
+)
+check_antigravity(
+    "antigravity write_file: target inside temp-located env root denied",
+    tmp_other_file, markers_repo, denied=True, extra_env=tmp_wt_env,
+)
+
+# Exported-env bare-repo dotfiles: env root contributes its own deny; env_root/odd/tasks/*.md uses stripped decision
+external_target = "/odd-flow-parent-guard-external.md"
+external_reason = (
+    f"odd-flow: Parent edit to {external_target!r} outside the workspace requires confirmation. "
+    "The parent writes it only after the user named the file and confirmed the exact diff."
+)
+for target, label in (
+    ("../.bashrc", "elsewhere in dotfiles work tree"),
+    ("note.txt", "stripped subfolder"),
+    ("odd/tasks/x.md", "odd/tasks under stripped subfolder"),
+):
+    check_claude(
+        f"claude Edit: dotfiles {label} denied",
+        "Edit", target, dotfiles_sub, "deny", extra_env=dotfiles_env,
+    )
+    check_codex(
+        f"codex apply_patch: dotfiles {label} denied",
+        f"*** Update File: {target}\n@@\n-old\n+new",
+        dotfiles_sub, denied_target=target, extra_env=dotfiles_env,
+    )
+    check_antigravity(
+        f"antigravity write_file: dotfiles {label} denied",
+        target, dotfiles_sub, denied=True, extra_env=dotfiles_env,
+    )
+
+dotfiles_env_task = "../odd/tasks/x.md"
+dotfiles_env_task_reason = (
+    f"odd-flow: Parent edit to {dotfiles_env_task!r} outside the workspace requires confirmation. "
+    "The parent writes it only after the user named the file and confirmed the exact diff."
+)
+check_claude(
+    "claude Edit: dotfiles env_root odd/tasks/x.md asks",
+    "Edit", dotfiles_env_task, dotfiles_sub, "ask", extra_env=dotfiles_env, expected_reason=dotfiles_env_task_reason,
+)
+check_codex(
+    "codex apply_patch: dotfiles env_root odd/tasks/x.md external reason",
+    f"*** Add File: {dotfiles_env_task}\n+task",
+    dotfiles_sub, extra_env=dotfiles_env, expected_reason=dotfiles_env_task_reason,
+)
+check_antigravity(
+    "antigravity write_file: dotfiles env_root odd/tasks/x.md force_ask",
+    dotfiles_env_task, dotfiles_sub, decision="force_ask", extra_env=dotfiles_env, expected_reason=dotfiles_env_task_reason,
+)
+check_claude(
+    "claude Write: dotfiles temp target allowed",
+    "Write", str(temp / "scratch.md"), dotfiles_sub, None, extra_env=dotfiles_env,
+)
+check_codex(
+    "codex apply_patch: dotfiles temp target allowed",
+    f"*** Add File: {temp / 'scratch.md'}\n+x", dotfiles_sub, extra_env=dotfiles_env,
+)
+check_antigravity(
+    "antigravity write_file: dotfiles temp target allowed",
+    str(temp / "scratch.md"), dotfiles_sub, denied=False, extra_env=dotfiles_env,
+)
+check_claude(
+    "claude Edit: dotfiles external target asks",
+    "Edit", external_target, dotfiles_sub, "ask", extra_env=dotfiles_env, expected_reason=external_reason,
+)
+check_codex(
+    "codex apply_patch: dotfiles external target external reason",
+    f"*** Add File: {external_target}\n+x", dotfiles_sub, extra_env=dotfiles_env, expected_reason=external_reason,
+)
+check_antigravity(
+    "antigravity write_file: dotfiles external target force_ask",
+    external_target, dotfiles_sub, decision="force_ask", extra_env=dotfiles_env, expected_reason=external_reason,
+)
+
+# Worker agent-config guard in dotfiles bare-repo setup: env_root config denied, stripped-root grant stays scoped
+worker_prompt = "# Role: write\n\nTask\n\n## Allowed edit surfaces\n\n.claude/settings.json\n\n## Verification\n\ntrue"
+for rt, rt_env, prompt_payload in (
+    (None, {}, {"session_id": "worker-dotfiles", "prompt": worker_prompt, "cwd": str(dotfiles_sub)}),
+    ("codex", {}, {"session_id": "worker-dotfiles", "prompt": worker_prompt, "cwd": str(dotfiles_sub)}),
+    ("antigravity", {"PLUGIN_DATA": str(agy_data)}, {
+        "conversationId": "worker-dotfiles", "lastUserInput": worker_prompt, "invocationNum": 0,
+        "cwd": str(dotfiles_sub), "workspacePaths": [str(dotfiles_sub)],
+    }),
+):
+    cmd = [sys.executable, "-I", str(root / "scripts/prompt-submit.py")]
+    if rt:
+        cmd.extend(["--runtime", rt])
+    res = subprocess.run(
+        cmd, cwd=scratch, env={**env, **rt_env, **dotfiles_env},
+        input=json.dumps(prompt_payload), capture_output=True, text=True, timeout=12,
+    )
+    assert res.returncode == 0 and not res.stderr, res
+
+cfg_reason = (
+    "odd-flow: '.claude/settings.json' is an agent hook or settings file. Workers may write it only when "
+    "the main session names this exact file in the writer's ## Allowed edit surfaces because the person's "
+    "request covers that change. Return the path with a reason; do not retry another way."
+)
+for label_prefix, session_kwargs in (
+    ("marked worker", {"session_id": "worker-dotfiles"}),
+    ("native subagent", {"agent_id": "subagent-1"}),
+):
+    claude_res = run_hook(
+        {
+            "tool_name": "Edit",
+            "tool_input": {"file_path": "../.claude/settings.json"},
+            "cwd": str(dotfiles_sub),
+            "session_id": session_kwargs.get("session_id", "parent"),
+            "agent_id": session_kwargs.get("agent_id", ""),
+        },
+        extra_env=dotfiles_env,
+    )
+    try:
+        assert claude_res.returncode == 0 and not claude_res.stderr
+        out = json.loads(claude_res.stdout)["hookSpecificOutput"]
+        assert out["permissionDecision"] == "deny" and out["permissionDecisionReason"] == cfg_reason, out
+    except (AssertionError, ValueError, KeyError) as exc:
+        failed += 1
+        print(f"FAIL claude Edit: dotfiles {label_prefix} env_root agent-config denied: got {claude_res!r} ({exc})")
+    else:
+        print(f"PASS claude Edit: dotfiles {label_prefix} env_root agent-config denied")
+
+    codex_res = run_hook(
+        {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "apply_patch",
+            "tool_input": {"command": "*** Begin Patch\n*** Update File: ../.claude/settings.json\n@@\n-{\"home\":true}\n+{\"home\":false}\n*** End Patch\n"},
+            "cwd": str(dotfiles_sub),
+            "session_id": session_kwargs.get("session_id", "parent"),
+            **( {"agent_id": session_kwargs["agent_id"]} if "agent_id" in session_kwargs else {} ),
+        },
+        runtime="codex",
+        extra_env=dotfiles_env,
+    )
+    try:
+        assert codex_res.returncode == 0 and not codex_res.stderr
+        out = json.loads(codex_res.stdout)["hookSpecificOutput"]
+        assert out["permissionDecision"] == "deny" and out["permissionDecisionReason"] == cfg_reason, out
+    except (AssertionError, ValueError, KeyError) as exc:
+        failed += 1
+        print(f"FAIL codex apply_patch: dotfiles {label_prefix} env_root agent-config denied: got {codex_res!r} ({exc})")
+    else:
+        print(f"PASS codex apply_patch: dotfiles {label_prefix} env_root agent-config denied")
+
+    agy_res = run_hook(
+        {
+            "hookEventName": "PreToolUse",
+            "toolCall": {"id": "call-1", "name": "write_file", "args": {"Path": "../.claude/settings.json"}},
+            "conversationId": session_kwargs.get("session_id", "parent"),
+            "cwd": str(dotfiles_sub),
+            "workspacePaths": [str(dotfiles_sub)],
+            **( {"agent_id": session_kwargs["agent_id"]} if "agent_id" in session_kwargs else {} ),
+        },
+        runtime="antigravity",
+        extra_env=dotfiles_env,
+    )
+    try:
+        assert agy_res.returncode == 0 and not agy_res.stderr
+        out = json.loads(agy_res.stdout)
+        assert out == {"decision": "deny", "reason": cfg_reason}, out
+    except (AssertionError, ValueError, KeyError) as exc:
+        failed += 1
+        print(f"FAIL antigravity write_file: dotfiles {label_prefix} env_root agent-config denied: got {agy_res!r} ({exc})")
+    else:
+        print(f"PASS antigravity write_file: dotfiles {label_prefix} env_root agent-config denied")
+
+# Stripped-root exact-file grant still allows dotfiles_sub/.claude/settings.json
+granted_claude = run_hook(
+    {
+        "tool_name": "Edit",
+        "tool_input": {"file_path": ".claude/settings.json"},
+        "cwd": str(dotfiles_sub),
+        "session_id": "worker-dotfiles",
+        "agent_id": "",
+    },
+    extra_env=dotfiles_env,
+)
+if granted_claude.returncode == 0 and not granted_claude.stderr and not granted_claude.stdout:
+    print("PASS claude Edit: dotfiles marked worker granted stripped-root agent-config allowed")
+else:
+    failed += 1
+    print(f"FAIL claude Edit: dotfiles marked worker granted stripped-root agent-config allowed: {granted_claude!r}")
+
 # POSIX-only git shim cases (skipped on Windows)
 shim_cases = (
     "claude Edit: git exits non-zero",
@@ -678,6 +1006,14 @@ shim_cases = (
     "claude Edit: GIT_CONFIG_PARAMETERS core.fsmonitor blocked",
     "codex apply_patch: multi-file patch memoizes git lookups",
     "codex apply_patch: multi-repo patch enforces shared deadline",
+    "claude Edit: core.fsmonitor=false blocks fsmonitor on rev-parse",
+    "claude Edit: empty GIT_WORK_TREE skips env rev-parse",
+    "claude Edit: failing env rev-parse preserves stripped-root deny",
+    "claude Write: failing env rev-parse preserves stripped-root odd/tasks allow",
+    "codex apply_patch: failing env rev-parse preserves stripped-root deny",
+    "antigravity write_file: failing env rev-parse preserves stripped-root deny",
+    "claude Edit: slow env rev-parse preserves stripped-root deny",
+    "claude Write: slow env rev-parse preserves stripped-root odd/tasks allow",
 )
 if shim_skip:
     for label in shim_cases:
@@ -873,6 +1209,88 @@ else:
         denied_target="merge_repo_2/conflict.txt",
         extra_env={"PATH": f"{deadline_bin}:{env['PATH']}"},
         suffix=UNAVAILABLE_SUFFIX,
+    )
+
+    # core.fsmonitor=false blocks fsmonitor on both stripped and env-derived rev-parse calls
+    fsmon_marker.unlink(missing_ok=True)
+    check_claude(
+        "claude Edit: core.fsmonitor=false blocks fsmonitor on rev-parse",
+        "Edit",
+        "src/app.py",
+        markers_repo,
+        "deny",
+        extra_env={"GIT_WORK_TREE": str(fsmon_repo), "GIT_CONFIG_PARAMETERS": f"'core.fsmonitor={fsmon_hook}'"},
+    )
+    if fsmon_marker.exists():
+        failed += 1
+        print(f"FAIL rev-parse fsmonitor command executed: {fsmon_marker.read_text(encoding='utf-8')!r}")
+    else:
+        print("PASS rev-parse fsmonitor command never executed")
+
+    # Empty GIT_WORK_TREE does not trigger the env-derived rev-parse lookup
+    count_log.unlink(missing_ok=True)
+    check_claude(
+        "claude Edit: empty GIT_WORK_TREE skips env rev-parse",
+        "Edit",
+        "src/app.py",
+        markers_repo,
+        "deny",
+        extra_env={"PATH": f"{count_bin}:{env['PATH']}", "GIT_WORK_TREE": ""},
+    )
+    empty_calls = count_log.read_text(encoding="utf-8").splitlines() if count_log.exists() else []
+    toplevel_calls = [line for line in empty_calls if line.endswith(" rev-parse --show-toplevel")]
+    if len(toplevel_calls) != 1:
+        failed += 1
+        print(f"FAIL empty GIT_WORK_TREE rev-parse --show-toplevel calls: expected 1, got {toplevel_calls!r}")
+    else:
+        print("PASS empty GIT_WORK_TREE made 1 rev-parse --show-toplevel call")
+
+    # Failing or slow env-derived rev-parse falls back to stripped root without weakening decisions
+    check_claude(
+        "claude Edit: failing env rev-parse preserves stripped-root deny",
+        "Edit",
+        "../README.md",
+        markers_repo / "src",
+        "deny",
+        extra_env={"PATH": f"{fail_env_toplevel_bin}:{env['PATH']}", "GIT_WORK_TREE": str(other_repo)},
+    )
+    check_claude(
+        "claude Write: failing env rev-parse preserves stripped-root odd/tasks allow",
+        "Write",
+        "../odd/tasks/x.md",
+        markers_repo / "src",
+        None,
+        extra_env={"PATH": f"{fail_env_toplevel_bin}:{env['PATH']}", "GIT_WORK_TREE": str(other_repo)},
+    )
+    check_codex(
+        "codex apply_patch: failing env rev-parse preserves stripped-root deny",
+        "*** Update File: ../README.md\n@@\n-# readme\n+# edited",
+        markers_repo / "src",
+        denied_target="../README.md",
+        extra_env={"PATH": f"{fail_env_toplevel_bin}:{env['PATH']}", "GIT_WORK_TREE": str(other_repo)},
+    )
+    check_antigravity(
+        "antigravity write_file: failing env rev-parse preserves stripped-root deny",
+        "../README.md",
+        markers_repo / "src",
+        denied=True,
+        extra_env={"PATH": f"{fail_env_toplevel_bin}:{env['PATH']}", "GIT_WORK_TREE": str(other_repo)},
+    )
+    check_claude(
+        "claude Edit: slow env rev-parse preserves stripped-root deny",
+        "Edit",
+        "../README.md",
+        markers_repo / "src",
+        "deny",
+        extra_env={"PATH": f"{slow_env_toplevel_bin}:{env['PATH']}", "GIT_WORK_TREE": str(other_repo)},
+    )
+    check_claude(
+        "claude Write: slow env rev-parse preserves stripped-root odd/tasks allow",
+        "Write",
+        "../odd/tasks/x.md",
+        markers_repo / "src",
+        None,
+        extra_env={"PATH": f"{slow_env_toplevel_bin}:{env['PATH']}", "GIT_WORK_TREE": str(other_repo)},
     )
 
 # Everyday edits stay denied (for base vs candidate table)

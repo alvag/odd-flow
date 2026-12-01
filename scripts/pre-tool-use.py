@@ -903,21 +903,46 @@ def load_prompt_hook():
     return module
 
 
-def workspace_root(cwd, workspace_paths=()):
+def stripped_git_env():
+    return {key: value for key, value in os.environ.items() if key not in GIT_ENV_OVERRIDES}
+
+
+def run_git(args, *, cwd, env, timeout):
     import subprocess
 
-    git = subprocess.run(
-        ["git", "-C", str(cwd), "rev-parse", "--show-toplevel"],
-        capture_output=True, timeout=2, check=False,
+    return subprocess.run(
+        ["git", "-C", str(cwd), "-c", "core.fsmonitor=false", *args],
+        env=env, capture_output=True, timeout=timeout, check=False,
     )
+
+
+def workspace_root(cwd, workspace_paths=()):
+    git = run_git(["rev-parse", "--show-toplevel"], cwd=cwd, env=stripped_git_env(), timeout=2)
     if git.returncode == 0:
-        return Path(git.stdout.decode("utf-8").rstrip("\r\n")).resolve()
+        toplevel = git.stdout.decode("utf-8").rstrip("\r\n")
+        if toplevel:
+            return Path(toplevel).resolve()
     if workspace_paths:
         resolved_cwd = cwd.resolve()
         roots = [Path(path).resolve() for path in workspace_paths]
         return next((root for root in roots if workspace_spelling(resolved_cwd, root).is_relative_to(root)), roots[0])
     fallback = None if CODEX or ANTIGRAVITY else os.environ.get("CLAUDE_PROJECT_DIR")
     return Path(fallback or cwd).resolve()
+
+
+def env_workspace_root(cwd):
+    """Return the Git top level from inherited GIT_* overrides when any is non-empty, else None."""
+    if not any(os.environ.get(key) for key in GIT_ENV_OVERRIDES):
+        return None
+    try:
+        git = run_git(["rev-parse", "--show-toplevel"], cwd=cwd, env=None, timeout=2)
+        if git.returncode == 0:
+            toplevel = git.stdout.decode("utf-8").rstrip("\r\n")
+            if toplevel:
+                return Path(toplevel).resolve()
+    except Exception:
+        return None
+    return None
 
 
 def workspace_spelling(target, root):
@@ -942,6 +967,13 @@ def path_decision(target, root, temp_roots):
     if any(target.is_relative_to(temp_root) for temp_root in temp_roots):
         return None
     return "ask"
+
+
+def target_decision(path, root, temp_roots, env_root=None):
+    """Classify a resolved path against the stripped root, adding any env_root denial."""
+    if env_root is not None and path_decision(workspace_spelling(path, env_root), env_root, temp_roots) == "deny":
+        return "deny"
+    return path_decision(workspace_spelling(path, root), root, temp_roots)
 
 
 def system_temp_roots():
@@ -1044,11 +1076,14 @@ def worker_edit_denial(targets, payload, granted):
     try:
         cwd, workspaces = edit_location(payload)
         root = workspace_root(cwd, workspaces)
+        env_root = env_workspace_root(cwd)
+        roots = [root] if env_root is None or env_root == root else [root, env_root]
         for target in targets:
-            for path in agent_config_paths(edit_target(cwd, target), root):
-                name = agent_config_name(path, root)
-                if name and agent_config_key(path, root) not in granted:
-                    return agent_config_reason(name)
+            for check_root in roots:
+                for path in agent_config_paths(edit_target(cwd, target), check_root):
+                    name = agent_config_name(path, check_root)
+                    if name and agent_config_key(path, root) not in granted:
+                        return agent_config_reason(name)
     except Exception:
         # Without verified paths, deny only a target spelled like a protected file.
         for target in targets:
@@ -1081,10 +1116,7 @@ def run_conflict_git(args, *, cwd, env, state):
         state["unavailable"] = True
         return None
     try:
-        return subprocess.run(
-            ["git", "-C", str(cwd), "-c", "core.fsmonitor=false", *args],
-            env=env, capture_output=True, timeout=remaining, check=False,
-        )
+        return run_git(args, cwd=cwd, env=env, timeout=remaining)
     except (OSError, subprocess.TimeoutExpired):
         state["unavailable"] = True
         return None
@@ -1150,7 +1182,7 @@ def conflict_resolution_allowed(path, root=None, *, state=None):
         resolved = path.resolve()
         if resolved.is_dir():
             return False
-        git_env = {key: value for key, value in os.environ.items() if key not in GIT_ENV_OVERRIDES}
+        git_env = stripped_git_env()
         parent = resolved.parent
         if parent in state["rev"]:
             repo = state["rev"][parent]
@@ -1252,7 +1284,8 @@ def parent_edit_decision(payload, field):
         target_path = edit_target(cwd, target)
         resolved = target_path.resolve()
         root = workspace_root(cwd)
-        decision = path_decision(workspace_spelling(resolved, root), root, system_temp_roots())
+        env_root = env_workspace_root(cwd)
+        decision = target_decision(resolved, root, system_temp_roots(), env_root)
     except Exception:
         return "deny", f"Could not verify the edit target {target!r}. {delegate}"
     if decision == "deny":
@@ -1346,12 +1379,13 @@ def codex_patch_denial(payload):
         if not cwd.is_absolute() or not cwd.is_dir():
             raise ValueError("missing local working directory")
         root = workspace_root(cwd)
+        env_root = env_workspace_root(cwd)
         temp_roots = system_temp_roots()
         conflict_state = conflict_check_state()
         for target in targets:
             target_path = edit_target(cwd, target)
             for path in edit_paths(target_path):
-                decision = path_decision(workspace_spelling(path, root), root, temp_roots)
+                decision = target_decision(path, root, temp_roots, env_root)
                 if decision == "deny":
                     if conflict_resolution_allowed(target_path, root, state=conflict_state):
                         continue
@@ -1521,8 +1555,9 @@ def antigravity_edit_decision(payload, args):
         target_path = edit_target(cwd, target)
         paths = edit_paths(target_path)
         root = workspace_root(cwd, workspaces)
+        env_root = env_workspace_root(cwd)
         temp_roots = system_temp_roots()
-        decisions = [path_decision(workspace_spelling(path, root), root, temp_roots) for path in paths]
+        decisions = [target_decision(path, root, temp_roots, env_root) for path in paths]
     except Exception:
         return "deny", f"Could not verify the edit target {target!r} or delegation mode. {delegate}"
     if "deny" in decisions:
