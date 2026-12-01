@@ -23,6 +23,7 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Changed
 
+- The "Still yours" summary in `docs/permission-prompts.md` now matches the "Goes to the person" list in `skills/odd-flow/references/escalation.md` and links to it. `tests/escalation-check.sh` pins the Decide step's clause about commands that reach outside the worker's worktree and temp scratch, and the escalation line in the full-delegation core block. `skills/odd-flow/references/delegation.md` notes that Claude Code auto mode can deny a writer's edit to a path added to its surface by mail, so launch a new writer with the path in its spec (#151).
 - The bundled Claude worker settings allow the Orca lifecycle commands `orca orchestration send`, `check`, `ask`, `reply` and `task-update`, ask before `git push`, and set no permission mode.
 
 - The Antigravity docs now record that a hook `auto_approve` or `permissionOverrides` does not reliably skip Auto mode's prompt for `orca orchestration` commands re-run outside the macOS sandbox, so the user allow rule remains the fix (#85).
