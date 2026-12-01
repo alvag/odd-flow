@@ -92,10 +92,10 @@ function fixture(t: NodeTestContext) {
 
 function assertIssuanceFailure(logs: string[], dir: string, reason: string) {
   assert.equal(logs.length, 1)
-  assert.ok(logs[0].includes('role=write'))
-  assert.ok(logs[0].includes(JSON.stringify(dir)))
-  assert.ok(logs[0].includes(reason))
-  assert.ok(!logs[0].includes(TOKEN))
+  assert.ok(logs[0].includes('role=write'), 'log should name the write role')
+  assert.ok(logs[0].includes(JSON.stringify(dir)), 'log should name the token directory')
+  assert.ok(logs[0].includes(reason), 'log should include the rejection reason')
+  assert.ok(!logs[0].includes(TOKEN), 'log must not contain the token')
 }
 
 function recordName(token: string) {
@@ -381,9 +381,9 @@ for (const [name, readSnapshot, reason, hint] of [
       for (const injected of ['private stderr', 'private path', 'private output', 'D:(A;;FA;;;']) {
         assert.ok(!logs[0].includes(injected), logs[0])
       }
-      assert.ok(!logs[0].includes(sid))
-      assert.ok(!logs[0].includes('S-1-5-x'))
-      assert.ok(!logs[0].includes(`\u017f${sid.slice(1)}`))
+      assert.ok(!logs[0].includes(sid), 'log must not contain the user SID')
+      assert.ok(!logs[0].includes('S-1-5-x'), 'log must not contain the fake SID')
+      assert.ok(!logs[0].includes(`\u017f${sid.slice(1)}`), 'log must not contain the non-ASCII SID variant')
     }
     assert.match(nonce, /^[0-9a-f]{32}$/)
   })
@@ -640,8 +640,8 @@ test('warm PowerShell sends hostile path text only as base64-encoded data', { ti
   const result = windowsTokenDirectoryChecker.check(hostile, performance.now() + 1500)
   const request = await children[0].request()
   const match = /^([0-9a-f]{32}) ([A-Za-z0-9+/]+={0,2})\n$/.exec(request)
-  assert.ok(match)
-  assert.ok(!request.includes(hostile))
+  assert.ok(match, 'request should be a hex ID followed by a base64 payload')
+  assert.ok(!request.includes(hostile), 'request must not contain the raw path')
   assert.equal(Buffer.from(match[2], 'base64').toString('utf8'), hostile)
   children[0].reply(request)
   assert.deepEqual(await result, { ok: true })
@@ -871,13 +871,13 @@ test('real warm PowerShell checks a private Windows directory with special chara
   const calls = spy.mock.calls.filter(call => call.arguments[0] === powershell)
   assert.equal(calls.length, 1)
   const [, args, options] = calls[0].arguments
-  assert.ok(args && options)
+  assert.ok(args && options, 'PowerShell spawn should receive arguments and options')
   assert.deepEqual(args.slice(0, 3), ['-NoProfile', '-NonInteractive', '-Command'])
   assert.equal(args.length, 4)
   assert.match(args[3], /\[System\.IO\.Directory\]::GetAccessControl\(/)
   assert.match(args[3], /\$acl\.GetOwner\(/)
   assert.match(args[3], /\$acl\.GetSecurityDescriptorSddlForm\(/)
   assert.match(args[3], /\[System\.Security\.Principal\.WindowsIdentity\]::GetCurrent\(\)\.User\.Value/)
-  assert.ok(!args[3].includes(hostile))
+  assert.ok(!args[3].includes(hostile), 'PowerShell command must not embed the path')
   assert.equal(options.windowsHide, true)
 })
