@@ -20,10 +20,10 @@ fi
 EOF
 
 code=0
-HOME="$tmp/home" ODD_FLOW_HOME="$tmp/odd-flow" ODD_FLOW_STATE_DIR="$tmp" \
+output=$(HOME="$tmp/home" ODD_FLOW_HOME="$tmp/odd-flow" ODD_FLOW_STATE_DIR="$tmp" \
     CLAUDE_PLUGIN_ROOT="$root" PLUGIN_ROOT="$root" \
     CLAUDE_PLUGIN_DATA="$tmp/claude-data" PLUGIN_DATA="$tmp/codex-data" \
-    bash "$tmp/run.sh" || code=1
+    bash "$tmp/run.sh" 2>&1) || code=1
 for data in "$tmp/claude-data" "$tmp/codex-data"; do
     entries=$(ls -A "$data")
     if [ -n "$entries" ]; then
@@ -31,4 +31,8 @@ for data in "$tmp/claude-data" "$tmp/codex-data"; do
         code=1
     fi
 done
+if [ "$code" -ne 0 ]; then
+    # Indented so the outer runner's records stay the only ones at line start.
+    printf '%s\n' "$output" | sed 's/^/    /'
+fi
 exit "$code"
