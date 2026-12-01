@@ -373,7 +373,10 @@ if (( search_restricted )); then
   chmod 400 "$data"
   ARGS="prune"; out=$(run CLAUDE_CONFIG_DIR="$HOME/.claude"); ec=$?
   chmod 700 "$data"
-  expected="odd-flow: $data: cannot discover plugin data: [Errno 13] Permission denied: '$data'"
+  expected_one="odd-flow: $data/odd-flow-one: cannot discover plugin data: [Errno 13] Permission denied: '$data/odd-flow-one'"
+  expected_two="odd-flow: $data/odd-flow-two: cannot discover plugin data: [Errno 13] Permission denied: '$data/odd-flow-two'"
+  expected="$expected_one"$'\n'"$expected_two"
+  [[ "$out" == *"$expected_two"$'\n'"$expected_one"* ]] && expected="$expected_two"$'\n'"$expected_one"
   expect "prune reports a non-searchable Claude data root once" "$prune_zero"$'\n'"$expected" "$out" 2 $ec exact
 else
   skip_permissions 400 "prune ignores non-searchable data roots without matching entries" "prune reports a non-searchable Claude data root once"

@@ -1136,7 +1136,8 @@ def discover_plugin_data_dirs(*, errors=None, pinned=False):
             with _open_state_dir(root) as fd:
                 if fd is None:
                     continue
-                reported_lookup_error = False
+                reported = suppressed = 0
+                reported_errnos = set()
                 windows = os.name == "nt"
                 if windows:
                     kernel32, parent, _ = fd
@@ -1147,6 +1148,7 @@ def discover_plugin_data_dirs(*, errors=None, pinned=False):
                     entry = item[0] if windows else item
                     if not (entry == "odd-flow" if antigravity else entry.startswith("odd-flow-")):
                         continue
+                    path = root / entry
                     try:
                         if windows:
                             _, attrs, _, scanned_id = item
@@ -1158,7 +1160,6 @@ def discover_plugin_data_dirs(*, errors=None, pinned=False):
                                 if info.dwFileAttributes & 0x0410 != 0x10:
                                     continue
                                 identity = _windows_file_id(kernel32, child)
-                                path = root / entry
                                 if identity is None or not any(scanned_id):
                                     _record_state_error(errors, f"{path}: cannot discover plugin data: no file ID", None)
                                     continue
@@ -1174,15 +1175,22 @@ def discover_plugin_data_dirs(*, errors=None, pinned=False):
                     except FileNotFoundError:
                         continue
                     except OSError as exc:
-                        if not reported_lookup_error:
-                            detail = _state_path_error(exc, root)
-                            _record_state_error(errors, f"{root}: cannot discover plugin data: {detail}", exc)
-                            reported_lookup_error = True
+                        # A flood of one error must not hide a later, different one.
+                        if reported < 5 or (exc.errno not in reported_errnos and reported < 10):
+                            reported += 1
+                            detail = _state_path_error(exc, path)
+                            _record_state_error(errors, f"{path}: cannot discover plugin data: {detail}", exc)
+                        else:
+                            suppressed += 1
+                        reported_errnos.add(exc.errno)
                         continue
                     identity = info.st_dev, info.st_ino
                     if stat.S_ISDIR(info.st_mode) and identity not in found:
                         found.add(identity)
                         yield root / entry
+                if suppressed:
+                    message = f"{root}: cannot discover plugin data: {suppressed} more error(s) suppressed"
+                    _record_state_error(errors, message, None)
         except NotADirectoryError:
             continue
         except OSError as exc:
@@ -1266,11 +1274,23 @@ def _list_state_files(fd, folder, label, cutoff, errors, deadline, *, remove=Fal
                 yield path
 
 
-def _scan_session_state(data_dirs, cutoff, *, remove, errors=None, deadline=None):
+def _scan_session_state(data_dirs, cutoff, *, remove, errors=None, deadline=None,
+                        start_index=0, progress=None):
     result = {key: [] for key in ("session_bindings", "prompt_sessions", "session_modes")}
     bindings_found = False
-    for key, base, parts, label, parent in _state_folders(data_dirs):
+    if start_index == 0 and progress is None:
+        # Discovery may yield pinned handles that stay open only while the generator is suspended.
+        scan_order = enumerate(_state_folders(data_dirs))
+    else:
+        folders = list(_state_folders(data_dirs))
+        scan_order = (((start_index + offset) % len(folders), folders[(start_index + offset) % len(folders)])
+                      for offset in range(len(folders)))
+    if progress is not None:
+        progress.update(exhausted=False, next_index=0)
+    for index, (key, base, parts, label, parent) in scan_order:
         if deadline is not None and time.monotonic() >= deadline:
+            if progress is not None:
+                progress.update(exhausted=True, next_index=index)
             break
         folder = base.joinpath(*parts)
         try:
@@ -1294,6 +1314,11 @@ def _scan_session_state(data_dirs, cutoff, *, remove, errors=None, deadline=None
             if errors is None:
                 raise
             errors.append(exc)
+        # A folder that stops at the deadline is passed over so a later start reaches the next ones.
+        if deadline is not None and time.monotonic() >= deadline:
+            if progress is not None:
+                progress.update(exhausted=True, next_index=(index + 1) % len(folders))
+            break
     return result, bindings_found
 
 
@@ -1302,12 +1327,17 @@ def list_session_state(data_dirs, *, cutoff=None):
     return _scan_session_state(data_dirs, cutoff, remove=False)[0]
 
 
-def prune_session_state(data_dirs, cutoff, *, errors=None, deadline=None):
-    """Return removed counts, optionally collecting failures or stopping at a monotonic deadline."""
+def prune_session_state(data_dirs, cutoff, *, errors=None, deadline=None, start_index=0, progress=None):
+    """Return removed counts, optionally collecting failures or stopping at a monotonic deadline.
+
+    The scan begins at folder start_index and wraps around. A progress dict receives `exhausted`
+    and the `next_index` to resume from.
+    """
     if errors is None:
         errors = []
     removed, bindings_found = _scan_session_state(
         data_dirs, cutoff, remove=True, errors=errors, deadline=deadline,
+        start_index=start_index, progress=progress,
     )
     counts = {key: len(paths) for key, paths in removed.items()}
     if not bindings_found:
