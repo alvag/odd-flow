@@ -24,6 +24,14 @@ output=$(HOME="$tmp/home" ODD_FLOW_HOME="$tmp/odd-flow" ODD_FLOW_STATE_DIR="$tmp
     CLAUDE_PLUGIN_ROOT="$root" PLUGIN_ROOT="$root" \
     CLAUDE_PLUGIN_DATA="$tmp/claude-data" PLUGIN_DATA="$tmp/codex-data" \
     bash "$tmp/run.sh" 2>&1) || code=1
+# run.sh also exits 0 when it runs no suite or the suite skips.
+case $output in
+    *'PASS hooks-check.sh'*) ;;
+    *)
+        echo 'the fake hooks-check.sh did not pass'
+        code=1
+        ;;
+esac
 for data in "$tmp/claude-data" "$tmp/codex-data"; do
     entries=$(ls -A "$data")
     if [ -n "$entries" ]; then

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -eu
+unset CLAUDE_PLUGIN_DATA PLUGIN_DATA
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX") || exit 1
 trap 'rm -rf -- "$scratch"' EXIT

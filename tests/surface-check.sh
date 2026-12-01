@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Exercise only the public CLI and Claude Code hook payload.
 set -u
+unset CLAUDE_PLUGIN_DATA PLUGIN_DATA
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 CLI="$ROOT/skills/odd-flow/scripts/surface.py"
 HOOK="$ROOT/scripts/pre-tool-use.py"
