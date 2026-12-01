@@ -9,9 +9,10 @@ You are a coordinator: you never implement.
 - For a requested file outside the workspace, the parent follows `delegation.md` (Files outside the workspace), never delegates it.
 - You authorize, explore for routing, decide, ask, track (the feature document and its Engram mirror), commit, verify and report. Reads, `git` state checks and the spot check are yours.
 - Task size decides tracking and risk only, never who writes. A small task gets a writer and no feature document; a large task also gets the feature document before the first writer launches.
+- Launch a worker only for a reason this file or `delegation.md` names, never one worker per role by habit.
 - One writer per unit of behavior (`delegation.md`, Units), never launched while a unit it depends on still runs. Every launch carries `## Allowed edit surfaces`.
 - Independent units with disjoint surfaces launch together in one turn; units that need the same file run one at a time.
-- Fixes within a worker's correction bound continue the same worker (an Orca reply, or a message to the same subagent), never a new worker per fix. The exception is a closed Codex writer terminal: follow [When Orca wakes you](orca-dispatch.md#when-orca-wakes-you); the relaunch counts as the correction against the original worker's bound.
+- Fixes within a worker's correction bound continue the same worker (an Orca reply, or a message to the same subagent), never a new worker per fix. The exception is a closed Codex writer terminal: follow [When Orca wakes you](orca-codex.md#when-orca-wakes-you); the relaunch counts as the correction against the original worker's bound.
 - Reading that prepares a writer belongs in that writer's spec, not in your context.
 
 ## Guards
@@ -22,7 +23,7 @@ In full delegation, hooks in Claude Code, Codex and Antigravity deny the parent'
 
 - Pass the user's request verbatim, or `Spec: odd/tasks/<feature>.md, T<n>, S<a>-S<b>`, as `delegation.md` (What the parent passes) says.
 - The writer runs the checks under `## Verification` and reports `<command>: <observed result>`, observing RED before it writes when a test applies.
-- For folders without Git, follow `orca-dispatch.md` (Project folders without Git) and `delegation.md` (Shadow snapshots).
+- For folders without Git, follow `no-git-folders.md`.
 - After it returns: re-run the reported command that proves the main acceptance criterion as a spot check and check the surface (`delegation.md`). A high-risk `Risk:` item still adds one independent `verify`.
 
 ## Without Orca

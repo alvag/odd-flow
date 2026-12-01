@@ -1,6 +1,6 @@
 # Guards
 
-Load when a hook guard denies or blocks a launch or edit, or treats a worker as the parent. Writer launch admission (edit surfaces) and the worker agent-config guard are in [delegation.md](delegation.md#allowed-edit-surfaces).
+Load when a hook guard denies or blocks a launch or edit, or treats a worker as the parent. The surface format rules and the exact-file exception for agent-config files are in [delegation.md](delegation.md#allowed-edit-surfaces).
 
 ## Worker prompt context
 
@@ -25,16 +25,32 @@ The guard acts on the parent in full delegation only. No runtime's guard covers 
 
 The guard checks the parent's `Edit`, `Write` and `NotebookEdit` targets. After resolving symlinks, it allows workspace Markdown files directly under `odd/tasks/` and denies other workspace targets. It leaves targets in system temp directories outside the workspace alone and asks for confirmation on any other external target; the [exact-diff confirmation](delegation.md#files-outside-the-workspace) still applies. It covers these tools with Code Mode on or off: Code Mode REPL `write()` and `edit()` reach the hook as `Write` and `Edit`.
 
-Native subagent calls and marked worker sessions are exempt from the parent guard but subject to the [worker agent-config guard](delegation.md#allowed-edit-surfaces). The prompt hook records the [first-prompt decision](#worker-prompt-context) under `CLAUDE_PLUGIN_DATA`. A valid token appended by the ODD Flow Orca plugin can identify a worker even when the Orca preamble changes. Without a valid token, including when the plugin is not installed, a worker whose first prompt has neither a recognized Orca preamble nor a first-line role header is treated as the parent.
+Native subagent calls and marked worker sessions are exempt from the parent guard but subject to the [worker agent-config guard](#worker-agent-config-guard). The prompt hook records the [first-prompt decision](#worker-prompt-context) under `CLAUDE_PLUGIN_DATA`. A valid token appended by the ODD Flow Orca plugin can identify a worker even when the Orca preamble changes. Without a valid token, including when the plugin is not installed, a worker whose first prompt has neither a recognized Orca preamble nor a first-line role header is treated as the parent.
 
 ### Codex
 
 In Codex 0.171.0, the guard checks the coordinator's direct local `apply_patch` calls with the same path rules, covering every hunk, both endpoints of a move, and both a final symlink and its referent. One prohibited or unclassifiable target denies the entire invocation. Codex `PreToolUse` does not support `ask`, so a direct patch outside the workspace and system temp is denied with the named-file and exact-diff requirement. If the hook cannot resolve the mode, it denies the parent's direct patch; an invalid `profiles.json` can trigger this even in a session intended to be organic.
 
-Orca workers are exempt through the first-prompt decision recorded under `PLUGIN_DATA`. Native `ThreadSpawn` children are exempt when the hook receives their runtime-supplied `agent_id`. Without either, the guard treats an Orca Codex child as the parent; it does not infer worker identity from model, agent type or shell environment. It does not cover patches executed through the shell, and does not claim coverage of remote execution or specialized paths that do not dispatch these hooks. The manifest's `Bash` and `spawn_agent` matchers are for [writer launch admission](delegation.md#allowed-edit-surfaces), not write enforcement.
+Orca workers are exempt through the first-prompt decision recorded under `PLUGIN_DATA`. Native `ThreadSpawn` children are exempt when the hook receives their runtime-supplied `agent_id`. Without either, the guard treats an Orca Codex child as the parent; it does not infer worker identity from model, agent type or shell environment. It does not cover patches executed through the shell, and does not claim coverage of remote execution or specialized paths that do not dispatch these hooks. The manifest's `Bash` and `spawn_agent` matchers are for [writer launch admission](#writer-launch-admission), not write enforcement.
 
 ### Antigravity
 
 In Antigravity 1.5.16, the `PreToolUse` guard checks the parent's `write_file`, `edit_file`, `write_to_file`, `replace_file_content` and `multi_replace_file_content` targets (`Path` or `TargetFile`) with the Claude Code path rules, checking both a final symlink and its referent. An external target outside system temp returns `force_ask` with the named-file and exact-diff requirement. Marked workers are exempt through the `PLUGIN_DATA` marker. An unresolved mode denies the edit. The last three tool names come from the contract and remain untested live.
 
 Live checks: the parent guard and a first-line worker role on 2026-11-24 (`edcf3e0`, `agy` 1.5.16 in Orca); marking of an Orca-dispatched worker on 2026-11-25 (`agy` 1.5.17, Orca 1.4.274).
+
+## Writer launch admission
+
+In Claude Code, Codex and Antigravity, `PreToolUse` checks that the [edit surface](delegation.md#allowed-edit-surfaces) is present and well-formed for supported writer launches, in either mode. It recognizes a writer by the `# Role: write` brief, not by the selected model or native agent type. For Codex 0.171.0, it checks native `spawn_agent` plaintext `message` and v1 text in `items`, and literal local Orca `task-create` and `worker-start` specs in `Bash`. Relative literal `--spec-file` paths use the hook's reported cwd. A `worker-start --task` references an existing task and does not recheck its spec. In Antigravity 1.5.16, it checks literal local Orca specs in `run_command` (`CommandLine`) and the `invoke_subagent` `Prompt` the same way, in either mode.
+
+The Codex launch check cannot validate opaque native payloads, non-text briefs, remote spec paths, or launches that do not reach these hooks. It does not evaluate shell expressions to recover a spec.
+
+## Worker agent-config guard
+
+On the edit tools the [parent edit guard](#parent-edit-guard) names, in either mode, `PreToolUse` denies a marked worker or native subagent these workspace paths, at any depth and in any letter case:
+
+- Claude Code: `.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json` and anything under `.claude/hooks/`, `.claude/agents/`, `.claude/skills/` or `.claude/commands/`;
+- Codex: `.codex/config.toml`, `.codex/hooks.json` and anything under `.codex/rules/`, `.codex/hooks/` or `.codex/agents/`;
+- Antigravity, under `.agents`, `.agent`, `_agents` or `_agent`: `hooks.json`, `mcp_config.json`, `plugins.json`, `skills.json`, `agents.json`, anything under `agents/` and anything inside a `plugins/<name>/` folder.
+
+For the [exact-file exception](delegation.md#allowed-edit-surfaces), the hook snapshots the named files from the worker's first prompt, and ignores an entry that resolves outside the worktree.

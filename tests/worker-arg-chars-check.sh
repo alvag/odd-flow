@@ -4,6 +4,7 @@ set -u
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd) || exit 1
 skill="$root/skills/odd-flow"
 guide="$skill/references/orca-dispatch.md"
+antigravity="$skill/references/orca-antigravity.md"
 failed=0
 
 fail() {
@@ -26,7 +27,7 @@ for file in "$skill"/assets/roles/{explore,write,verify,review,refute}.md \
     done
 done
 
-python3 - "$guide" <<'PY' || fail 'Windows Orca permission matching'
+python3 - "$antigravity" <<'PY' || fail 'Windows Orca permission matching'
 import json
 from pathlib import Path
 import re

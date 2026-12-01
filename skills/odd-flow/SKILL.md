@@ -40,6 +40,10 @@ Load a reference only when its step starts.
 | Any request in an active session | `references/odd-protocol.md`, the active mode file |
 | A delegation trigger may hold, or any writer launch | `references/delegation.md` |
 | Launching a worker, and on every wake | `references/orca-dispatch.md` (outside Orca, its Without Orca section), `assets/spec-template.md`, `assets/roles/<role>.md` |
+| Resolved agent is codex | `references/orca-codex.md` |
+| Parent or worker is antigravity | `references/orca-antigravity.md` |
+| `pane.py` fails, split timeout, Windows parent | `references/orca-recovery.md` |
+| Writer in a folder without Git | `references/no-git-folders.md` |
 | A guard denies or blocks a launch or edit | `references/guards.md` |
 | Task classified large | `references/tracking.md` |
 | Risk line names an item, or the user asks for review | `references/review.md` |
