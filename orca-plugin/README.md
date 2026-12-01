@@ -90,8 +90,9 @@ orca plugin update alvag.odd-flow-profiles --json
 ```
 
 To remove the plugin, run `orca plugin uninstall alvag.odd-flow-profiles --json`.
-To stop updates from the catalog without uninstalling the plugin, run
-`orca plugin catalog rm <id> --json` with the catalog ID.
+To stop updates from the catalog without uninstalling the plugin, find the
+catalog ID with `orca plugin catalog list --json` and run
+`orca plugin catalog rm <id> --json`.
 
 ### Install from a folder (verified)
 

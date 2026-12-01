@@ -41,6 +41,8 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Fixed
 
+- `tests/orca-catalog-check.sh` now reads both `orca-catalog.json` and `orca-plugin/` from the working tree (comparing working-tree, staged, and untracked plugin changes against the newest release commit) and requires releases to be listed newest first by SemVer precedence (equal-precedence build-metadata variants remain rejected as duplicates). `tests/orca-catalog-paths-check.sh` now skips with exit 77 in shallow clones, and `orca-plugin/README.md` notes `orca plugin catalog list --json` for finding the catalog ID (#43).
+
 - `tests/role-prompts-check.sh` now passes on Markdown checked out with CRLF line endings (for example Windows with `core.autocrlf=true` under WSL bash) by stripping `\r` before matching headings in `delegation.md` (#197).
 
 - Test suites that hash files use a shared helper, `tests/sha256.sh`, that falls back from `shasum` to `sha256sum` and fails when neither exists (#182). `.gitattributes` checks out `*.sh` with LF, so Windows clones with `core.autocrlf=true` no longer fail under WSL bash with `set: -\r: invalid option` (#139). `tests/pane-check.sh` expects the settings path in its on-disk case (#139). An unmapped NTSTATUS on a state directory open names the path once (#156).
