@@ -1,6 +1,6 @@
 # Committing
 
-Load before creating, amending or proposing a commit. Only the parent commits (Hard Rule 6); workers never stage or commit.
+Load before creating, amending or proposing a commit. Only the parent commits (Hard Rule 5); workers never stage or commit.
 
 ## Precedence
 

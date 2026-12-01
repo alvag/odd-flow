@@ -40,7 +40,7 @@ The modes differ only in who writes and what follows from it; exploring, verifyi
 | `.codex-plugin/plugin.json` | Codex plugin manifest pointing to the shared skill and Codex hooks |
 | `.agents/plugins/marketplace.json` | Codex marketplace |
 
-In full delegation, the [parent edit guard](skills/odd-flow/references/mode-full-delegation.md#parent-edit-guard) checks Claude Code `Edit`, `Write` and `NotebookEdit` calls and Codex direct local `apply_patch` calls. It does not guard `Bash` writes. Without an appended marker (for example, when the ODD Flow Orca plugin is not installed), a worker whose first prompt has neither a recognized Orca preamble nor a first-line role header is treated as the parent. The guard covers `Edit`, `Write` and `NotebookEdit` with Code Mode on or off. Code Mode REPL `write()` and `edit()` reach the hook as `Write` and `Edit`.
+In full delegation, the [parent edit guard](skills/odd-flow/references/guards.md#parent-edit-guard) checks Claude Code `Edit`, `Write` and `NotebookEdit` calls and Codex direct local `apply_patch` calls. It does not guard `Bash` writes. Without an appended marker (for example, when the ODD Flow Orca plugin is not installed), a worker whose first prompt has neither a recognized Orca preamble nor a first-line role header is treated as the parent. The guard covers `Edit`, `Write` and `NotebookEdit` with Code Mode on or off. Code Mode REPL `write()` and `edit()` reach the hook as `Write` and `Edit`.
 
 ## Compatibility
 
@@ -85,7 +85,7 @@ Verified on 2026-11-24 at `bc59916` with a scratch home and `CODEX_HOME`: the co
 
 On 2026-11-23, reinstalling odd-flow 0.1.0 with `codex plugin add odd-flow@odd-flow` refreshed its cache without a version bump. A `diff -rq --exclude=.git` against the checkout found seven differing files and a missing `tests/codex-runtime-check.sh` before reinstalling, and no differences afterward. With Codex CLI 0.171.0, SessionStart and UserPromptSubmit completed in each live `codex exec --dangerously-bypass-hook-trust` run. Asked to list the short replies under “Authorized work continuity” without using tools, the parent returned “yes”, “go ahead”, and “eso mismo”, which only the core block lists. A `# Role: write` worker wrote `hello.txt` with a single shell command, made no Orca or subagent attempt, answered `ROLE`, and had a `worker` marker.
 
-Codex uses its own `PreToolUse` manifest. In full delegation, it checks every target of a coordinator's direct local `apply_patch` call. In either mode, it checks the allowed edit surfaces of identifiable writer launches through supported native `spawn_agent` and local Orca forms. It does not enforce writer surfaces after launch or inspect shell write targets. See the [parent edit guard](skills/odd-flow/references/mode-full-delegation.md#parent-edit-guard) and [writer surface checks](skills/odd-flow/references/delegation.md#allowed-edit-surfaces).
+Codex uses its own `PreToolUse` manifest. In full delegation, it checks every target of a coordinator's direct local `apply_patch` call. In either mode, it checks the allowed edit surfaces of identifiable writer launches through supported native `spawn_agent` and local Orca forms. It does not enforce writer surfaces after launch or inspect shell write targets. See the [parent edit guard](skills/odd-flow/references/guards.md#parent-edit-guard) and [writer surface checks](skills/odd-flow/references/delegation.md#allowed-edit-surfaces).
 
 ## Install (Antigravity)
 

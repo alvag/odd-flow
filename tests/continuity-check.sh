@@ -54,7 +54,9 @@ has 'organic SessionStart delivers the continuity section' "$(tr -d '\r' < "$T/c
 out=$(hook session-start.py '{"source":"startup","session_id":"s2"}' | ctx)
 has 'full-delegation SessionStart delivers the continuity section' "$(tr -d '\r' < "$T/core-block-full-delegation.md")" "$out"
 
-has 'odd-protocol: independent work continues' 'independent authorized work continues' "$(cat "$S/references/odd-protocol.md")"
+for block in core-block.md core-block-full-delegation.md; do
+  has "$block delivers: independent work continues" 'continue independent authorized work' "$(cat "$S/assets/$block")"
+done
 
 echo "passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]

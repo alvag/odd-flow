@@ -16,10 +16,10 @@ need() {
 }
 
 format='Review: done | declined | skipped (<reason>)'
-need "$skill/SKILL.md" "$format" &&
+need "$skill/SKILL.md" '(references/odd-protocol.md#7-close)' &&
     need "$refs/odd-protocol.md" "$format" &&
     need "$refs/review.md" "$format" ||
-    fail 'S1: Review status format in all three close contracts'
+    fail 'S1: Review status format in both close contracts, and SKILL.md links the Close step'
 
 when=$(sed -n '/^## When$/,/^## Candidate$/p' "$refs/review.md")
 review_row=$(grep '^| Review |' "$refs/delegation.md")
