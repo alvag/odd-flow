@@ -544,11 +544,23 @@ export function createWorker({
 
     const runCache = new Map<string, { tasks: RawTask[]; dispatches: RawDispatch[] }>()
 
+    function formatWorkerError(command: string | null, error: unknown): string {
+      const cleaned = message(error)
+        .replace(new RegExp(SESSION_UUID.source, 'gi'), '[session]')
+        .replace(/\btask_[a-z0-9]+\b/gi, '[task]')
+        .replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, ' ')
+        .trim() || 'Unknown error.'
+      return ellipsize(command ? `${command}: ${cleaned}` : cleaned, 160)
+    }
+
     async function dashboardRuns(coordinatorIds: Set<string>, signal: AbortSignal) {
       const runs: RawRun[] = []
       const tasks: RawTask[] = []
       const dispatches: RawDispatch[] = []
       const unsettledRunIds = new Set<string>()
+      const failed = new Map<string, string>()
+      let listError: string | undefined
+      let command: string | null = null
       try {
         const cliEnv = isolatedEnv()
         const executable = await resolveOrca(cliEnv)
@@ -557,6 +569,7 @@ export function createWorker({
           signal.throwIfAborted()
           return runExecutable(executable, argv, cliEnv, signal, TIMEOUT_MS)
         }
+        command = 'run-list'
         const listed: RawRun[] = []
         const cursors = new Set<string>()
         let args = RUN_LIST
@@ -604,6 +617,14 @@ export function createWorker({
           if (!runTasks || !runWorkers || runWorkers.some(({ state }) => isActiveDispatch(state))) unsettledRunIds.add(id)
           const data = { tasks: runTasks ?? [], dispatches: runWorkers ?? [] }
           if (runTasks && runWorkers) runCache.set(id, data)
+          else if (row.coordinator_handle && !failed.has(row.coordinator_handle)) {
+            const detail = taskResult.status === 'rejected'
+              ? formatWorkerError('task-list', taskResult.reason)
+              : workerResult.status === 'rejected'
+                ? formatWorkerError('worker-list', workerResult.reason)
+                : 'Unknown error.'
+            failed.set(row.coordinator_handle, detail)
+          }
           return { row, data }
         }))
         for (const item of refreshed) {
@@ -623,10 +644,10 @@ export function createWorker({
         }
         const listedIds = new Set(listed.map(({ id }) => id))
         for (const id of runCache.keys()) if (!listedIds.has(id)) runCache.delete(id)
-      } catch {
-        // Keep partial dashboard sources unavailable without failing the session card.
+      } catch (error) {
+        listError = formatWorkerError(command, error)
       }
-      return { runs, tasks, dispatches, unsettledRunIds }
+      return { runs, tasks, dispatches, unsettledRunIds, failed, listError }
     }
 
     async function scopedDispatches(
@@ -717,7 +738,7 @@ export function createWorker({
         }),
         dashboardRuns(new Set(rows.map(({ terminalId }) => terminalId)), deadline)
       ])
-      const { runs, tasks, dispatches, unsettledRunIds } = sources
+      const { runs, tasks, dispatches, unsettledRunIds, failed, listError } = sources
       const hidden = hiddenDashboardWork(runs, tasks, dispatches, Date.now(), unsettledRunIds)
       const openSessions = rows.map(({ terminalId }) => terminalId)
       const entries = await Promise.all(rows.map(async (row): Promise<[string, Dashboard]> => {
@@ -728,6 +749,10 @@ export function createWorker({
         })
         const dashboard: Dashboard = {
           terminalId, attention: attentionItems(row, workers), feature: null, errors: {}
+        }
+        const workerError = listError ?? failed.get(terminalId)
+        if (workerError) {
+          dashboard.errors.workers = `Could not load all Orca work for this session; Needs you may be incomplete: ${workerError}`
         }
         const root = workspace.root ?? (!workspace.remote ? [...workspaceCandidates]
           .map(dispatchRoot).find((path) => path !== undefined) : undefined)

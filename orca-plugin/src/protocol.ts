@@ -64,7 +64,7 @@ export type Dashboard = {
   terminalId: string
   attention: Attention[]
   feature: FeatureDoc | null
-  errors: Partial<Record<'feature' | 'workspace', string>>
+  errors: Partial<Record<'feature' | 'workspace' | 'workers', string>>
 }
 
 export type State = {

@@ -292,7 +292,9 @@ items across all sessions so blocked agents in other tabs remain visible.
 
 Each coordinator's dashboard starts with **Needs you** when the session is
 blocked or an active worker is waiting, blocked, has a pending question, or
-has escalated. An idle or turn-finished session instead shows **waiting for you** on its session
+has escalated. If loading Orca runs, tasks, or workers fails for the shown
+session, **Needs you** shows an error line warning that attention items may be
+incomplete. An idle or turn-finished session instead shows **waiting for you** on its session
 card. The card also shows the effective profile, role routing, and mode, with
 their sources. The panel reads this state when it loads. On agent status
 and workspace changes, the plugin worker refreshes it and sends the panel at

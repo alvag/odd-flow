@@ -36,7 +36,7 @@ function evil(): State {
           { id: 'T1' + P, specs: '', work: 'w' + P, route: '', status: 'pending', evidence: '' },
           { id: 'T2', specs: '', work: 'done' + P, route: '', status: 'done', evidence: '' }
         ] },
-        errors: { feature: 'fe' + P }
+        errors: { workers: 'we' + P, feature: 'fe' + P }
       } as never
     }
   } as State
@@ -56,7 +56,7 @@ test('contract: escapes every State string', () => {
     assert.ok(!out.includes('"\'&Y'), 'raw quote leaked')
   }
   for (const want of ['wce', 'title']) assert.ok(a.includes(want + E), 'a missing ' + want)
-  for (const want of ['title', 'att', 'ft', 'odd/tasks/', 'br', 'T1', 'w', 'done', 'fe', 'p', 'a', 'm', 'e', 'r', 'fb']) assert.ok(b1.includes(want + E), 'b1 missing ' + want)
+  for (const want of ['title', 'att', 'ft', 'odd/tasks/', 'br', 'T1', 'w', 'done', 'we', 'fe', 'p', 'a', 'm', 'e', 'r', 'fb']) assert.ok(b1.includes(want + E), 'b1 missing ' + want)
   assert.ok(b2.includes('why' + E), 'b2 missing why')
   assert.ok(b3.includes('odderr' + E), 'b3 missing odderr')
   assert.ok(b1.includes('data-row="t' + E + ':claude:s' + E + '"'), 'data-row attr')
@@ -232,6 +232,7 @@ test('contract: section errors stay in their section; workspace error keeps Need
   const out = render(s, ui({ selectedSession: 't' + P }))
   const si = out.indexOf('<h4>Session</h4>'), fi = out.indexOf('<h4>Feature tasks')
   assert.ok(out.indexOf('att' + E) > 0 && out.indexOf('att' + E) < si, 'attention should render before Session')
+  assert.ok(out.indexOf('we' + E) > 0 && out.indexOf('we' + E) < si, 'workers error should appear in Needs you before Session')
   assert.ok(out.indexOf('fe' + E) > si && out.indexOf('fe' + E) < fi, 'feature error should appear in the feature section after Session')
   const d = (s.dashboards as Record<string, { errors: Record<string, string> }>)['t' + P]
   d.errors = { workspace: 'Workspace path unavailable' }

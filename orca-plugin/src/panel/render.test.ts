@@ -364,6 +364,21 @@ test('shows section errors without hiding other sections', () => {
   assert.match(html, /data-tone="danger">Could not read feature documents\.</)
 })
 
+test('renders a dispatch read error in the Needs you area and nothing when reads succeed', () => {
+  const error = 'Could not load all Orca work for this session; Needs you may be incomplete: task-list: boom'
+  const failed = render(dashboardFixture({ errors: { workers: error } }), ui())
+  const sessionHeading = failed.indexOf('<h4>Session</h4>')
+  assert.ok(sessionHeading > 0, 'session card should render')
+  assert.match(
+    failed.slice(0, sessionHeading),
+    /<div class="callout" role="alert"><div class="callout-title">⚠ Needs you<\/div><div class="error-text" data-tone="danger">Could not load all Orca work for this session; Needs you may be incomplete: task-list: boom<\/div><\/div>/
+  )
+
+  const clean = render(dashboardFixture({ errors: {} }), ui())
+  assert.ok(!/class="callout"/.test(clean), 'successful read without attention must not render Needs you')
+  assert.ok(!/Needs you may be incomplete/.test(clean), 'successful read must not render dispatch error')
+})
+
 test('escapes untrusted strings from State before inserting into HTML', () => {
   const xss = '<img src=x onerror="alert(1)">'
   const html = render(

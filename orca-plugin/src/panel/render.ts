@@ -125,8 +125,8 @@ function statusTone(status: string, task = false): Tone {
 
 type CalloutItem = Attention & { sessionKey: string; sessionTitle: string }
 
-function renderAttention(items: CalloutItem[], now: number, multiSession: boolean): string {
-  if (items.length === 0) return ''
+function renderAttention(items: CalloutItem[], now: number, multiSession: boolean, error?: string): string {
+  if (items.length === 0 && !error) return ''
   const lines = items
     .map(({ sessionKey: key, sessionTitle: title, label, since }) => {
       const time = since !== null ? ` · ${renderLiveTime(since, now)}` : ''
@@ -136,7 +136,8 @@ function renderAttention(items: CalloutItem[], now: number, multiSession: boolea
       return `<div class="callout-item">${escapeHtml(label)}${time}</div>`
     })
     .join('')
-  return `<div class="callout" role="alert"><div class="callout-title">⚠ Needs you</div>${lines}</div>`
+  const errorHtml = error ? `<div class="error-text" data-tone="danger">${escapeHtml(error)}</div>` : ''
+  return `<div class="callout" role="alert"><div class="callout-title">⚠ Needs you</div>${lines}${errorHtml}</div>`
 }
 
 function renderSessionState(state: Agent['state'], stateStartedAt: number | undefined, now: number): string {
@@ -363,7 +364,7 @@ export function render(state: State | null, ui: RenderUi): string {
 
   const body = [
     selectorHtml,
-    renderAttention(allAttention, ui.now, multiSession),
+    renderAttention(allAttention, ui.now, multiSession, dashboard?.errors.workers),
     renderSessionCard(chosen.row, chosen.id, chosen.title, profiles, target, ui),
     dashboard ? renderWorkSection(dashboard, chosen.id, ui) : ''
   ].join('')

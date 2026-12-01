@@ -2042,6 +2042,64 @@ test('reloads dashboard runs across repeated state requests and cached older run
   }
 })
 
+test('names the failing command and reason in dashboard workers error without private values', async (t) => {
+  const root = await temp(t)
+  const started = '2026-11-25T16:00:00Z'
+  const sessionUuid = '12345678-1234-1234-1234-1234567890ab'
+  let failRunList = false
+  const worker = await fixture({ profileScript: currentScript }, [agent('codex'), agent('claude')], {
+    runExecutable: async (executable, argv) => {
+      if (executable === 'git') {
+        return { stdout: 'feature/dashboard\n', stderr: '' }
+      }
+      if (argv[1] === 'worker-list' && !argv.includes('--run')) {
+        return cliOk({ workers: [] })
+      }
+      if (argv[1] === 'run-list') {
+        if (failRunList) throw new Error(`run-list failed for ${sessionUuid}`)
+        return cliOk({ runs: [
+          { id: 'run_1', objective: 'Build', coordinator_handle: 'codex', created_at: started },
+          { id: 'run_2', objective: 'Other', coordinator_handle: 'claude', created_at: started }
+        ] })
+      }
+      const run = argv[argv.indexOf('--run') + 1]
+      if (argv[1] === 'task-list' && run === 'run_1') {
+        throw Object.assign(new Error('ignored'), {
+          stderr: `boom on task_deadbeef\nfor session ${sessionUuid} ` + 'x'.repeat(200)
+        })
+      }
+      if (argv[1] === 'task-list') {
+        return cliOk({ tasks: [], runId: run })
+      }
+      return cliOk({ workers: [], scope: { run, source: 'flag' } })
+    }
+  }, {
+    'agents.list': { agents: [agent('codex'), agent('claude')] },
+    'workspace.readContext': { workspaceId: 'focus', branch: 'feature/dashboard', displayName: 'Dashboard', terminals: [{ id: 'codex' }, { id: 'claude' }] },
+    'workspace.list': {
+      workspaces: [{ id: 'focus', kind: 'worktree', name: 'Dashboard', path: root, branch: 'feature/dashboard', hostId: 'local' }],
+      truncated: false
+    }
+  })
+  try {
+    const { dashboards } = await worker.request('state')
+    const err = dashboards?.codex.errors.workers ?? ''
+    assert.match(err, /^Could not load all Orca work for this session; Needs you may be incomplete: task-list: boom on/)
+    assert.equal(/[\r\n]/.test(err), false)
+    assert.equal(err.includes('task_deadbeef'), false)
+    assert.equal(err.includes(sessionUuid), false)
+    assert.ok(err.length <= 240, 'workers error should be at most 240 characters')
+    assert.equal(dashboards?.claude.errors.workers, undefined)
+
+    failRunList = true
+    const failedAll = await worker.request('state')
+    assert.match(failedAll.dashboards?.codex.errors.workers ?? '', /Needs you may be incomplete: run-list: run-list failed for \[session\]$/)
+    assert.match(failedAll.dashboards?.claude.errors.workers ?? '', /Needs you may be incomplete: run-list: run-list failed for \[session\]$/)
+  } finally {
+    await worker.deactivate()
+  }
+})
+
 const sessionSighting = Date.parse('2026-11-26T16:00:00Z')
 const sessionWorkTime = (seconds: number) => new Date(sessionSighting + seconds * 1000).toISOString()
 
@@ -2152,6 +2210,7 @@ test('keeps an old run with completed tasks in feature ownership when its worker
   ], 'worker-list')
   await writeFile(await scriptAt(join(session.root, path)), '# Old\n\nBranch: `feature/old`\n\n## Tasks\n| ID | Work | Status |\n| --- | --- | --- |\n| 1 | Work | in_progress |\n')
   const dashboard = await session.dashboard()
+  assert.match(dashboard?.errors.workers ?? '', /Needs you may be incomplete: worker-list: Worker list failed/)
   assert.equal(dashboard?.feature?.path, path)
 })
 
