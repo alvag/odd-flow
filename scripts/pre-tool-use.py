@@ -1464,7 +1464,9 @@ JS_INSTALL_SUBCOMMANDS = {"install", "i", "add", "ci"}
 ENV_EXEMPT_SUFFIXES = {"example", "sample", "template"}
 SECRET_BASENAMES = {".netrc", ".npmrc", ".pypirc", "id_rsa", "id_ed25519"}
 NON_READING_COMMANDS = {"echo", "printf"}
+STDOUT_FILE_REDIRECTS = {">", "1>", ">>", "1>>"}
 EXCLUDE_FLAGS = {"--exclude", "--exclude-dir", "--extend-exclude", "--force-exclude"}
+EXCLUDE_FLAG_COMMANDS = {"grep", "egrep", "fgrep", "rg", "rsync", "tar", "diff", "ruff", "black", "zip"}
 OTHER_HOME_RE = re.compile(r"^/(?:users|home)/([^/]+)(?:/|$)", re.IGNORECASE)
 OTHER_TILDE_RE = re.compile(r"^~([^/\\+-][^/\\]*)(?:/|$)")
 PYTHON_PROGRAM_RE = re.compile(r"^(?:python(?:\d+(?:\.\d+)*)?|py)$", re.IGNORECASE)
@@ -1682,7 +1684,7 @@ def unsupported_char_error(ch):
     )
 
 
-def read_posix_word_and_subs(command, pos, current_dir, dir_stack, *, strict=False):
+def read_posix_word_and_subs(command, pos, current_dir, dir_stack, *, strict=False, with_context=False):
     """Read one POSIX shell word and yield simple commands inside its substitutions."""
     parts = []
     substitution_part = '"$"'
@@ -1691,7 +1693,7 @@ def read_posix_word_and_subs(command, pos, current_dir, dir_stack, *, strict=Fal
         if fragment[0] == "$(":
             end = yield from iter_posix_simple_commands(
                 command, pos, substitution=True, initial_dir=current_dir,
-                initial_stack=list(dir_stack), strict=strict,
+                initial_stack=list(dir_stack), strict=strict, top_level=False, with_context=with_context,
             )
             if end is None:
                 return None, pos
@@ -1705,7 +1707,7 @@ def read_posix_word_and_subs(command, pos, current_dir, dir_stack, *, strict=Fal
             inner = re.sub(r"\\([$`\\\n])", lambda m: m[1].replace("\n", ""), body[1])
             yield from iter_posix_simple_commands(
                 inner, 0, substitution=False, initial_dir=current_dir,
-                initial_stack=list(dir_stack), strict=strict,
+                initial_stack=list(dir_stack), strict=strict, top_level=False, with_context=with_context,
             )
             pos = body.end()
             parts.append(substitution_part)
@@ -1719,7 +1721,7 @@ def read_posix_word_and_subs(command, pos, current_dir, dir_stack, *, strict=Fal
             if quoted[0] == "$(":
                 end = yield from iter_posix_simple_commands(
                     command, pos, substitution=True, initial_dir=current_dir,
-                    initial_stack=list(dir_stack), strict=strict,
+                    initial_stack=list(dir_stack), strict=strict, top_level=False, with_context=with_context,
                 )
                 if end is None:
                     return None, pos
@@ -1732,7 +1734,7 @@ def read_posix_word_and_subs(command, pos, current_dir, dir_stack, *, strict=Fal
                 inner = re.sub(r'\\([$`"\\\n])', lambda m: m[1].replace("\n", ""), body[1])
                 yield from iter_posix_simple_commands(
                     inner, 0, substitution=False, initial_dir=current_dir,
-                    initial_stack=list(dir_stack), strict=strict,
+                    initial_stack=list(dir_stack), strict=strict, top_level=False, with_context=with_context,
                 )
                 pos = body.end()
                 parts.append("$")
@@ -1747,6 +1749,7 @@ def read_posix_word_and_subs(command, pos, current_dir, dir_stack, *, strict=Fal
 
 def iter_posix_simple_commands(
     command, pos=0, *, substitution=False, initial_dir=None, initial_stack=(), strict=False,
+    top_level=True, with_context=False,
 ):
     """Yield (words, raw_words, redirects, normalized, effective_dir) for each POSIX simple command."""
     words = []
@@ -1766,7 +1769,14 @@ def iter_posix_simple_commands(
         nonlocal current_dir
         if words or redirects:
             normalized = " ".join("".join(segment_parts).split())
-            yield list(words), list(raw_words), list(redirects), normalized, current_dir
+            if with_context:
+                yield (
+                    list(words), list(raw_words), list(redirects), normalized, current_dir,
+                    top_level and not substitution and not paren_stack,
+                    op in {"|", "|&"},
+                )
+            else:
+                yield list(words), list(raw_words), list(redirects), normalized, current_dir
             if words and op not in {"|", "|&"}:
                 current_dir = update_directory_state(words, raw_words, current_dir, dir_stack, posix=True)
 
@@ -1803,7 +1813,7 @@ def iter_posix_simple_commands(
             segment_parts.append(value)
         elif kind == "word":
             word, pos = yield from read_posix_word_and_subs(
-                command, token.start(), current_dir, dir_stack, strict=strict,
+                command, token.start(), current_dir, dir_stack, strict=strict, with_context=with_context,
             )
             if word is None:
                 if strict:
@@ -1888,7 +1898,7 @@ def iter_posix_simple_commands(
     return pos if substitution else None
 
 
-def iter_powershell_simple_commands(command, initial_dir, *, strict=False):
+def iter_powershell_simple_commands(command, initial_dir, *, strict=False, with_context=False):
     """Yield (words, raw_words, redirects, normalized, effective_dir) for PowerShell statements."""
     ps_token = re.compile(
         r"(?P<space>[ \t]+)|(?P<comment><#[\s\S]*?#>|#[^\r\n]*)|"
@@ -1905,14 +1915,26 @@ def iter_powershell_simple_commands(command, initial_dir, *, strict=False):
     current_dir = initial_dir
     dir_stack = []
     pos = 0
+    nest_depth = 0
+    stmt_top_level = True
 
     def emit(sep=None):
-        nonlocal current_dir
+        nonlocal current_dir, stmt_top_level
         if words or redirects:
             normalized = " ".join("".join(segment_parts).split())
-            yield list(words), list(raw_words), list(redirects), normalized, current_dir
+            if with_context:
+                piped_out = sep == "|" or (
+                    sep is not None and "\n" in sep and bool(re.match(LEADING_PIPE, command[pos:]))
+                )
+                yield (
+                    list(words), list(raw_words), list(redirects), normalized, current_dir,
+                    stmt_top_level, piped_out,
+                )
+            else:
+                yield list(words), list(raw_words), list(redirects), normalized, current_dir
             if words and sep != "|":
                 current_dir = update_directory_state(words, raw_words, current_dir, dir_stack, posix=False)
+            stmt_top_level = nest_depth == 0
 
     while pos < len(command):
         match = ps_token.match(command, pos)
@@ -1937,7 +1959,10 @@ def iter_powershell_simple_commands(command, initial_dir, *, strict=False):
             redirects.clear()
             segment_parts.clear()
             redirect_op = None
+            stmt_top_level = nest_depth == 0
         else:
+            if not words and not redirects:
+                stmt_top_level = nest_depth == 0
             segment_parts.append(raw)
             if kind == "single":
                 value, dynamic = raw[1:-1].replace("''", "'"), False
@@ -1948,6 +1973,7 @@ def iter_powershell_simple_commands(command, initial_dir, *, strict=False):
             else:
                 dynamic = any(ch in raw for ch in "$`*?[")
                 value = raw
+                nest_depth = max(0, nest_depth + raw.count("(") + raw.count("{") - raw.count(")") - raw.count("}"))
             if redirect_op is not None:
                 redirects.append((redirect_op, value, dynamic))
                 redirect_op = None
@@ -1968,11 +1994,12 @@ def is_in_workspace(directory, root):
     return any(workspace_spelling(candidate, root).is_relative_to(root) for candidate in candidates)
 
 
-def env_wrapper_dir(words, raw_words, base_dir, *, posix):
-    """Apply any env -C/--chdir option in command wrappers, returning (resolved_dir, is_known)."""
+def _parse_env_wrapper(words, raw_words, base_dir, *, posix):
+    """Apply env -C/--chdir wrappers, returning (resolved_dir, dir_targets)."""
     start = 0
     shell_assignment, env_assignment = posix, False
     effective = base_dir
+    dir_targets = []
     while start < len(words):
         if posix:
             start = posix_prefix_end(raw_words, start)
@@ -2011,11 +2038,17 @@ def env_wrapper_dir(words, raw_words, base_dir, *, posix):
                 else:
                     val, val_dyn = "", True
             if wrapper == "env" and opt_key in {"-C", "--chdir"}:
+                dir_targets.append((val, val_dyn))
                 effective = resolve_dir_token(val, val_dyn, effective)
         if wrapper == "timeout":
             start += 1
         shell_assignment, env_assignment = False, wrapper == "env"
-    return effective
+    return effective, dir_targets
+
+
+def env_wrapper_dir(words, raw_words, base_dir, *, posix):
+    """Apply any env -C/--chdir option in command wrappers, returning resolved_dir."""
+    return _parse_env_wrapper(words, raw_words, base_dir, posix=posix)[0]
 
 
 def path_inside_any(norm_str, bases):
@@ -2047,7 +2080,7 @@ def path_inside_any(norm_str, bases):
     return False
 
 
-def is_secret_candidate(candidate, dynamic, current_dir, root, granted_files, current_user):
+def is_secret_candidate(candidate, dynamic, current_dir, root, granted_files, current_user, *, allow_shared=True):
     """Return True if candidate names a secret file/directory not granted by exact surface."""
     if not candidate:
         return False
@@ -2082,9 +2115,16 @@ def is_secret_candidate(candidate, dynamic, current_dir, root, granted_files, cu
         if not path_inside_any(norm_slash, (home, root)):
             if match := OTHER_HOME_RE.match(norm_slash):
                 user = match.group(1)
+                shared_ok = (
+                    allow_shared
+                    and not dynamic
+                    and ".." not in slash.split("/")
+                    and norm_slash[:7].casefold() == "/users/"
+                    and user.casefold() == "shared"
+                )
                 if (
                     (current_user is None or user.casefold() != current_user.casefold())
-                    and not (norm_slash[:7].casefold() == "/users/" and user.casefold() == "shared")
+                    and not shared_ok
                 ):
                     other_home = True
     elif slash.startswith("~/") and home is not None:
@@ -2117,38 +2157,101 @@ def is_secret_candidate(candidate, dynamic, current_dir, root, granted_files, cu
     return True
 
 
-def secret_read_denial(words, start, redirects, current_dir, root, granted_files, current_user):
-    candidates = []
+def is_safe_workspace_relative_name(word, dynamic):
+    """Return True for a literal workspace-relative path with no leading /, ~, drive, or .. segment."""
+    if dynamic or not word:
+        return False
+    slash = word.replace("\\", "/")
+    if slash.startswith(("/", "~")):
+        return False
+    if PureWindowsPath(word).drive or PureWindowsPath(word).is_absolute():
+        return False
+    return ".." not in slash.split("/")
+
+
+def safe_check_ignore_indices(arg_words, sub_args):
+    """Return arg_words indices of safe workspace-relative git check-ignore arguments."""
+    prefix_len = len(arg_words) - len(sub_args)
+    after_double_dash = False
+    for word, _ in sub_args:
+        if not after_double_dash:
+            if word == "--":
+                after_double_dash = True
+                continue
+            if word.casefold() == "--stdin":
+                return set()
+    safe = set()
+    after_double_dash = False
+    for idx, (word, dynamic) in enumerate(sub_args):
+        if not after_double_dash and word == "--":
+            after_double_dash = True
+            continue
+        if not after_double_dash and word.startswith("-"):
+            if "=" not in word:
+                safe.add(prefix_len + idx)
+            continue
+        if is_safe_workspace_relative_name(word, dynamic):
+            safe.add(prefix_len + idx)
+    return safe
+
+
+def secret_read_denial(
+    words, start, redirects, current_dir, root, granted_files, current_user,
+    *, top_level=False, piped_out=False, dir_targets=(),
+):
+    candidates = [(target, dynamic, False) for target, dynamic in dir_targets]
     prog = program_name(words[start][0]) if start < len(words) else ""
     arg_words = words[start + 1:]
-    if prog in NON_READING_COMMANDS:
+    has_stdout_file_redirect = any(
+        op in STDOUT_FILE_REDIRECTS and target and not dynamic
+        and target not in {"/dev/stdout", "/dev/fd/1"}
+        for op, target, dynamic in redirects
+    )
+    if prog in NON_READING_COMMANDS and top_level and not piped_out and has_stdout_file_redirect:
         arg_words = []
-    elif prog == "git":
-        _, sub, sub_args = git_command_in_workspace(arg_words, current_dir, root)
-        if sub == "check-ignore":
-            arg_words = arg_words[:len(arg_words) - len(sub_args)]
+    check_ignore_safe_args = set()
+    if prog == "git":
+        in_ws, sub, sub_args = git_command_in_workspace(arg_words, current_dir, root)
+        if sub == "check-ignore" and in_ws and top_level and not piped_out:
+            check_ignore_safe_args = safe_check_ignore_indices(arg_words, sub_args)
+
+    allow_exclude_flags = prog in EXCLUDE_FLAG_COMMANDS
+    dir_change_cmd = prog in DIRECTORY_CHANGES
     i = 0
     after_double_dash = False
     while i < len(arg_words):
         word, dynamic = arg_words[i]
+        if i in check_ignore_safe_args:
+            i += 1
+            continue
         if not after_double_dash:
             if word == "--":
                 after_double_dash = True
                 i += 1
                 continue
             key, eq, val = word.partition("=")
-            if key.casefold() in EXCLUDE_FLAGS:
+            if allow_exclude_flags and key.casefold() in EXCLUDE_FLAGS:
                 i += 1 if eq else 2
                 continue
+            if not dir_change_cmd and word in {"-C", "--chdir"}:
+                if i + 1 < len(arg_words):
+                    next_word, next_dyn = arg_words[i + 1]
+                    candidates.append((next_word, next_dyn, False))
+                    i += 2
+                    continue
+            if word.startswith("-C") and len(word) > 2:
+                candidates.append((word[2:], dynamic, False))
             if word.startswith("-") and eq and val:
-                candidates.append((val, dynamic))
-        candidates.append((word, dynamic))
+                candidates.append((val, dynamic, not dir_change_cmd and key not in {"-C", "--chdir"}))
+        candidates.append((word, dynamic, not dir_change_cmd))
         i += 1
     for op, target, dynamic in redirects:
         if op in {"<", "0<", "<>"} or (op.endswith("<") and not op.endswith(("<<", "<<<"))):
-            candidates.append((target, dynamic))
-    for cand, dynamic in candidates:
-        if is_secret_candidate(cand, dynamic, current_dir, root, granted_files, current_user):
+            candidates.append((target, dynamic, True))
+    for cand, dynamic, allow_shared in candidates:
+        if is_secret_candidate(
+            cand, dynamic, current_dir, root, granted_files, current_user, allow_shared=allow_shared,
+        ):
             return writer_action_reason(f"secret read ({cand})")
     return None
 
@@ -2603,18 +2706,21 @@ def writer_action_denial(payload, command, *, powershell):
         current_user = current_username()
         posix = not powershell
         iterator = (
-            iter_powershell_simple_commands(command, cwd, strict=True)
-            if powershell else iter_posix_simple_commands(command, initial_dir=cwd, strict=True)
+            iter_powershell_simple_commands(command, cwd, strict=True, with_context=True)
+            if powershell else iter_posix_simple_commands(command, initial_dir=cwd, strict=True, with_context=True)
         )
-        for words, raw_words, redirects, normalized, cmd_dir in iterator:
+        for words, raw_words, redirects, normalized, cmd_dir, top_level, piped_out in iterator:
             if normalized in granted_commands:
                 continue
             start, _, _ = command_start(words, posix=posix, raw_words=raw_words)
-            if reason := secret_read_denial(words, start, redirects, cmd_dir, root, granted_files, current_user):
+            effective_dir, dir_targets = _parse_env_wrapper(words, raw_words, cmd_dir, posix=posix)
+            if reason := secret_read_denial(
+                words, start, redirects, cmd_dir, root, granted_files, current_user,
+                top_level=top_level, piped_out=piped_out, dir_targets=dir_targets,
+            ):
                 return reason
             if start >= len(words):
                 continue
-            effective_dir = env_wrapper_dir(words, raw_words, cmd_dir, posix=posix)
             prog = program_name(words[start][0])
             if reason := writer_workspace_command_denial(prog, words[start + 1:], effective_dir, root):
                 return reason

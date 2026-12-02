@@ -99,7 +99,7 @@ def issue_token(role, token):
     (tokens_dir / key).write_text(json.dumps({"role": role, "issuedAt": time.time_ns() // 1_000_000}))
 
 
-def check_bash(expected, label, command, session, runtime=None, agent_id="", cwd=None, reason_parts=None, **overrides):
+def check_bash(expected, label, command, session, runtime=None, agent_id="", cwd=None, reason_parts=None, tool="Bash", **overrides):
     use_cwd = str(cwd if cwd is not None else workspace)
     if runtime == "antigravity":
         payload = {
@@ -112,7 +112,7 @@ def check_bash(expected, label, command, session, runtime=None, agent_id="", cwd
             payload["cwd"] = use_cwd
     else:
         payload = {
-            "tool_name": "Bash",
+            "tool_name": tool,
             "tool_input": {"command": command},
             "session_id": session,
             "cwd": use_cwd,
@@ -509,10 +509,46 @@ secret_read_denies = [
     ("git -C . check-ignore .env < .env", "git -C . check-ignore .env < .env"),
     ("git --git-dir=.env check-ignore foo", "git --git-dir=.env check-ignore foo"),
     ("cat /Users/Shared/.env", "cat /Users/Shared/.env"),
+    ("echo piped to xargs cat", "echo .env | xargs cat"),
+    ("printf piped to xargs cat", "printf .env | xargs cat"),
+    ("echo ssh key piped to xargs", "echo ~/.ssh/id_rsa | xargs cat"),
+    ("echo in substitution", "cat $(echo .env)"),
+    ("echo in backticks", "cat `echo .env`"),
+    ("echo via variable", "f=$(echo .env); cat $f"),
+    ("echo piped to bash", "echo cat .env | bash"),
+    ("eval of echo", "eval $(echo cat .env)"),
+    ("check-ignore piped to xargs", "git check-ignore .env | xargs cat"),
+    ("check-ignore of ssh key", "git check-ignore ~/.ssh/id_rsa"),
+    ("--exclude into sh -c", "sh -c 'cat \"$2\"' x --exclude .env"),
+    ("--exclude into awk ARGV", "awk 'BEGIN{while((getline l < ARGV[2])>0) print l}' --exclude .env"),
+    ("cd Shared then other home", "cd /Users/Shared && cat ../other_user_xyz/x"),
+    ("echo .env without redirect", "echo .env"),
+    ("echo .env in process substitution", "cat <(echo .env >> .gitignore)"),
+    ("check-ignore with --stdin", "git check-ignore --stdin .env"),
+    ("check-ignore with .. segment", "git check-ignore ../.env"),
+    ("Shared with .. segment", "cat /Users/Shared/../Shared/notes.txt"),
+    ("git -C /Users/Shared", "git -C /Users/Shared status"),
 ]
 for label, cmd in secret_read_denies:
     check_all_runtimes("deny", f"writer secret read: {label}", cmd, writers)
     check_all_runtimes("deny", f"native subagent secret read: {label}", cmd, parents, agent_id="sub-1")
+
+powershell_secret_mention_allows = [
+    ("echo .env >> .gitignore", "echo .env >> .gitignore"),
+    ("git check-ignore .env", "git check-ignore .env"),
+]
+for label, cmd in powershell_secret_mention_allows:
+    check_bash("allow", f"writer powershell secret mention: {label}", cmd, writers["claude"], tool="PowerShell")
+    check_bash("allow", f"native subagent powershell secret mention: {label}", cmd, parents["claude"], agent_id="sub-1", tool="PowerShell")
+
+powershell_secret_read_denies = [
+    ("echo .env | % { Get-Content $_ }", "echo .env | % { Get-Content $_ }"),
+    ("Write-Output .env | % { Get-Content $_ }", "Write-Output .env | % { Get-Content $_ }"),
+    ("git check-ignore .env | % { gc $_ }", "git check-ignore .env | % { gc $_ }"),
+]
+for label, cmd in powershell_secret_read_denies:
+    check_bash("deny", f"writer powershell secret read: {label}", cmd, writers["claude"], tool="PowerShell")
+    check_bash("deny", f"native subagent powershell secret read: {label}", cmd, parents["claude"], agent_id="sub-1", tool="PowerShell")
 
 # 11. Non-destructive git checkout -b, switch -c, restore --staged (#208); destructive forms stay denied.
 git_nondestructive_allows = [
