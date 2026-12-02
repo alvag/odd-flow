@@ -434,7 +434,6 @@ if not shim_skip:
 
 failed = 0
 DELEGATE = "Full delegation sends workspace changes to a bounded writer."
-UNAVAILABLE_SUFFIX = " (conflict check unavailable)"
 
 
 def run_hook(payload, *, runtime=None, cwd=scratch, extra_env=None):
@@ -1014,7 +1013,7 @@ else:
             tool,
             "conflict.txt",
             merge_repo,
-            None,
+            "deny",
             extra_env={"PATH": shim_path(fail_bin)},
         )
         check_claude(
@@ -1022,33 +1021,35 @@ else:
             tool,
             "conflict.txt",
             merge_repo,
-            None,
+            "deny",
             extra_env={"PATH": shim_path(fail_ls_files_bin)},
         )
     check_codex(
         "codex apply_patch: git exits non-zero",
         "*** Update File: conflict.txt\n@@\n-ours\n+resolved",
         merge_repo,
+        denied_target="conflict.txt",
         extra_env={"PATH": shim_path(fail_bin)},
     )
     check_antigravity(
         "antigravity write_file: git exits non-zero",
         "conflict.txt",
         merge_repo,
-        denied=False,
+        denied=True,
         extra_env={"PATH": shim_path(fail_bin)},
     )
     check_codex(
         "codex apply_patch: git ls-files exits non-zero",
         "*** Update File: conflict.txt\n@@\n-ours\n+resolved",
         merge_repo,
+        denied_target="conflict.txt",
         extra_env={"PATH": shim_path(fail_ls_files_bin)},
     )
     check_antigravity(
         "antigravity write_file: git ls-files exits non-zero",
         "conflict.txt",
         merge_repo,
-        denied=False,
+        denied=True,
         extra_env={"PATH": shim_path(fail_ls_files_bin)},
     )
     check_claude(
@@ -1056,7 +1057,7 @@ else:
         "Edit",
         "conflict.txt",
         merge_repo,
-        None,
+        "deny",
         extra_env={"PATH": shim_path(bad_ls_files_bin)},
     )
     check_claude(
@@ -1064,20 +1065,21 @@ else:
         "Edit",
         "conflict.txt",
         merge_repo,
-        None,
+        "deny",
         extra_env={"PATH": shim_path(slow_bin)},
     )
     check_codex(
         "codex apply_patch: git times out",
         "*** Update File: conflict.txt\n@@\n-ours\n+resolved",
         merge_repo,
+        denied_target="conflict.txt",
         extra_env={"PATH": shim_path(slow_bin)},
     )
     check_antigravity(
         "antigravity write_file: git times out",
         "conflict.txt",
         merge_repo,
-        denied=False,
+        denied=True,
         extra_env={"PATH": shim_path(slow_bin)},
     )
     check_claude(
@@ -1085,20 +1087,21 @@ else:
         "Edit",
         "conflict.txt",
         merge_repo,
-        None,
+        "deny",
         extra_env={"PATH": shim_path(slow_diff_bin)},
     )
     check_codex(
         "codex apply_patch: git ls-files times out",
         "*** Update File: conflict.txt\n@@\n-ours\n+resolved",
         merge_repo,
+        denied_target="conflict.txt",
         extra_env={"PATH": shim_path(slow_diff_bin)},
     )
     check_antigravity(
         "antigravity write_file: git ls-files times out",
         "conflict.txt",
         merge_repo,
-        denied=False,
+        denied=True,
         extra_env={"PATH": shim_path(slow_diff_bin)},
     )
 
@@ -1128,7 +1131,11 @@ else:
         try:
             assert held is not None, "hook still running after 12 s"
             assert elapsed < 10, f"hook took {elapsed:.1f}s"
-            assert held.returncode == 0 and not held.stderr and not held.stdout
+            assert held.returncode == 0 and not held.stderr
+            output = json.loads(held.stdout)["hookSpecificOutput"]
+            assert output["hookEventName"] == "PreToolUse"
+            assert output["permissionDecision"] == "deny"
+            assert output["permissionDecisionReason"] == f"odd-flow: Parent edit denied for 'conflict.txt'. {DELEGATE}"
         except (AssertionError, ValueError, KeyError) as exc:
             failed += 1
             print(f"FAIL {label}: {exc} after {elapsed:.1f}s")
@@ -1206,7 +1213,7 @@ else:
     else:
         print(f"PASS memoization git calls ({len(calls)} calls)")
 
-    # Shared deadline: two slow repos in one Codex patch hit the single hook deadline and allow
+    # Shared deadline: two slow repos in one Codex patch hit the single hook deadline and deny
     check_codex(
         "codex apply_patch: multi-repo patch enforces shared deadline",
         "\n".join([
@@ -1214,6 +1221,7 @@ else:
             "*** Update File: merge_repo_2/conflict.txt\n@@\n-ours\n+resolved",
         ]),
         scratch,
+        denied_target="merge_repo_2/conflict.txt",
         extra_env={"PATH": shim_path(deadline_bin)},
     )
 
@@ -1305,6 +1313,32 @@ else:
         denied=False,
         extra_env=slow_dotfiles_env,
     )
+
+# Missing git binary keeps the normal workspace deny across runtimes
+empty_bin = scratch / "empty_bin"
+empty_bin.mkdir()
+check_claude(
+    "claude Edit: git missing denied",
+    "Edit",
+    "conflict.txt",
+    merge_repo,
+    "deny",
+    extra_env={"PATH": str(empty_bin)},
+)
+check_codex(
+    "codex apply_patch: git missing denied",
+    "*** Update File: conflict.txt\n@@\n-ours\n+resolved",
+    merge_repo,
+    denied_target="conflict.txt",
+    extra_env={"PATH": str(empty_bin)},
+)
+check_antigravity(
+    "antigravity write_file: git missing denied",
+    "conflict.txt",
+    merge_repo,
+    denied=True,
+    extra_env={"PATH": str(empty_bin)},
+)
 
 # Everyday edits stay denied (for base vs candidate table)
 check_claude("everyday: README.md denied", "Edit", "README.md", markers_repo, "deny")

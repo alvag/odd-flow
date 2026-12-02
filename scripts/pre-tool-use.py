@@ -215,7 +215,6 @@ def conflict_check_state(budget=CONFLICT_CHECK_BUDGET_SECONDS):
         "rev": {},
         "toplevels": {},
         "unmerged": {},
-        "unavailable": False,
     }
 
 
@@ -224,12 +223,10 @@ def run_conflict_git(args, *, cwd, env, state):
 
     remaining = state["deadline"] - time.monotonic()
     if remaining <= 0:
-        state["unavailable"] = True
         return None
     try:
         return run_git(args, cwd=cwd, env=env, timeout=remaining)
     except (OSError, subprocess.TimeoutExpired):
-        state["unavailable"] = True
         return None
 
 
@@ -283,7 +280,6 @@ def conflict_resolution_allowed(path, *, state=None):
     """Allow a parent edit only for an unmerged file of an active Git operation."""
     if state is None:
         state = conflict_check_state()
-    state["unavailable"] = False
     try:
         normalized = Path(os.path.normpath(path if path.is_absolute() else os.path.abspath(path)))
         if path.is_symlink() or normalized.is_symlink():
@@ -301,9 +297,6 @@ def conflict_resolution_allowed(path, *, state=None):
             repo = state["rev"][parent]
             if repo is None:
                 return False
-            if repo is False:
-                state["unavailable"] = True
-                return False
         else:
             repo = cached_toplevel_for(parent, state["toplevels"], git_env)
             if repo is not None:
@@ -313,25 +306,16 @@ def conflict_resolution_allowed(path, *, state=None):
                     ["rev-parse", "--show-toplevel", "--absolute-git-dir"],
                     cwd=parent, env={**git_env, "LC_ALL": "C"}, state=state,
                 )
-                if rev is None:
-                    state["rev"][parent] = False
-                    return False
-                if rev.returncode != 0:
-                    if rev.returncode == 128 and b"not a git repository" in rev.stderr.lower():
-                        state["rev"][parent] = None
-                        return False
-                    state["rev"][parent] = False
-                    state["unavailable"] = True
+                if rev is None or rev.returncode != 0:
+                    state["rev"][parent] = None
                     return False
                 try:
                     lines = rev.stdout.decode("utf-8").splitlines()
                 except UnicodeDecodeError:
-                    state["rev"][parent] = False
-                    state["unavailable"] = True
+                    state["rev"][parent] = None
                     return False
                 if len(lines) != 2 or not lines[0] or not lines[1]:
-                    state["rev"][parent] = False
-                    state["unavailable"] = True
+                    state["rev"][parent] = None
                     return False
                 toplevel = Path(lines[0]).resolve()
                 git_dir = Path(lines[1])
@@ -347,29 +331,25 @@ def conflict_resolution_allowed(path, *, state=None):
                 any((git_dir / name).is_file() for name in GIT_OPERATION_FILES)
                 or any((git_dir / name).is_dir() for name in GIT_OPERATION_DIRS)
             ):
-                unmerged_entry = (False, frozenset(), False)
+                unmerged_entry = (False, frozenset())
             else:
                 ls = run_conflict_git(["ls-files", "-u", "-z"], cwd=toplevel, env=git_env, state=state)
                 if ls is None or ls.returncode != 0:
-                    unmerged_entry = (False, frozenset(), True)
+                    unmerged_entry = (False, frozenset())
                 else:
                     try:
-                        unmerged_entry = (True, parse_unmerged_paths(ls.stdout, toplevel), False)
+                        unmerged_entry = (True, parse_unmerged_paths(ls.stdout, toplevel))
                     except ValueError:
-                        unmerged_entry = (False, frozenset(), True)
+                        unmerged_entry = (False, frozenset())
             state["unmerged"][repo] = unmerged_entry
 
-        active, unmerged, unavailable = unmerged_entry
-        if unavailable:
-            state["unavailable"] = True
-            return False
+        active, unmerged = unmerged_entry
         if not active:
             return False
         lexical = lexical_spelling(normalized, toplevel)
         canonical = workspace_spelling(resolved, toplevel)
         return lexical == canonical and canonical in unmerged
     except Exception:
-        state["unavailable"] = True
         return False
 
 
@@ -396,8 +376,7 @@ def parent_edit_decision(payload, field):
     except Exception:
         return None, None
     if decision == "deny":
-        conflict_state = conflict_check_state()
-        if conflict_resolution_allowed(target_path, state=conflict_state) or conflict_state["unavailable"]:
+        if conflict_resolution_allowed(target_path):
             return None, None
         return decision, parent_edit_reason(target)
     if decision == "ask":
@@ -482,7 +461,7 @@ def codex_patch_denial(payload):
             for path in edit_paths(target_path):
                 decision = target_decision(path, root, temp_roots, env_root)
                 if decision == "deny":
-                    if conflict_resolution_allowed(target_path, state=conflict_state) or conflict_state["unavailable"]:
+                    if conflict_resolution_allowed(target_path, state=conflict_state):
                         continue
                     return parent_edit_reason(target)
                 if decision == "ask":
@@ -595,8 +574,7 @@ def antigravity_edit_decision(payload, args):
     except Exception:
         return None, None
     if "deny" in decisions:
-        conflict_state = conflict_check_state()
-        if not conflict_resolution_allowed(target_path, state=conflict_state) and not conflict_state["unavailable"]:
+        if not conflict_resolution_allowed(target_path):
             return "deny", parent_edit_reason(target)
     if "ask" in decisions:
         return "force_ask", external_edit_reason(target)

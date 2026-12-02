@@ -2,7 +2,7 @@
 
 Load when a hook guard denies or blocks a launch or edit, or treats a worker as the parent. The surface format rules are in [delegation.md](delegation.md#allowed-edit-surfaces).
 
-Hooks fail open everywhere: anything a hook cannot decide (unresolved mode, invalid `profiles.json`, missing or non-string path, unclassifiable patch target, unavailable or timed-out Git conflict check, non-literal or multi-command launch, missing or unreadable spec file, unreadable payload, or internal error) is allowed.
+Hooks fail open everywhere: anything a hook cannot decide (unresolved mode, invalid `profiles.json`, missing or non-string path, unclassifiable patch target, non-literal or multi-command launch, missing or unreadable spec file, unreadable payload, or internal error) is allowed.
 
 ## Worker prompt context
 
