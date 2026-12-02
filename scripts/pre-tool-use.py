@@ -120,7 +120,9 @@ try:
     AGENT_CONFIG = _surface_mod.AGENT_CONFIG
 except Exception:
     # Fail closed if surface.py cannot be loaded so protected paths remain denied.
+    _surface_mod = None
     AGENT_CONFIG = re.compile(r"")
+GIT_PATH_SPELLING = re.compile(r"(?:\A|/)\.git(?:/|\Z)")
 PATCH_HEADER = re.compile(r"\*\*\* (Add|Delete|Update) File: (.+)", re.DOTALL)
 # Match Rust str::trim, not Python's extra ASCII record separators.
 PATCH_WHITESPACE = " \t\n\r\v\f\x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
@@ -1065,17 +1067,27 @@ def named_agent_config(prompt, payload):
     """Return keys of the agent hook and settings files that a worker spec names as exact edit surfaces."""
     cwd, workspaces = edit_location(payload)
     root = workspace_root(cwd, workspaces)
+    surface = load_surface()
     named = set()
-    for entry in load_surface().check(prompt):
-        if glob.has_magic(entry) or entry.endswith(("/", "\\")):
+    for entry in surface.check(prompt):
+        norm = surface.exact_agent_config_entry(entry)
+        if norm is None:
             continue
-        paths = agent_config_paths(edit_target(root, entry), root)
+        paths = agent_config_paths(edit_target(root, norm), root)
         lexical, resolved = paths[:2]
-        # The entry must be protected as written and resolve to a non-directory inside the worktree.
-        if (agent_config_name(lexical, root) and not resolved.is_dir()
+        # The entry must stay inside the worktree and resolve to a non-directory.
+        if (workspace_spelling(lexical, root).is_relative_to(root)
+                and not resolved.is_dir()
                 and workspace_spelling(resolved, root).is_relative_to(root)):
             named.update(agent_config_key(path, root) for path in paths)
     return sorted(named)
+
+
+def surface_load_failure_reason():
+    return (
+        "The odd-flow guard could not load surface.py; "
+        "this edit is denied until the odd-flow install is fixed."
+    )
 
 
 def agent_config_reason(target):
@@ -1086,23 +1098,81 @@ def agent_config_reason(target):
     )
 
 
+def git_internal_reason(target):
+    return (
+        f"{target!r} is a Git internal file. Workers may not write inside Git directories "
+        "or change repository hooks or configuration. Return the path with a reason; do not retry another way."
+    )
+
+
+def git_internal_dirs(root):
+    """Return (resolved_dirs, ok) for root without spawning a subprocess."""
+    if _surface_mod is None:
+        return (), False
+    try:
+        git_dir, common_dir = _surface_mod.resolve_git_dirs(root)
+    except Exception:
+        return (), False
+    if git_dir is None:
+        return (), True
+    dirs = []
+    for candidate in (root / ".git", git_dir, common_dir):
+        if candidate is not None and candidate not in dirs:
+            dirs.append(candidate)
+    return tuple(dirs), True
+
+
+def git_internal_name(path, git_dirs, root):
+    """Return a display name when path falls inside a Git directory outside root or in root/.git."""
+    dot_git = root / ".git"
+    for gdir in git_dirs:
+        spelled = workspace_spelling(path, gdir)
+        if spelled == gdir or spelled.is_relative_to(gdir):
+            root_spelled = workspace_spelling(spelled, root)
+            if root_spelled.is_relative_to(root):
+                if gdir != dot_git and gdir != root and workspace_spelling(root, gdir).is_relative_to(gdir):
+                    continue
+                return root_spelled.relative_to(root).as_posix()
+            return str(spelled)
+    return None
+
+
+def is_git_path_spelling(target):
+    norm = posixpath.normpath(target.replace("\\", "/")).casefold()
+    return bool(GIT_PATH_SPELLING.search(norm))
+
+
 def worker_edit_denial(targets, payload, granted):
-    """Deny a worker edit of an agent hook or settings file whose key is not granted."""
+    """Deny a worker edit of a Git internal path or ungranted agent hook/settings file."""
+    if _surface_mod is None:
+        return surface_load_failure_reason()
     targets = [target for target in targets if isinstance(target, str) and target]
     try:
         cwd, workspaces = edit_location(payload)
         root = workspace_root(cwd, workspaces)
         env_root = env_workspace_root(cwd)
         roots = [root] if env_root is None or env_root == root else [root, env_root]
+        git_dirs = {check_root: git_internal_dirs(check_root) for check_root in roots}
         for target in targets:
             for check_root in roots:
-                for path in agent_config_paths(edit_target(cwd, target), check_root):
+                dirs, resolved_ok = git_dirs[check_root]
+                paths = agent_config_paths(edit_target(cwd, target), check_root)
+                if resolved_ok:
+                    if dirs:
+                        for path in paths:
+                            if git_name := git_internal_name(path, dirs, check_root):
+                                return git_internal_reason(git_name)
+                elif is_git_path_spelling(target) or any(is_git_path_spelling(path.as_posix()) for path in paths):
+                    return git_internal_reason(target)
+                for path in paths:
                     name = agent_config_name(path, check_root)
                     if name and agent_config_key(path, root) not in granted:
                         return agent_config_reason(name)
     except Exception:
         # Without verified paths, deny only a target spelled like a protected file.
         for target in targets:
+            if is_git_path_spelling(target):
+                return git_internal_reason(target)
             if AGENT_CONFIG.search(target.replace("\\", "/").casefold()):
                 return agent_config_reason(target)
     return None

@@ -83,11 +83,12 @@ def worker(session, *surfaces, runtime=None, **overrides):
     return session
 
 
-def claude(expected, label, target, session, tool="Edit", reason=None, agent_id="", **overrides):
+def claude(expected, label, target, session, tool="Edit", reason=None, agent_id="", ws=workspace,
+           not_reason=None, **overrides):
     field = "notebook_path" if tool == "NotebookEdit" else "file_path"
     result = hook("pre-tool-use.py", {
-        "tool_name": tool, "tool_input": {field: str(workspace / target)},
-        "session_id": session, "cwd": str(workspace / "src"), "agent_id": agent_id,
+        "tool_name": tool, "tool_input": {field: str(ws / target)},
+        "session_id": session, "cwd": str(ws / "src"), "agent_id": agent_id,
     }, **overrides)
     passed = result.returncode == 0 and not result.stderr
     if expected == "allow":
@@ -95,38 +96,52 @@ def claude(expected, label, target, session, tool="Edit", reason=None, agent_id=
     elif passed and result.stdout:
         output = json.loads(result.stdout)["hookSpecificOutput"]
         parts = reason or (Path(target).name, "agent hook or settings file", "## Allowed edit surfaces")
-        passed = output["permissionDecision"] == "deny" and all(
-            part in output["permissionDecisionReason"] for part in parts)
+        reason_text = output["permissionDecisionReason"]
+        passed = (
+            output["permissionDecision"] == "deny"
+            and all(part in reason_text for part in parts)
+            and (not_reason is None or not_reason not in reason_text)
+        )
     else:
         passed = False
     report(expected, label, passed, result)
 
 
-def codex(expected, label, body, session, **identity):
+def codex(expected, label, body, session, ws=workspace, reason=None, not_reason=None, **identity):
     result = hook("pre-tool-use.py", {
         "tool_name": "apply_patch", "tool_input": {"command": f"*** Begin Patch\n{body}\n*** End Patch\n"},
-        "session_id": session, "cwd": str(workspace), **identity,
+        "session_id": session, "cwd": str(ws), **identity,
     }, "codex")
     passed = result.returncode == 0 and not result.stderr
     if expected == "allow":
         passed = passed and not result.stdout
     elif passed and result.stdout:
-        passed = json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+        output = json.loads(result.stdout)["hookSpecificOutput"]
+        reason_text = output["permissionDecisionReason"]
+        passed = (
+            output["permissionDecision"] == "deny"
+            and (reason is None or reason in reason_text)
+            and (not_reason is None or not_reason not in reason_text)
+        )
     else:
         passed = False
     report(expected, f"Codex {label}", passed, result)
 
 
-def agy(expected, label, name, args, session, agent_id="", reason="agent hook or settings file", **overrides):
+def agy(expected, label, name, args, session, agent_id="", reason="agent hook or settings file",
+        ws=workspace, not_reason=None, **overrides):
     result = hook("pre-tool-use.py", {
         "toolCall": {"name": name, "args": args}, "conversationId": session, "agent_id": agent_id,
-        "cwd": str(workspace / "src"), "workspacePaths": [str(workspace)],
+        "cwd": str(ws / "src"), "workspacePaths": [str(ws)],
     }, "antigravity", **overrides)
     passed = result.returncode == 0 and not result.stderr
     if passed:
         output = json.loads(result.stdout)
+        reason_text = output.get("reason", "")
         passed = output["decision"] == expected and (
-            expected == "allow" or reason in output.get("reason", ""))
+            expected == "allow"
+            or (reason in reason_text and (not_reason is None or not_reason not in reason_text))
+        )
     report(expected, f"Antigravity {label}", passed, result)
 
 
@@ -175,6 +190,9 @@ exact = ".claude/settings.json"
 claude("deny", "a snapshot without the file", exact, worker("other", ".codex/config.toml", "src/code.py"))
 claude("deny", "a snapshot naming a glob", exact, worker("glob", ".claude/*.json"))
 claude("deny", "a snapshot naming the directory", exact, worker("directory", ".claude/"))
+claude("deny", "a snapshot naming a bare root .claude", exact, worker("bare-root", ".claude"))
+claude("deny", "a snapshot naming .claude/settings.json/.", exact, worker("dot-suffix", ".claude/settings.json/."))
+claude("deny", "a snapshot naming .claude/hooks/.", ".claude/hooks/guard.sh", worker("hooks-dot-suffix", ".claude/hooks/."))
 claude("deny", "a snapshot with an unparsable surface section", exact, worker("unparsable", exact, "../escape"))
 claude("allow", "a snapshot with the exact file", exact, worker("exact", f"- `{exact}`", "src/code.py"))
 claude("deny", "another protected file beside the exact one", ".claude/settings.local.json", "exact")
@@ -283,6 +301,138 @@ agy("deny", "native subagent despite a snapshot", "write_file", hooks_file, "agy
 agy("allow", "organic parent write_file of a hook file, as before", "write_file", hooks_file, "agy-parent")
 agy("deny", "full-delegation write_file of an ordinary file with agent_id, as before", "write_file",
     {"Path": "code.py"}, "agy-unknown", "child", reason="bounded writer", **FULL)
+
+# Git internals (.git/hooks, .git/config, linked worktree common/gitdir) are never grantable.
+worker("git-grant", ".git/hooks/pre-commit", ".git/config")
+worker("codex-git-grant", ".git/hooks/pre-commit", ".git/config", runtime="codex")
+worker("agy-git-grant", ".git/hooks/pre-commit", ".git/config", runtime="antigravity")
+for target in (".git/hooks/pre-commit", ".git/config"):
+    git_reason = (Path(target).name, "Git internal file")
+    claude("deny", f"a worker edit of {target}", target, "plain",
+           reason=git_reason, not_reason="agent hook or settings file")
+    claude("deny", f"a worker edit of {target} even when listed in surfaces", target, "git-grant",
+           reason=git_reason, not_reason="agent hook or settings file")
+    codex("deny", f"worker patch of {target}", add(target), "codex-worker",
+          reason="Git internal file", not_reason="agent hook or settings file")
+    codex("deny", f"worker patch of {target} even when listed in surfaces", add(target), "codex-git-grant",
+          reason="Git internal file", not_reason="agent hook or settings file")
+    agy("deny", f"worker write_file of {target}", "write_file", {"Path": f"../{target}"}, "agy-worker",
+        reason="Git internal file", not_reason="agent hook or settings file")
+    agy("deny", f"worker write_file of {target} even when listed in surfaces", "write_file",
+        {"Path": f"../{target}"}, "agy-git-grant", reason="Git internal file", not_reason="agent hook or settings file")
+
+claude("deny", "an unverifiable .git path when git is missing", ".git/hooks/pre-commit", "plain",
+       reason=("pre-commit", "Git internal file"), not_reason="agent hook or settings file", PATH=str(outside))
+for target in ("src/a.py", "README.md", ".githooks/pre-commit"):
+    claude("allow", f"ordinary worker write to {target}", target, "plain")
+    codex("allow", f"ordinary worker patch of {target}", add(target), "codex-worker")
+    agy("allow", f"ordinary worker write_file of {target}", "write_file", {"Path": f"../{target}"}, "agy-worker")
+
+wt_main = scratch / "wt-main"
+wt_ws = scratch / "wt-ws"
+(wt_main / "src").mkdir(parents=True)
+(wt_main / "src/a.py").write_text("x = 1\n")
+git_env = env | {"GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "t@example.com",
+                 "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "t@example.com"}
+subprocess.run(["git", "init", "-q", str(wt_main)], env=git_env, check=True)
+subprocess.run(["git", "-C", str(wt_main), "add", "src/a.py"], env=git_env, check=True)
+subprocess.run(["git", "-C", str(wt_main), "commit", "-q", "-m", "init"], env=git_env, check=True)
+subprocess.run(["git", "-C", str(wt_main), "worktree", "add", "-q", "-b", "wt", str(wt_ws)], env=git_env, check=True)
+(wt_ws / "src").mkdir(exist_ok=True)
+wt_common = wt_main / ".git"
+wt_gitdir = wt_common / "worktrees" / "wt-ws"
+
+for label, target in (
+    ("linked worktree common hook", wt_common / "hooks" / "pre-commit"),
+    ("linked worktree common config", wt_common / "config"),
+    ("linked worktree config.worktree", wt_gitdir / "config.worktree"),
+):
+    rel_from_ws = os.path.relpath(target, wt_ws).replace("\\", "/")
+    rel_from_src = os.path.relpath(target, wt_ws / "src").replace("\\", "/")
+    claude("deny", f"worker edit of {label}", str(target), "plain",
+           reason=(target.name, "Git internal file"), not_reason="agent hook or settings file", ws=wt_ws)
+    codex("deny", f"worker patch of {label}", add(rel_from_ws), "codex-worker",
+          ws=wt_ws, reason="Git internal file", not_reason="agent hook or settings file")
+    agy("deny", f"worker write_file of {label}", "write_file", {"Path": rel_from_src}, "agy-worker",
+        ws=wt_ws, reason="Git internal file", not_reason="agent hook or settings file")
+
+for target in ("src/a.py", "README.md", ".githooks/pre-commit"):
+    claude("allow", f"linked worktree ordinary write to {target}", target, "plain", ws=wt_ws)
+    codex("allow", f"linked worktree ordinary patch of {target}", add(target), "codex-worker", ws=wt_ws)
+    agy("allow", f"linked worktree ordinary write_file of {target}", "write_file",
+        {"Path": f"../{target}"}, "agy-worker", ws=wt_ws)
+
+bare_common, bare_ws = scratch / "bare-proj.git", scratch / "bare-ws"
+subprocess.run(["git", "init", "-q", "--bare", str(bare_common)], env=git_env, check=True)
+subprocess.run(["git", "-C", str(wt_main), "push", "-q", str(bare_common), "HEAD:main"], env=git_env, check=True)
+subprocess.run(["git", "-C", str(bare_common), "worktree", "add", "-q", str(bare_ws), "main"], env=git_env, check=True)
+for target in (bare_common / "config", bare_common / "hooks" / "pre-commit"):
+    claude("deny", f"bare-repo worktree edit of {target.name}", str(target), "plain",
+           reason=(target.name, "Git internal file"), not_reason="agent hook or settings file", ws=bare_ws)
+claude("allow", "bare-repo worktree ordinary write to src/a.py", "src/a.py", "plain", ws=bare_ws)
+
+nested_common = scratch / "proj.git"
+nested_ws = nested_common / "main"
+subprocess.run(["git", "clone", "-q", "--bare", str(wt_main), str(nested_common)], env=git_env, check=True)
+subprocess.run(["git", "-C", str(nested_common), "worktree", "add", "-q", "main"], env=git_env, check=True)
+(nested_ws / "src").mkdir(exist_ok=True)
+for target in (nested_common / "config", nested_common / "hooks" / "pre-commit"):
+    rel_from_ws = os.path.relpath(target, nested_ws).replace("\\", "/")
+    rel_from_src = os.path.relpath(target, nested_ws / "src").replace("\\", "/")
+    claude("deny", f"nested bare layout edit of {target.name}", str(target), "plain",
+           reason=(target.name, "Git internal file"), not_reason="agent hook or settings file", ws=nested_ws)
+    codex("deny", f"nested bare layout patch of {target.name}", add(rel_from_ws), "codex-worker",
+          ws=nested_ws, reason="Git internal file", not_reason="agent hook or settings file")
+    agy("deny", f"nested bare layout write_file of {target.name}", "write_file", {"Path": rel_from_src}, "agy-worker",
+        ws=nested_ws, reason="Git internal file", not_reason="agent hook or settings file")
+for target in ("src/a.py", "README.md"):
+    claude("allow", f"nested bare layout ordinary write to {target}", target, "plain", ws=nested_ws)
+    codex("allow", f"nested bare layout ordinary patch of {target}", add(target), "codex-worker", ws=nested_ws)
+    agy("allow", f"nested bare layout ordinary write_file of {target}", "write_file",
+        {"Path": f"../{target}"}, "agy-worker", ws=nested_ws)
+claude("deny", "nested bare layout edit of workspace .git", str(nested_ws / ".git"), "plain",
+       reason=(".git", "Git internal file"), not_reason="agent hook or settings file", ws=nested_ws)
+
+claude("allow", "a nested fixture .git path in a Git workspace", "tests/fixtures/repo/.git/HEAD", "plain")
+if symlinks:
+    sym_ws, sym_git = scratch / "sym-ws", scratch / "sym.git"
+    subprocess.run(["git", "init", "-q", str(sym_ws)], env=git_env, check=True)
+    (sym_ws / ".git").rename(sym_git)
+    (sym_ws / ".git").symlink_to(sym_git, target_is_directory=True)
+    (sym_ws / "src").mkdir()
+    claude("deny", "a .git/config edit when .git is a symlink", ".git/config", "plain",
+           reason=("config", "Git internal file"), ws=sym_ws)
+    claude("deny", "a resolved sym.git/config edit when .git is a symlink", str(sym_git / "config"), "plain",
+           reason=("config", "Git internal file"), ws=sym_ws)
+    claude("allow", "src/a.py when .git is a symlink", "src/a.py", "plain", ws=sym_ws)
+
+broken_ws = scratch / "broken-git-ws"
+(broken_ws / "src").mkdir(parents=True)
+(broken_ws / ".git").write_text("not a gitdir\n")
+claude("deny", "real resolution failure denies .git/config by spelling", ".git/config", "plain",
+       reason=("config", "Git internal file"), not_reason="agent hook or settings file",
+       ws=broken_ws, CLAUDE_PROJECT_DIR=str(broken_ws))
+if symlinks:
+    (broken_ws / "src/alias.cfg").symlink_to(broken_ws / ".git/config")
+    claude("deny", "real resolution failure denies symlinked .git/config via resolved path",
+           "src/alias.cfg", "plain", reason=("Git internal file",),
+           not_reason="agent hook or settings file", ws=broken_ws, CLAUDE_PROJECT_DIR=str(broken_ws))
+claude("allow", "real resolution failure allows ordinary src/a.py", "src/a.py", "plain",
+       ws=broken_ws, CLAUDE_PROJECT_DIR=str(broken_ws))
+
+nongit_ws = scratch / "nongit-ws"
+(nongit_ws / "src").mkdir(parents=True)
+fixture_git = "tests/fixtures/repo/.git/HEAD"
+claude("allow", "non-Git folder allows .git/HEAD", ".git/HEAD", "plain",
+       ws=nongit_ws, CLAUDE_PROJECT_DIR=str(nongit_ws))
+claude("allow", "non-Git folder allows nested fixture .git path", fixture_git, "plain",
+       ws=nongit_ws, CLAUDE_PROJECT_DIR=str(nongit_ws))
+codex("allow", "non-Git folder allows nested fixture .git path", add(fixture_git), "codex-worker",
+      ws=nongit_ws)
+agy("allow", "non-Git folder allows nested fixture .git path", "write_file",
+    {"Path": f"../{fixture_git}"}, "agy-worker", ws=nongit_ws)
+claude("deny", "non-Git folder still denies .claude/settings.json", ".claude/settings.json", "plain",
+       ws=nongit_ws, CLAUDE_PROJECT_DIR=str(nongit_ws))
 
 for expected, (total, failed) in counts.items():
     print(f"{expected} cases: {total}, failed: {failed}")
