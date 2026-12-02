@@ -30,8 +30,7 @@
           {
             "type": "command",
             "command": "python3 -I \"${PLUGIN_ROOT}/scripts/pre-tool-use.py\" --runtime codex",
-            "timeout": 10,
-            "onFailure": "block"
+            "timeout": 10
           }
         ]
       }

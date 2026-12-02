@@ -172,30 +172,6 @@ dotfiles_sub = dotfiles_home / "sub"
 subprocess.run(["git", "init", "--bare", "-q", "-b", "main", str(dotfiles_git)], env=git_env, check=True)
 dotfiles_env = {"GIT_DIR": str(dotfiles_git), "GIT_WORK_TREE": str(dotfiles_home)}
 
-# Exported dotfiles home with cwd in its own repo and <home>/.claude as a merging repo
-dotfiles_conflict_home = scratch / "dotfiles_conflict_home"
-dotfiles_conflict_git = dotfiles_conflict_home / ".dotfiles"
-dotfiles_project = dotfiles_conflict_home / "project"
-dotfiles_claude_repo = dotfiles_conflict_home / ".claude"
-subprocess.run(["git", "init", "--bare", "-q", "-b", "main", str(dotfiles_conflict_git)], env=git_env, check=True)
-init_repo(dotfiles_project)
-(dotfiles_project / "README.md").write_text("# project\n", encoding="utf-8")
-git(dotfiles_project, "add", "README.md")
-git(dotfiles_project, "commit", "-q", "-m", "init")
-init_repo(dotfiles_claude_repo)
-(dotfiles_claude_repo / "settings.json").write_text('{"base":true}\n', encoding="utf-8")
-git(dotfiles_claude_repo, "add", "settings.json")
-git(dotfiles_claude_repo, "commit", "-q", "-m", "base")
-git(dotfiles_claude_repo, "checkout", "-q", "-b", "side")
-(dotfiles_claude_repo / "settings.json").write_text('{"side":true}\n', encoding="utf-8")
-git(dotfiles_claude_repo, "commit", "-q", "-am", "side")
-git(dotfiles_claude_repo, "checkout", "-q", "main")
-(dotfiles_claude_repo / "settings.json").write_text('{"ours":true}\n', encoding="utf-8")
-git(dotfiles_claude_repo, "commit", "-q", "-am", "ours")
-res = git(dotfiles_claude_repo, "merge", "side", check=False)
-assert res.returncode != 0, "expected conflict in dotfiles_claude_repo"
-dotfiles_conflict_env = {"GIT_DIR": str(dotfiles_conflict_git), "GIT_WORK_TREE": str(dotfiles_conflict_home)}
-
 # 2. Rebase conflict repo
 rebase_repo = scratch / "rebase_repo"
 setup_conflict_pair(rebase_repo, rebase=True)
@@ -458,7 +434,6 @@ if not shim_skip:
 
 failed = 0
 DELEGATE = "Full delegation sends workspace changes to a bounded writer."
-UNAVAILABLE_SUFFIX = " (conflict check unavailable)"
 
 
 def run_hook(payload, *, runtime=None, cwd=scratch, extra_env=None):
@@ -680,23 +655,6 @@ check_claude(
     "deny",
     extra_env={"GIT_DIR": str(merge_repo / ".git"), "GIT_WORK_TREE": str(markers_repo)},
 )
-
-# Agent hook and settings files stay denied even when unmerged
-for cfg in (".claude/settings.json", ".codex/hooks.json"):
-    check_claude(f"claude Edit: unmerged {cfg} during merge denied", "Edit", cfg, merge_repo, "deny")
-    check_claude(f"claude Edit: unmerged {cfg} during rebase denied", "Edit", cfg, rebase_repo, "deny")
-check_codex(
-    "codex apply_patch: unmerged .claude/settings.json during merge denied",
-    '*** Update File: .claude/settings.json\n@@\n-{"ours":true}\n+{"resolved":true}',
-    merge_repo,
-    denied_target=".claude/settings.json",
-)
-check_antigravity(
-    "antigravity write_file: unmerged .codex/hooks.json during merge denied",
-    ".codex/hooks.json",
-    merge_repo,
-    denied=True,
-)
 check_antigravity(
     "antigravity write_file: nested repo unmerged file via workspacePaths allowed",
     "nested_merge/conflict.txt",
@@ -712,22 +670,6 @@ check_antigravity(
     workspace_paths=[ws_outer],
     omit_cwd=True,
 )
-for cfg in (".claude/settings.json", ".codex/hooks.json"):
-    check_antigravity(
-        f"antigravity write_file: nested repo {cfg} via workspacePaths denied",
-        f"nested_merge/{cfg}",
-        ws_outer,
-        denied=True,
-        workspace_paths=[ws_outer],
-    )
-    check_antigravity(
-        f"antigravity write_file: nested repo {cfg} via workspacePaths (no cwd) denied",
-        f"nested_merge/{cfg}",
-        ws_outer,
-        denied=True,
-        workspace_paths=[ws_outer],
-        omit_cwd=True,
-    )
 
 # Codex apply_patch allowed and denied (including nested repo, symlink, .. cases)
 check_codex(
@@ -1024,139 +966,6 @@ check_antigravity(
     external_target, dotfiles_sub, decision="force_ask", extra_env=dotfiles_env, expected_reason=external_reason,
 )
 
-# Exported dotfiles env with cwd in its own repo and merging <home>/.claude/settings.json stays denied
-check_claude(
-    "claude Edit: dotfiles env_root unmerged .claude/settings.json denied",
-    "Edit",
-    "../.claude/settings.json",
-    dotfiles_project,
-    "deny",
-    extra_env=dotfiles_conflict_env,
-)
-check_codex(
-    "codex apply_patch: dotfiles env_root unmerged .claude/settings.json denied",
-    '*** Update File: ../.claude/settings.json\n@@\n-{"ours":true}\n+{"resolved":true}',
-    dotfiles_project,
-    denied_target="../.claude/settings.json",
-    extra_env=dotfiles_conflict_env,
-)
-check_antigravity(
-    "antigravity write_file: dotfiles env_root unmerged .claude/settings.json denied",
-    "../.claude/settings.json",
-    dotfiles_project,
-    denied=True,
-    extra_env=dotfiles_conflict_env,
-)
-
-# Worker agent-config guard in dotfiles bare-repo setup: env_root config denied, stripped-root grant stays scoped
-worker_prompt = "# Role: write\n\nTask\n\n## Allowed edit surfaces\n\n.claude/settings.json\n\n## Verification\n\ntrue"
-for rt, rt_env, prompt_payload in (
-    (None, {}, {"session_id": "worker-dotfiles", "prompt": worker_prompt, "cwd": str(dotfiles_sub)}),
-    ("codex", {}, {"session_id": "worker-dotfiles", "prompt": worker_prompt, "cwd": str(dotfiles_sub)}),
-    ("antigravity", {"PLUGIN_DATA": str(agy_data)}, {
-        "conversationId": "worker-dotfiles", "lastUserInput": worker_prompt, "invocationNum": 0,
-        "cwd": str(dotfiles_sub), "workspacePaths": [str(dotfiles_sub)],
-    }),
-):
-    cmd = [sys.executable, "-I", str(root / "scripts/prompt-submit.py")]
-    if rt:
-        cmd.extend(["--runtime", rt])
-    res = subprocess.run(
-        cmd, cwd=scratch, env={**env, **rt_env, **dotfiles_env},
-        input=json.dumps(prompt_payload), capture_output=True, text=True, timeout=12,
-    )
-    assert res.returncode == 0 and not res.stderr, res
-
-cfg_reason = (
-    "odd-flow: '.claude/settings.json' is an agent hook or settings file. Workers may write it only when "
-    "the main session names this exact file in the writer's ## Allowed edit surfaces because the person's "
-    "request covers that change. Return the path with a reason; do not retry another way."
-)
-for label_prefix, session_kwargs in (
-    ("marked worker", {"session_id": "worker-dotfiles"}),
-    ("native subagent", {"agent_id": "subagent-1"}),
-):
-    claude_res = run_hook(
-        {
-            "tool_name": "Edit",
-            "tool_input": {"file_path": "../.claude/settings.json"},
-            "cwd": str(dotfiles_sub),
-            "session_id": session_kwargs.get("session_id", "parent"),
-            "agent_id": session_kwargs.get("agent_id", ""),
-        },
-        extra_env=dotfiles_env,
-    )
-    try:
-        assert claude_res.returncode == 0 and not claude_res.stderr
-        out = json.loads(claude_res.stdout)["hookSpecificOutput"]
-        assert out["permissionDecision"] == "deny" and out["permissionDecisionReason"] == cfg_reason, out
-    except (AssertionError, ValueError, KeyError) as exc:
-        failed += 1
-        print(f"FAIL claude Edit: dotfiles {label_prefix} env_root agent-config denied: got {claude_res!r} ({exc})")
-    else:
-        print(f"PASS claude Edit: dotfiles {label_prefix} env_root agent-config denied")
-
-    codex_res = run_hook(
-        {
-            "hook_event_name": "PreToolUse",
-            "tool_name": "apply_patch",
-            "tool_input": {"command": "*** Begin Patch\n*** Update File: ../.claude/settings.json\n@@\n-{\"home\":true}\n+{\"home\":false}\n*** End Patch\n"},
-            "cwd": str(dotfiles_sub),
-            "session_id": session_kwargs.get("session_id", "parent"),
-            **( {"agent_id": session_kwargs["agent_id"]} if "agent_id" in session_kwargs else {} ),
-        },
-        runtime="codex",
-        extra_env=dotfiles_env,
-    )
-    try:
-        assert codex_res.returncode == 0 and not codex_res.stderr
-        out = json.loads(codex_res.stdout)["hookSpecificOutput"]
-        assert out["permissionDecision"] == "deny" and out["permissionDecisionReason"] == cfg_reason, out
-    except (AssertionError, ValueError, KeyError) as exc:
-        failed += 1
-        print(f"FAIL codex apply_patch: dotfiles {label_prefix} env_root agent-config denied: got {codex_res!r} ({exc})")
-    else:
-        print(f"PASS codex apply_patch: dotfiles {label_prefix} env_root agent-config denied")
-
-    agy_res = run_hook(
-        {
-            "hookEventName": "PreToolUse",
-            "toolCall": {"id": "call-1", "name": "write_file", "args": {"Path": "../.claude/settings.json"}},
-            "conversationId": session_kwargs.get("session_id", "parent"),
-            "cwd": str(dotfiles_sub),
-            "workspacePaths": [str(dotfiles_sub)],
-            **( {"agent_id": session_kwargs["agent_id"]} if "agent_id" in session_kwargs else {} ),
-        },
-        runtime="antigravity",
-        extra_env=dotfiles_env,
-    )
-    try:
-        assert agy_res.returncode == 0 and not agy_res.stderr
-        out = json.loads(agy_res.stdout)
-        assert out == {"decision": "deny", "reason": cfg_reason}, out
-    except (AssertionError, ValueError, KeyError) as exc:
-        failed += 1
-        print(f"FAIL antigravity write_file: dotfiles {label_prefix} env_root agent-config denied: got {agy_res!r} ({exc})")
-    else:
-        print(f"PASS antigravity write_file: dotfiles {label_prefix} env_root agent-config denied")
-
-# Stripped-root exact-file grant still allows dotfiles_sub/.claude/settings.json
-granted_claude = run_hook(
-    {
-        "tool_name": "Edit",
-        "tool_input": {"file_path": ".claude/settings.json"},
-        "cwd": str(dotfiles_sub),
-        "session_id": "worker-dotfiles",
-        "agent_id": "",
-    },
-    extra_env=dotfiles_env,
-)
-if granted_claude.returncode == 0 and not granted_claude.stderr and not granted_claude.stdout:
-    print("PASS claude Edit: dotfiles marked worker granted stripped-root agent-config allowed")
-else:
-    failed += 1
-    print(f"FAIL claude Edit: dotfiles marked worker granted stripped-root agent-config allowed: {granted_claude!r}")
-
 # Git shim cases (skipped only when the Windows shim launcher cannot be built)
 shim_cases = (
     "claude Edit: git exits non-zero",
@@ -1190,9 +999,9 @@ shim_cases = (
     "claude Write: failing env rev-parse preserves stripped-root odd/tasks allow",
     "codex apply_patch: failing env rev-parse preserves stripped-root deny",
     "antigravity write_file: failing env rev-parse preserves stripped-root deny",
-    "claude Edit: slow env rev-parse fails closed on dotfiles",
-    "codex apply_patch: slow env rev-parse fails closed on dotfiles",
-    "antigravity write_file: slow env rev-parse fails closed on dotfiles",
+    "claude Edit: slow env rev-parse allows",
+    "codex apply_patch: slow env rev-parse allows",
+    "antigravity write_file: slow env rev-parse allows",
 )
 if shim_skip:
     for label in shim_cases:
@@ -1214,7 +1023,6 @@ else:
             merge_repo,
             "deny",
             extra_env={"PATH": shim_path(fail_ls_files_bin)},
-            suffix=UNAVAILABLE_SUFFIX,
         )
     check_codex(
         "codex apply_patch: git exits non-zero",
@@ -1236,7 +1044,6 @@ else:
         merge_repo,
         denied_target="conflict.txt",
         extra_env={"PATH": shim_path(fail_ls_files_bin)},
-        suffix=UNAVAILABLE_SUFFIX,
     )
     check_antigravity(
         "antigravity write_file: git ls-files exits non-zero",
@@ -1244,7 +1051,6 @@ else:
         merge_repo,
         denied=True,
         extra_env={"PATH": shim_path(fail_ls_files_bin)},
-        suffix=UNAVAILABLE_SUFFIX,
     )
     check_claude(
         "claude Edit: git ls-files unexpected output",
@@ -1253,7 +1059,6 @@ else:
         merge_repo,
         "deny",
         extra_env={"PATH": shim_path(bad_ls_files_bin)},
-        suffix=UNAVAILABLE_SUFFIX,
     )
     check_claude(
         "claude Edit: git times out",
@@ -1262,7 +1067,6 @@ else:
         merge_repo,
         "deny",
         extra_env={"PATH": shim_path(slow_bin)},
-        suffix=UNAVAILABLE_SUFFIX,
     )
     check_codex(
         "codex apply_patch: git times out",
@@ -1270,7 +1074,6 @@ else:
         merge_repo,
         denied_target="conflict.txt",
         extra_env={"PATH": shim_path(slow_bin)},
-        suffix=UNAVAILABLE_SUFFIX,
     )
     check_antigravity(
         "antigravity write_file: git times out",
@@ -1278,7 +1081,6 @@ else:
         merge_repo,
         denied=True,
         extra_env={"PATH": shim_path(slow_bin)},
-        suffix=UNAVAILABLE_SUFFIX,
     )
     check_claude(
         "claude Edit: git ls-files times out",
@@ -1287,7 +1089,6 @@ else:
         merge_repo,
         "deny",
         extra_env={"PATH": shim_path(slow_diff_bin)},
-        suffix=UNAVAILABLE_SUFFIX,
     )
     check_codex(
         "codex apply_patch: git ls-files times out",
@@ -1295,7 +1096,6 @@ else:
         merge_repo,
         denied_target="conflict.txt",
         extra_env={"PATH": shim_path(slow_diff_bin)},
-        suffix=UNAVAILABLE_SUFFIX,
     )
     check_antigravity(
         "antigravity write_file: git ls-files times out",
@@ -1303,7 +1103,6 @@ else:
         merge_repo,
         denied=True,
         extra_env={"PATH": shim_path(slow_diff_bin)},
-        suffix=UNAVAILABLE_SUFFIX,
     )
 
     # A launcher-style git whose child keeps the pipes open must not stretch the hook past the 3 s deadline
@@ -1329,14 +1128,14 @@ else:
         for line in holder_pid_log.read_text(encoding="utf-8").splitlines() if holder_pid_log.exists() else []:
             for pid in line.split():
                 subprocess.run(["taskkill", "/F", "/T", "/PID", pid], capture_output=True)
-        expected_reason = f"odd-flow: Parent edit denied for 'conflict.txt'. {DELEGATE}{UNAVAILABLE_SUFFIX}"
         try:
             assert held is not None, "hook still running after 12 s"
             assert elapsed < 10, f"hook took {elapsed:.1f}s"
             assert held.returncode == 0 and not held.stderr
             output = json.loads(held.stdout)["hookSpecificOutput"]
+            assert output["hookEventName"] == "PreToolUse"
             assert output["permissionDecision"] == "deny"
-            assert output["permissionDecisionReason"] == expected_reason, output["permissionDecisionReason"]
+            assert output["permissionDecisionReason"] == f"odd-flow: Parent edit denied for 'conflict.txt'. {DELEGATE}"
         except (AssertionError, ValueError, KeyError) as exc:
             failed += 1
             print(f"FAIL {label}: {exc} after {elapsed:.1f}s")
@@ -1414,7 +1213,7 @@ else:
     else:
         print(f"PASS memoization git calls ({len(calls)} calls)")
 
-    # Shared deadline: two slow repos in one Codex patch hit the single hook deadline
+    # Shared deadline: two slow repos in one Codex patch hit the single hook deadline and deny
     check_codex(
         "codex apply_patch: multi-repo patch enforces shared deadline",
         "\n".join([
@@ -1424,7 +1223,6 @@ else:
         scratch,
         denied_target="merge_repo_2/conflict.txt",
         extra_env={"PATH": shim_path(deadline_bin)},
-        suffix=UNAVAILABLE_SUFFIX,
     )
 
     # core.fsmonitor=false blocks fsmonitor on both stripped and env-derived rev-parse calls
@@ -1492,32 +1290,55 @@ else:
         denied=True,
         extra_env={"PATH": shim_path(fail_env_toplevel_bin), "GIT_WORK_TREE": str(other_repo)},
     )
-    # Timeout on env-derived rev-parse fails closed ("Could not verify"), never weakening dotfiles denial
+    # Timeout on env-derived rev-parse fails open (allows)
     slow_dotfiles_env = {**dotfiles_env, "PATH": shim_path(slow_env_bin)}
     check_claude(
-        "claude Edit: slow env rev-parse fails closed on dotfiles",
+        "claude Edit: slow env rev-parse allows",
         "Edit",
         "../.bashrc",
         dotfiles_sub,
-        "deny",
+        None,
         extra_env=slow_dotfiles_env,
-        expected_reason=f"odd-flow: Could not verify the edit target '../.bashrc'. {DELEGATE}",
     )
     check_codex(
-        "codex apply_patch: slow env rev-parse fails closed on dotfiles",
+        "codex apply_patch: slow env rev-parse allows",
         "*** Update File: ../.bashrc\n@@\n-export PATH=/usr/bin\n+export PATH=/bin",
         dotfiles_sub,
         extra_env=slow_dotfiles_env,
-        expected_reason=f"odd-flow: Could not verify the direct apply_patch targets or delegation mode. {DELEGATE}",
     )
     check_antigravity(
-        "antigravity write_file: slow env rev-parse fails closed on dotfiles",
+        "antigravity write_file: slow env rev-parse allows",
         "../.bashrc",
         dotfiles_sub,
-        denied=True,
+        denied=False,
         extra_env=slow_dotfiles_env,
-        expected_reason=f"odd-flow: Could not verify the edit target '../.bashrc' or delegation mode. {DELEGATE}",
     )
+
+# Missing git binary keeps the normal workspace deny across runtimes
+empty_bin = scratch / "empty_bin"
+empty_bin.mkdir()
+check_claude(
+    "claude Edit: git missing denied",
+    "Edit",
+    "conflict.txt",
+    merge_repo,
+    "deny",
+    extra_env={"PATH": str(empty_bin)},
+)
+check_codex(
+    "codex apply_patch: git missing denied",
+    "*** Update File: conflict.txt\n@@\n-ours\n+resolved",
+    merge_repo,
+    denied_target="conflict.txt",
+    extra_env={"PATH": str(empty_bin)},
+)
+check_antigravity(
+    "antigravity write_file: git missing denied",
+    "conflict.txt",
+    merge_repo,
+    denied=True,
+    extra_env={"PATH": str(empty_bin)},
+)
 
 # Everyday edits stay denied (for base vs candidate table)
 check_claude("everyday: README.md denied", "Edit", "README.md", markers_repo, "deny")

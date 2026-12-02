@@ -37,7 +37,3 @@ Windows (keep the doubled backslashes in JSON):
 The Windows rule does not list `task-update`, and when tried on macOS it allowed a redirect. Workers must keep inline arguments free of the excluded characters for it to match. On startup, Antigravity may rewrite `settings.json` and store the rule's `&` as `\u0026`; the rule is unchanged.
 
 Use the regex, not a prefix rule: for a PowerShell line Antigravity cannot split, a prefix rule does not match and “Always allow” saves the whole line, including the current pane ID. Do not allow all Orca commands or replace the character class with a trailing `.*`: the wildcard also approves chained statements.
-
-## Windows launch guard
-
-The Antigravity launch guard reads `run_command` with PowerShell quoting: backslashes are literal; single-quoted words and double-quoted words without `$` or backticks are supported. The guard denies unsupported PowerShell syntax in launch commands.

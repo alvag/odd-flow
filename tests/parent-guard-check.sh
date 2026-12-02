@@ -113,6 +113,13 @@ for session, first in (
     check(f"S4 recognized worker is exempt: {session}", edit("code", session=session, **full))
 check("S4 a role on a later line does not mark a session", prompt("not-role", "Hello\n# Role: write"))
 check("S4 non-worker remains guarded", edit("code", session="not-role", **full), "deny")
+check("S5 marked write worker Bash command is allowed without action guard",
+      hook("pre-tool-use.py", {
+          "tool_name": "Bash", "tool_input": {"command": "git reset --hard"},
+          "session_id": "../worker", "cwd": str(workspace / "src"), "agent_id": "",
+      }, **full))
+check("S5 marked write worker agent-config edit is allowed",
+      edit("../.claude/settings.json", session="../worker", **full))
 tokens = scratch / "worker-tokens"
 if os.name == "nt":
     tokens.mkdir()
@@ -406,12 +413,23 @@ check("S6 system temp outside the workspace is allowed", edit(str(temp / "scratc
 outside = "/odd-flow-parent-guard-external.md"
 check("S6/S7 non-temp external path asks for exact-diff confirmation",
       edit(outside), "ask", (outside, "named", "confirmed", "exact diff"))
-check("S6 missing path denies", edit(None), "deny")
-check("S6 non-string path denies", edit(7), "deny")
+check("S6 missing path allows", edit(None))
+check("S6 non-string path allows", edit(7))
 check("S6 non-Git workspace uses project directory",
       edit("../code", cwd=folder / "src", CLAUDE_PROJECT_DIR=str(folder)), "deny")
 check("S6 non-Git workspace falls back to payload cwd", edit("code", cwd=folder / "src"), "deny")
-check("S7 internal resolution error denies once mode is known", edit("bad\0path"), "deny")
+check("S7 internal resolution error allows", edit("bad\0path"))
+
+check("S5 write worker first prompt stays silent in organic mode",
+      prompt("worker-state-check", "# Role: write\nTask"))
+check("S5 write worker is exempt", edit("code", session="worker-state-check", **full))
+actual_data_dirs = {entry.name for entry in data.iterdir()}
+removed_data_dirs = {"worker-surfaces", "worker-roles", "worker-action-grants", "writer-launches"}
+if actual_data_dirs != {"prompt-sessions", "session-modes"} or (actual_data_dirs & removed_data_dirs):
+    failed += 1
+    print(f"FAIL S5 plugin data dir holds only prompt-sessions and session-modes: {sorted(actual_data_dirs)}")
+else:
+    print("PASS S5 plugin data dir holds only prompt-sessions and session-modes")
 
 hooks = json.loads((root / "hooks/hooks.json").read_text())["hooks"]
 matched = {tool for entry in hooks["PreToolUse"] for tool in entry["matcher"].split("|")}

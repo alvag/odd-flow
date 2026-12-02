@@ -7,7 +7,6 @@ a failure here never blocks a prompt.
 """
 
 import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -243,85 +242,7 @@ def consume_worker_token(line):
     return True
 
 
-def load_guard():
-    # The hook runs with -I, so the scripts directory is not on sys.path.
-    sys.dont_write_bytecode = True
-    script = Path(__file__).with_name("pre-tool-use.py")
-    spec = importlib.util.spec_from_file_location("odd_flow_pre_tool_use", script)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def write_exclusive_json(record, data):
-    if record is None:
-        return
-    record.parent.mkdir(parents=True, exist_ok=True)
-    # Exclusive creation keeps any later prompt from widening the record.
-    with record.open("x", encoding="ascii") as stream:
-        json.dump(data, stream)
-
-
-def record_worker_surfaces(session_id, prompt, payload, role=""):
-    """Record the agent hook/settings files, worker role, and action grants from a worker's first prompt."""
-    try:
-        guard = load_guard()
-    except Exception:
-        guard = None
-    if guard is not None:
-        try:
-            write_exclusive_json(
-                session_marker(session_id, "worker-surfaces"),
-                guard.named_agent_config(prompt, payload),
-            )
-        except Exception:  # Without a readable record the guard grants no exception.
-            pass
-        if role == "write":
-            try:
-                write_exclusive_json(
-                    session_marker(session_id, "worker-action-grants"),
-                    guard.worker_spec_grants(prompt, payload),
-                )
-            except Exception:
-                pass
-    try:
-        record = session_marker(session_id, "worker-roles")
-        if record is not None:
-            record.parent.mkdir(parents=True, exist_ok=True)
-            with record.open("x", encoding="ascii") as stream:
-                stream.write(role)
-    except Exception:
-        pass
-
-
-def worker_surfaces(session_id):
-    record = session_marker(session_id, "worker-surfaces")
-    try:
-        return set() if record is None else set(json.loads(record.read_text(encoding="ascii")))
-    except (OSError, ValueError, TypeError):
-        return set()
-
-
-def worker_role(session_id):
-    record = session_marker(session_id, "worker-roles")
-    try:
-        return "" if record is None else record.read_text(encoding="ascii")
-    except (OSError, ValueError):
-        return ""
-
-
-def worker_action_grants(session_id):
-    record = session_marker(session_id, "worker-action-grants")
-    try:
-        if record is None:
-            return set(), set()
-        data = json.loads(record.read_text(encoding="ascii"))
-        return set(data.get("commands", ())), set(data.get("files", ()))
-    except (OSError, ValueError, TypeError, AttributeError):
-        return set(), set()
-
-
-def mark_first_prompt(session_id, prompt, payload):
+def mark_first_prompt(session_id, prompt):
     marker = session_marker(session_id)
     if marker is None:
         return
@@ -337,21 +258,9 @@ def mark_first_prompt(session_id, prompt, payload):
         with marker.open("x", encoding="ascii") as stream:
             token_line = last_line.strip()
             token_valid = bool(lines) and consume_worker_token(token_line)
-            role = ""
-            if token_valid:
-                match = WORKER_MARKER.fullmatch(token_line)
-                role = match.group(1).lower() if match else ""
-            elif lines and (match := WORKER_ROLE.fullmatch(lines[0].rstrip())):
-                role = match.group(1).lower()
-            elif prompt.startswith(ORCA_WORKER_PREFIXES):
-                for line in lines:
-                    if match := WORKER_ROLE.fullmatch(line.rstrip()):
-                        role = match.group(1).lower()
-                        break
-            worker = bool(lines) and (token_valid or prompt.startswith(ORCA_WORKER_PREFIXES) or bool(role))
+            first_role = bool(lines) and bool(WORKER_ROLE.fullmatch(lines[0].rstrip()))
+            worker = bool(lines) and (token_valid or prompt.startswith(ORCA_WORKER_PREFIXES) or first_role)
             stream.write("worker" if worker else "parent")
-        if worker:
-            record_worker_surfaces(session_id, prompt, payload, role=role)
     except (OSError, ValueError):
         pass
 
@@ -379,13 +288,17 @@ def mode_state(session_id):
             env["CODEX_THREAD_ID"] = session_id
     elif session_id and not env.get("CLAUDE_CODE_SESSION_ID"):
         env["CLAUDE_CODE_SESSION_ID"] = session_id
-    done = subprocess.run(
-        [sys.executable, "-I", PROFILE_SCRIPT, "mode", "--json"],
-        env=env, capture_output=True, text=True, encoding="utf-8", timeout=5, check=False,
-    )
-    if done.returncode != 0:
+    try:
+        done = subprocess.run(
+            [sys.executable, "-I", PROFILE_SCRIPT, "mode", "--json"],
+            env=env, capture_output=True, text=True, encoding="utf-8", timeout=5, check=False,
+        )
+        if done.returncode != 0:
+            return {}
+        data = json.loads(done.stdout)
+        return data if isinstance(data, dict) else {}
+    except (OSError, subprocess.SubprocessError, ValueError):
         return {}
-    return json.loads(done.stdout)
 
 
 def emit_context(context):
@@ -442,7 +355,7 @@ def antigravity_main():
         payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
         if isinstance(payload, dict):
             conversation = payload.get("conversationId")
-            mark_first_prompt(conversation, payload.get("lastUserInput"), payload)
+            mark_first_prompt(conversation, payload.get("lastUserInput"))
             number = payload.get("invocationNum", 0)
             if number is None:
                 number = 0
@@ -464,7 +377,7 @@ def main():
         payload = {}
     session_id = payload.get("session_id") if isinstance(payload, dict) else None
     if isinstance(payload, dict):
-        mark_first_prompt(session_id, payload.get("prompt"), payload)
+        mark_first_prompt(session_id, payload.get("prompt"))
     context = prompt_context(session_id)
     if context or CODEX:
         emit_context(context)
