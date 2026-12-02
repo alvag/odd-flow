@@ -22,7 +22,7 @@ Resolve the Orca executable as the installed `orchestration` skill says (`ORCA_C
    - `worker-start`:
      `ORCA orchestration worker-start --environment local --spec-file <file> --task-title "<T# role: short title>" --worktree current <flags>`
      For a dependent unit, create the Task up front with terminal step 1. Once it can launch, use `--task <taskId>` instead of `--spec-file` and `--task-title`.
-   - Terminal steps. Codex always uses them: `worker-start --agent codex` sandboxes it away from Orca, so it could never report.
+   - Terminal steps. Outside chat sessions, Codex always uses them; `worker-start --agent codex` in a terminal sandboxes it away from Orca.
      1. `ORCA orchestration task-create --environment local --spec-file <file> --task-title "<T# role: short title>" --json`, and keep `taskId`.
         On `run_required` (no Run bound for this request), run `ORCA orchestration run-create --environment local --objective "<short goal>" --json` once and reuse that Run for the request's later Tasks.
         Only for a [unit](delegation.md#units) that depends on another unit of this request, add `--deps '<JSON array of dependency taskIds>'` (IDs from the same Run) when creating the Task up front, and record the new `taskId`. Defer placement and the remaining steps until it can launch, then resume without creating the Task again.
@@ -52,9 +52,9 @@ For every `ORCA orchestration send` and `ORCA orchestration reply` message body,
 
 ## Without Orca
 
-The startup `orca:` line of `profile.py show` and `orca_terminal` in the resolve JSON show whether the session runs in an Orca terminal; outside one it cannot start workers (`worker-start` fails with `no_active_sender_terminal`).
+The `orca:` line of `profile.py show` and `orca_terminal` or `orca_chat` in resolve JSON show Orca availability; outside Orca, workers cannot start.
 
-Missing Orca never stops ODD. Use the fallback without asking when `orca_terminal` is null, the `orca` executable is missing, `ORCA status --json` fails, or a start fails with `no_active_sender_terminal` or at readiness:
+Missing Orca never stops ODD. Use the fallback without asking when `orca_terminal` and `orca_chat` are null, `orca` is missing, `ORCA status --json` fails, or a start fails without an active sender or at readiness:
 
 1. Subagent, when the runtime offers one (Claude Code: the Agent tool). Pass the same spec and role prompt; its final message is the report in the role's Return format. It obeys hard rule 5: no commits, no staging, no scratch deletion, no further workers. Parallel writers start as subagents in one message.
 2. No subagent: the active mode file (Without Orca) says what runs instead.
@@ -70,7 +70,7 @@ An agent or model launch failure is not an Orca outage: report it under hard rul
 ## Limits
 
 - `--effort` requires `--model`; neither combines with `--terminal`. A role with only `effort` is invalid.
-- Claude split and tab launches pass the bundled `--settings` file: it disables only the Engram plugin (hooks and MCP server), allows the five lifecycle commands (`orca orchestration send`, `check`, `ask`, `reply` and `task-update`), asks before `git push` and sets no permission mode. The no-handle `worker-start --agent claude` path and the [folder launch without Git](no-git-folders.md#project-folders-without-git) (`ORCA agent launch ... <flags>`) do not pass it, so they load Engram when installed and get neither rule.
+- Claude split and tab launches pass the bundled `--settings` file: it disables only the Engram plugin (hooks and MCP server), allows the five lifecycle commands (`orca orchestration send`, `check`, `ask`, `reply` and `task-update`), asks before `git push` and sets no permission mode. The no-handle `worker-start --agent claude` path (including chat sessions) and the [folder launch without Git](no-git-folders.md#project-folders-without-git) (`ORCA agent launch ... <flags>`) do not pass it, so they load Engram when installed and get neither rule.
 - Antigravity has no per-session switch to disable Engram. Subagent writers run in the parent's session and inherit its plugin hooks.
 - OpenCode takes no effort; agents outside Claude, Codex, Cursor, Antigravity, Grok, Muse, OMP and Pi use their own configured model.
 - Workers in `--worktree current` share your tree: parallel writers need disjoint surfaces or `--worktree new-child`.

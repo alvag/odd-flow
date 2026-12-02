@@ -28,7 +28,7 @@ else:
 # Isolated mode omits the script directory. Always import the bundled profile.
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 sys.dont_write_bytecode = True
-from profile import BASE_ROLES, ROLES, ProfileError, configure_cli_output, load_profiles, orca_line, orca_terminal, resolve_role
+from profile import BASE_ROLES, ROLES, ProfileError, configure_cli_output, load_profiles, orca_chat, orca_line, orca_terminal, resolve_role
 
 
 SPLIT_HINT = "A pane may have opened. Check terminal list and close it."
@@ -410,9 +410,22 @@ def resolve_open_role(args):
 def open_pane(args):
     role_name = resolve_open_role(args)
     parent = orca_terminal()
-    if parent is None:
+    chat = None if parent is not None else orca_chat()
+    if parent is None and chat is None:
         raise ProfileError(orca_line())
     role = resolve_role(load_profiles(), role_name)
+    if chat is not None:
+        return (
+            dict(
+                placement="tab",
+                handle=None,
+                parent=None,
+                target=None,
+                reason="chat session; workers start with worker-start in their own tab",
+                title_error=None,
+            ),
+            role,
+        )
     try:
         min_cols = int(os.environ.get("ODD_FLOW_SPLIT_MIN_COLS", "160"))
         if min_cols <= 0:

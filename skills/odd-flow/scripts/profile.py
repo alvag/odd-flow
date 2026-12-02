@@ -102,10 +102,23 @@ def orca_terminal():
     return handle if ORCA_HANDLE_RE.fullmatch(handle) else None
 
 
+def orca_chat():
+    """Agent session id when running in an Orca chat session without a terminal, or None."""
+    if orca_terminal():
+        return None
+    if os.environ.get("ORCA_STRUCTURED_SESSION", "").strip() != "1":
+        return None
+    session_id = os.environ.get("ORCA_AGENT_SESSION_ID", "").strip()
+    return session_id if ORCA_HANDLE_RE.fullmatch(session_id) else None
+
+
 def orca_line(mode=None):
     handle = orca_terminal()
     if handle:
         return f"orca: terminal {handle}; workers launch through Orca"
+    chat = orca_chat()
+    if chat:
+        return f"orca: chat session {chat}; workers start with worker-start in their own tab"
     fallback = "subagents" if mode == "full-delegation" else "subagents or inline"
     if os.environ.get("ORCA_TERMINAL_HANDLE", "").strip():
         return f"orca: ORCA_TERMINAL_HANDLE is malformed (ignored); workers fall back to {fallback}"
@@ -413,7 +426,10 @@ def resolve_role(doc, role, *, selection=None):
         if entry.get("effort"):
             flags += ["--effort", entry["effort"]]
     from_profile = bool(entry)
-    command = terminal_command(agent, entry.get("model"), entry.get("effort") if entry.get("model") else None)
+    chat = orca_chat()
+    command = None if chat else terminal_command(
+        agent, entry.get("model"), entry.get("effort") if entry.get("model") else None
+    )
     split_command = command
     if agent in SPLIT_CLIS:
         split_command = SPLIT_CLIS[agent]
@@ -430,7 +446,7 @@ def resolve_role(doc, role, *, selection=None):
         f"profile: {name or 'none'} ({source}) | {role} -> " + " / ".join(parts)
         + ("" if from_profile else " (role not in profile)")
     )
-    return {
+    result = {
         "role": role,
         "profile": name,
         "profile_source": source,
@@ -445,6 +461,9 @@ def resolve_role(doc, role, *, selection=None):
         "orca_terminal": orca_terminal(),
         "split_command": split_command,
     }
+    if chat:
+        result["orca_chat"] = chat
+    return result
 
 
 def cmd_resolve(args):
@@ -530,7 +549,7 @@ def cmd_show(args):
         for role in BASE_ROLES:
             entry = resolve_role(doc, role, selection=(name, source))
             roles[role] = {field: entry[field] for field in ENTRY_FIELDS}
-        print(json.dumps({
+        payload = {
             "profile": name,
             "source": source,
             "session_key": var,
@@ -540,7 +559,10 @@ def cmd_show(args):
             "rules": mode_reference(mode),
             "roles": roles,
             "orca_terminal": orca_terminal(),
-        }))
+        }
+        if chat := orca_chat():
+            payload["orca_chat"] = chat
+        print(json.dumps(payload))
         return
     print(f"profile: {name or 'none'} ({source}); session key: {var or 'none'}; agent: {current_agent() or 'unknown'}")
     print(mode_line(doc, name))
