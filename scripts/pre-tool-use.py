@@ -85,9 +85,6 @@ VALUE_FLAGS = {
 # operators and newlines inside their words, and never run a command to find a spec.
 ANSI_C_QUOTE = r"\$'(?:\\[\s\S]|[^'\\])*'"
 WORD_FRAGMENT = re.compile(rf"""(?:\$\$|{ANSI_C_QUOTE}|'[^']*'|\\[\s\S]|\$(?!\()|[^\s;&|()<>'"`\\$])+|\$\(|""" r'["`]')
-POSIX_WORD_FRAGMENT = re.compile(
-    rf"""(?:\$\$|{ANSI_C_QUOTE}|'[^']*'|\\[\s\S]|\$(?![(\[{{])|[^\s;&|()<>'"`\\$])+|\$[({{[]|""" r'["`]'
-)
 SHELL_TOKEN = re.compile(
     r"""(?P<space>[ \t]+|\\\n)|(?P<comment>\#[^\n]*)|"""
     r"""(?P<redirect>[0-9]*(?:<<<|<<-?|<>|>>|>&|<&|>\||[<>]))|"""
@@ -97,7 +94,6 @@ SHELL_TOKEN = re.compile(
 WORD_PART = re.compile(rf"""\$\$|{ANSI_C_QUOTE}|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[\s\S]|(?:[^'"\\$]|\$(?!['$]))+""")
 DOUBLE_QUOTE_PART = re.compile(r"\\[$`\"\\\n]|(?P<expansion>[$`])")
 QUOTED_FRAGMENT = re.compile(r'\\[\s\S]|\$\(|["`]|[^"`\\$]+|\$')
-POSIX_QUOTED_FRAGMENT = re.compile(r'\\[\s\S]|\$[({[]|["`]|[^"`\\$]+|\$')
 BACKTICK_BODY = re.compile(r'((?:\\[\s\S]|[^\\`])*)`')
 POWERSHELL_TOKEN = re.compile(
     r"(?P<space>[ \t]+)|(?P<separator>\r?\n|&&|\|\||[;|])|"
@@ -1686,24 +1682,6 @@ def unsupported_char_error(ch):
     )
 
 
-HEREDOC_SIMPLE_SINKS = frozenset({"cat", "tee"})
-HEREDOC_GIT_SINKS = frozenset({"commit", "tag"})
-HEREDOC_GIT_TAG_VALUE_LONG = {
-    "--message", "--file", "--local-user", "--cleanup", "--sort", "--points-at",
-    "--contains", "--no-contains", "--merged", "--no-merged", "--format", "--color",
-}
-HEREDOC_GIT_TAG_VALUE_SHORT = set("mFu")
-HEREDOC_DISALLOWED_WORDS = (
-    NESTED_SHELLS
-    | COMMAND_WRAPPERS
-    | {"xargs", "source", ".", "eval", "let", "time", "coproc", "function"}
-)
-HEREDOC_DISALLOWED_KEYWORDS = POSIX_PREFIXES | {
-    "then", "do", "done", "elif", "else", "fi", "for", "case", "esac", "in", "select", "[[", "]]", "}",
-}
-ASSIGNMENT_WORD_RE = re.compile(r"[a-zA-Z_]\w*\+?=")
-
-
 def read_posix_word_and_subs(command, pos, current_dir, dir_stack, *, strict=False):
     """Read one POSIX shell word and yield simple commands inside its substitutions."""
     parts = []
@@ -1713,7 +1691,7 @@ def read_posix_word_and_subs(command, pos, current_dir, dir_stack, *, strict=Fal
         if fragment[0] == "$(":
             end = yield from iter_posix_simple_commands(
                 command, pos, substitution=True, initial_dir=current_dir,
-                initial_stack=list(dir_stack), strict=strict, skip_heredocs=False,
+                initial_stack=list(dir_stack), strict=strict,
             )
             if end is None:
                 return None, pos
@@ -1727,7 +1705,7 @@ def read_posix_word_and_subs(command, pos, current_dir, dir_stack, *, strict=Fal
             inner = re.sub(r"\\([$`\\\n])", lambda m: m[1].replace("\n", ""), body[1])
             yield from iter_posix_simple_commands(
                 inner, 0, substitution=False, initial_dir=current_dir,
-                initial_stack=list(dir_stack), strict=strict, skip_heredocs=False,
+                initial_stack=list(dir_stack), strict=strict,
             )
             pos = body.end()
             parts.append(substitution_part)
@@ -1741,7 +1719,7 @@ def read_posix_word_and_subs(command, pos, current_dir, dir_stack, *, strict=Fal
             if quoted[0] == "$(":
                 end = yield from iter_posix_simple_commands(
                     command, pos, substitution=True, initial_dir=current_dir,
-                    initial_stack=list(dir_stack), strict=strict, skip_heredocs=False,
+                    initial_stack=list(dir_stack), strict=strict,
                 )
                 if end is None:
                     return None, pos
@@ -1754,7 +1732,7 @@ def read_posix_word_and_subs(command, pos, current_dir, dir_stack, *, strict=Fal
                 inner = re.sub(r'\\([$`"\\\n])', lambda m: m[1].replace("\n", ""), body[1])
                 yield from iter_posix_simple_commands(
                     inner, 0, substitution=False, initial_dir=current_dir,
-                    initial_stack=list(dir_stack), strict=strict, skip_heredocs=False,
+                    initial_stack=list(dir_stack), strict=strict,
                 )
                 pos = body.end()
                 parts.append("$")
@@ -1767,286 +1745,15 @@ def read_posix_word_and_subs(command, pos, current_dir, dir_stack, *, strict=Fal
     return shell_word("".join(parts)), pos
 
 
-def read_plain_heredoc_word(command, pos):
-    """Read one plain POSIX shell word with no substitutions, expansions, or unquoted grouping chars."""
-    parts = []
-    while fragment := POSIX_WORD_FRAGMENT.match(command, pos):
-        pos = fragment.end()
-        frag = fragment[0]
-        if frag in {"$(", "${", "$[", "`"}:
-            return None, pos
-        if frag == '"':
-            parts.append('"')
-            while quoted := POSIX_QUOTED_FRAGMENT.match(command, pos):
-                pos = quoted.end()
-                qfrag = quoted[0]
-                if qfrag in {"$(", "${", "$[", "`"}:
-                    return None, pos
-                parts.append(qfrag)
-                if qfrag == '"':
-                    break
-            else:
-                return None, pos
-            continue
-        if frag.startswith(("$'", "'", "\\")):
-            parts.append(frag)
-            continue
-        if any(ch in "(){}[]" for ch in frag) or (frag.endswith("$") and command.startswith('"', pos)):
-            return None, pos
-        parts.append(frag)
-    return shell_word("".join(parts)), pos
-
-
-def git_reads_stdin_message(sub, sub_args):
-    """Return True when git commit/tag reads its message from stdin (-F - / --file=-)."""
-    value_long = GIT_COMMIT_VALUE_LONG if sub == "commit" else HEREDOC_GIT_TAG_VALUE_LONG
-    value_short = GIT_COMMIT_VALUE_SHORT if sub == "commit" else HEREDOC_GIT_TAG_VALUE_SHORT
-    i = 0
-    while i < len(sub_args):
-        word, dynamic = sub_args[i]
-        if dynamic:
-            return False
-        if word == "--":
-            break
-        if word in {"--file=-", "-F-"}:
-            return True
-        if word == "--file":
-            return i + 1 < len(sub_args) and not sub_args[i + 1][1] and sub_args[i + 1][0] == "-"
-        if word.startswith("--"):
-            key, eq, _ = word.partition("=")
-            if key in value_long and not eq:
-                i += 2
-                continue
-        elif word.startswith("-") and len(word) > 1:
-            for idx, ch in enumerate(word[1:], 2):
-                if ch == "F":
-                    rest = word[idx:]
-                    if rest:
-                        return rest == "-"
-                    return i + 1 < len(sub_args) and not sub_args[i + 1][1] and sub_args[i + 1][0] == "-"
-                if ch in value_short:
-                    if not word[idx:]:
-                        i += 1
-                    break
-        i += 1
-    return False
-
-
-def is_allowlisted_heredoc_sink(words, raw_words):
-    """Return True only when words form a plain simple command naming an allowlisted heredoc sink."""
-    if not words:
-        return False
-    prog_word, prog_dynamic = words[0]
-    prog_raw = uncontinued_word(raw_words[0])
-    if prog_dynamic or any(ch in prog_raw for ch in ("'", '"', "\\")):
-        return False
-    prog = PurePosixPath(prog_word.replace("\\", "/")).name.removesuffix(".exe")
-    if prog in HEREDOC_SIMPLE_SINKS:
-        return True
-    if prog == "git":
-        i = 1
-        while i < len(words):
-            word, dynamic = words[i]
-            if dynamic:
-                return False
-            if not word.startswith("-"):
-                if word in HEREDOC_GIT_SINKS:
-                    return git_reads_stdin_message(word, words[i + 1:])
-                return False
-            if word == "-C":
-                i += 2
-            elif word.startswith("-C") and len(word) > 2:
-                i += 1
-            else:
-                return False
-        return False
-    return False
-
-
-def advance_heredoc_bodies(command, pos, heredocs):
-    """Advance past queued heredoc closing delimiter lines; return (new_pos, closed)."""
-    for delimiter, strip_tabs, _ in heredocs:
-        while True:
-            if pos >= len(command):
-                return pos, False
-            nl = command.find("\n", pos)
-            line_end = len(command) if nl == -1 else nl
-            line = command[pos:line_end]
-            candidate = line.lstrip("\t") if strip_tabs else line
-            pos = len(command) if nl == -1 else nl + 1
-            if candidate == delimiter:
-                break
-    return pos, True
-
-
-def qualifies_for_heredoc_skip(command):
-    """Return True only when every heredoc in command is a top-level redirect of an allowlisted sink."""
-    if "<<" not in command:
-        return False
-    pos = 0
-    words = []
-    raw_words = []
-    heredocs = []
-    cmd_has_heredoc = False
-    after_pipe = False
-    redirect_op = None
-    saw_heredoc = False
-
-    def check_segment(op):
-        nonlocal cmd_has_heredoc, after_pipe
-        if words or cmd_has_heredoc:
-            if (cmd_has_heredoc or after_pipe) and not is_allowlisted_heredoc_sink(words, raw_words):
-                return False
-            cmd_has_heredoc = False
-            after_pipe = op in {"|", "|&"}
-        elif op in {"|", "|&"}:
-            return False
-        elif op != "\n" and after_pipe:
-            return False
-        return True
-
-    while pos < len(command):
-        token = SHELL_TOKEN.match(command, pos)
-        if token is None:
-            return False
-        pos = token.end()
-        kind, value = token.lastgroup, token[0]
-        if kind in {"space", "comment"}:
-            continue
-        if kind == "redirect":
-            if redirect_op is not None:
-                return False
-            redirect_op = value
-        elif kind == "word":
-            word, pos = read_plain_heredoc_word(command, token.start())
-            if word is None:
-                return False
-            raw_word = command[token.start():pos]
-            uncontinued = uncontinued_word(raw_word)
-            if (
-                uncontinued in HEREDOC_DISALLOWED_KEYWORDS
-                or word[0] in HEREDOC_DISALLOWED_WORDS
-                or program_name(word[0]) in HEREDOC_DISALLOWED_WORDS
-                or ASSIGNMENT_WORD_RE.match(uncontinued)
-                or ASSIGNMENT_WORD_RE.match(word[0])
-            ):
-                return False
-            if redirect_op is not None:
-                bare_op = redirect_op.lstrip("0123456789")
-                if bare_op in {"<<", "<<-"}:
-                    if word[1] or "$'" in uncontinued:
-                        return False
-                    delim, quoted = parse_heredoc_delimiter(raw_word, word)
-                    heredocs.append((delim, bare_op == "<<-", quoted))
-                    cmd_has_heredoc = True
-                    saw_heredoc = True
-                redirect_op = None
-            else:
-                words.append(word)
-                raw_words.append(raw_word)
-        elif kind == "operator":
-            if redirect_op is not None or value in {"(", ")", ";;", ";&", ";;&"}:
-                return False
-            if not check_segment(value):
-                return False
-            words.clear()
-            raw_words.clear()
-            if value == "\n" and heredocs:
-                pos, closed = advance_heredoc_bodies(command, pos, heredocs)
-                heredocs.clear()
-                if not closed:
-                    return saw_heredoc and not after_pipe
-    if redirect_op is not None or not check_segment(None) or after_pipe:
-        return False
-    return saw_heredoc
-
-
-def parse_heredoc_delimiter(raw_word, word):
-    """Return (delimiter, is_quoted) for a heredoc redirect target."""
-    uncontinued = uncontinued_word(raw_word)
-    return word[0], any(ch in uncontinued for ch in ("'", '"', "\\"))
-
-
-def iter_heredoc_substitutions(body, current_dir, dir_stack, *, strict):
-    """Yield simple commands inside $(...) and `...` in an unquoted heredoc body."""
-    pos = 0
-    while pos < len(body):
-        ch = body[pos]
-        if ch == "\\":
-            pos += 2 if pos + 1 < len(body) and body[pos + 1] in "$`\\\n" else 1
-            continue
-        if body.startswith("$(", pos):
-            end = yield from iter_posix_simple_commands(
-                body, pos + 2, substitution=True, initial_dir=current_dir,
-                initial_stack=list(dir_stack), strict=strict, skip_heredocs=False,
-            )
-            if end is None:
-                return False
-            pos = end
-            continue
-        if ch == "`":
-            match = BACKTICK_BODY.match(body, pos + 1)
-            if match is None:
-                if strict:
-                    raise WriterCommandParseError(
-                        "the writer action guard cannot parse this command (unclosed backtick substitution). "
-                        "Rewrite it cleanly, or return it with a reason."
-                    )
-                return False
-            inner = re.sub(r"\\([$`\\\n])", lambda m: m[1].replace("\n", ""), match[1])
-            yield from iter_posix_simple_commands(
-                inner, 0, substitution=False, initial_dir=current_dir,
-                initial_stack=list(dir_stack), strict=strict, skip_heredocs=False,
-            )
-            pos = match.end()
-            continue
-        pos += 1
-    return True
-
-
-def consume_heredocs(command, pos, heredocs, current_dir, dir_stack, *, strict):
-    """Consume queued heredoc bodies starting after a newline; return new pos or None."""
-    for delimiter, strip_tabs, quoted in heredocs:
-        body_start = pos
-        while True:
-            if pos >= len(command):
-                if strict:
-                    raise WriterCommandParseError(
-                        "the writer action guard cannot parse this command (unclosed heredoc). "
-                        "Rewrite it cleanly, or return it with a reason."
-                    )
-                return None
-            nl = command.find("\n", pos)
-            line_end = len(command) if nl == -1 else nl
-            line = command[pos:line_end]
-            candidate = line.lstrip("\t") if strip_tabs else line
-            next_pos = len(command) if nl == -1 else nl + 1
-            if candidate == delimiter:
-                body = command[body_start:pos]
-                pos = next_pos
-                if not quoted:
-                    ok = yield from iter_heredoc_substitutions(
-                        body, current_dir, dir_stack, strict=strict,
-                    )
-                    if not ok:
-                        return None
-                break
-            pos = next_pos
-    return pos
-
-
 def iter_posix_simple_commands(
-    command, pos=0, *, substitution=False, initial_dir=None, initial_stack=(), strict=False, skip_heredocs=None,
+    command, pos=0, *, substitution=False, initial_dir=None, initial_stack=(), strict=False,
 ):
     """Yield (words, raw_words, redirects, normalized, effective_dir) for each POSIX simple command."""
-    if skip_heredocs is None:
-        skip_heredocs = (not substitution) and qualifies_for_heredoc_skip(command)
     words = []
     raw_words = []
     redirects = []
     segment_parts = []
     cases = []
-    heredocs = []
     redirect_op = None
     seen_redirection = False
     stdin_pipe = False
@@ -2062,27 +1769,6 @@ def iter_posix_simple_commands(
             yield list(words), list(raw_words), list(redirects), normalized, current_dir
             if words and op not in {"|", "|&"}:
                 current_dir = update_directory_state(words, raw_words, current_dir, dir_stack, posix=True)
-
-    def flush_heredocs():
-        nonlocal pos
-        if not heredocs:
-            return True
-        next_pos = yield from consume_heredocs(
-            command, pos, heredocs, current_dir, dir_stack, strict=strict,
-        )
-        if next_pos is None:
-            return False
-        pos = next_pos
-        heredocs.clear()
-        return True
-
-    def fail_unclosed_heredoc():
-        if strict:
-            raise WriterCommandParseError(
-                "the writer action guard cannot parse this command (unclosed heredoc). "
-                "Rewrite it cleanly, or return it with a reason."
-            )
-        return pos if substitution else None
 
     while pos < len(command):
         token = SHELL_TOKEN.match(command, pos)
@@ -2133,11 +1819,6 @@ def iter_posix_simple_commands(
                 cases.pop()
             if redirect_op is not None:
                 redirects.append((redirect_op, word[0], word[1]))
-                if skip_heredocs:
-                    bare_op = redirect_op.lstrip("0123456789")
-                    if bare_op in {"<<", "<<-"}:
-                        delim, quoted = parse_heredoc_delimiter(raw_word, word)
-                        heredocs.append((delim, bare_op == "<<-", quoted))
                 redirect_op = None
             elif cases and cases[-1] == "subject":
                 cases[-1] = "in"
@@ -2162,8 +1843,6 @@ def iter_posix_simple_commands(
                 words.append(word)
                 raw_words.append(raw_word)
         elif kind == "operator":
-            if skip_heredocs and redirect_op is not None and redirect_op.lstrip("0123456789") in {"<<", "<<-"}:
-                return fail_unclosed_heredoc()
             if cases and cases[-1] in {"subject", "in"} and value != "\n":
                 cases.pop()
             if cases and cases[-1] in {"pattern", "pattern_alt"}:
@@ -2171,13 +1850,9 @@ def iter_posix_simple_commands(
                     cases[-1] = "pattern_alt"
                     continue
                 if value == "\n":
-                    if skip_heredocs and not (yield from flush_heredocs()):
-                        return pos if substitution else None
                     continue
                 cases.pop()
             if value == "\n" and stdin_pipe and not words and not redirects:
-                if skip_heredocs and not (yield from flush_heredocs()):
-                    return pos if substitution else None
                 continue
             yield from emit(value)
             stdin_pipe = value in {"|", "|&"}
@@ -2187,8 +1862,6 @@ def iter_posix_simple_commands(
             segment_parts.clear()
             redirect_op = None
             seen_redirection = False
-            if skip_heredocs and value == "\n" and not (yield from flush_heredocs()):
-                return pos if substitution else None
             if cases and value in {";;", ";&", ";;&"}:
                 cases[-1] = "pattern"
             if substitution:
@@ -2198,8 +1871,6 @@ def iter_posix_simple_commands(
                 elif value == ")":
                     depth -= 1
                     if depth == 0:
-                        if heredocs:
-                            return fail_unclosed_heredoc()
                         return pos
                     if paren_stack:
                         current_dir, dir_stack = paren_stack.pop()
@@ -2213,8 +1884,6 @@ def iter_posix_simple_commands(
             "the writer action guard cannot parse this command (unclosed substitution). "
             "Rewrite it cleanly, or return it with a reason."
         )
-    if skip_heredocs and (heredocs or (redirect_op is not None and redirect_op.lstrip("0123456789") in {"<<", "<<-"})):
-        return fail_unclosed_heredoc()
     yield from emit(None)
     return pos if substitution else None
 

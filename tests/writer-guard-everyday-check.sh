@@ -179,9 +179,6 @@ for cmd_label, cmd in parent_1launch_cmds:
         rows.append((rt, "parent (1 writer launch)", cmd_label, cmd, sessions[("parent-after-1-launch", rt)], "", FULL))
 
 issue_208_allows = [
-    ("heredoc quoted apostrophe", "cat > notes.md <<'EOF'\nDon't stop\nEOF"),
-    ("heredoc unquoted apostrophe+$HOME", "cat > notes.md <<EOF\nIt's $HOME\nEOF"),
-    ("git commit heredoc apostrophe", "git commit -F - <<'EOF'\nfix: it's done\nEOF"),
     ("git checkout -b", "git checkout -b feat"),
     ("git switch -c", "git switch -c feat"),
     ("git restore --staged", "git restore --staged src/app.py"),

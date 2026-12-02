@@ -417,8 +417,11 @@ for label, cmd, code, target_writers in unsupported_char_cases:
     check_all_runtimes("allow", f"parent unsupported char ({label})", cmd, parents)
     check_all_runtimes("allow", f"unmarked unsupported char ({label})", cmd, "unmarked-session")
 
-# 9. Heredoc-aware scanning (#208): quoted and unquoted bodies, <<- tabs, multiple heredocs, fail-closed unclosed, and post-heredoc commands.
-heredoc_allows = [
+# 9. Heredoc behavior matches base a45fee8 (no heredoc-body skipping; #208 item 1 remains open).
+check_all_runtimes("allow", "writer here-string <<<", 'cat <<< "hello"', writers)
+check_all_runtimes("allow", "native subagent here-string <<<", 'cat <<< "hello"', parents, agent_id="sub-1")
+
+heredoc_denies = [
     ("quoted heredoc with apostrophe", "cat > notes.md <<'EOF'\nDon't stop\nEOF"),
     ("unquoted heredoc with apostrophe and $HOME", "cat > notes.md <<EOF\nIt's $HOME\nEOF"),
     ("git commit heredoc with apostrophe", "git commit -F - <<'EOF'\nfix: it's done\nEOF"),
@@ -429,14 +432,6 @@ heredoc_allows = [
     ("double-quoted heredoc with lone backtick", 'cat > notes.md <<"EOF"\nDon\'t use ` here\nEOF'),
     ("backslash-escaped heredoc", "cat > notes.md <<\\EOF\nDon't stop\nEOF"),
     ("strip-tab heredoc <<-", "cat <<-EOF\n\tIt's tabbed\n\tEOF"),
-    ("multiple heredocs in order", "cat <<'A' <<'B'\nDon't stop\nA\nIt's B\nB"),
-    ("here-string <<<", 'cat <<< "hello"'),
-]
-for label, cmd in heredoc_allows:
-    check_all_runtimes("allow", f"writer heredoc: {label}", cmd, writers)
-    check_all_runtimes("allow", f"native subagent heredoc: {label}", cmd, parents, agent_id="sub-1")
-
-heredoc_denies = [
     ("destructive command after quoted heredoc", "cat > notes.md <<'EOF'\nDon't stop\nEOF\ngit reset --hard"),
     ("destructive command after plain heredoc", "cat <<'EOF'\nx\nEOF\ngit reset --hard"),
     ("destructive command after ;", "cat <<EOF; git reset --hard\nx\nEOF"),
@@ -447,22 +442,39 @@ heredoc_denies = [
     ("unquoted heredoc with backtick git reset --hard", "cat <<EOF\n`git reset --hard`\nEOF"),
     ("fake delimiter with leading space", "cat <<EOF\ngit reset --hard\n EOF"),
     ("fake <<- delimiter with leading spaces", "cat <<-EOF\n  EOF\ngit reset --hard"),
+    ("backslash-newline closing delimiter", "cat <<EOF\nhello\nEO\\\nF\ngit reset --hard\nEOF"),
+    ("split $\\n( git reset", "cat <<EOF\n$\\\n(git reset --hard)\nEOF"),
+    ("split $\\n( cat .env", "cat <<EOF\n$\\\n(cat .env)\nEOF"),
+    ("path-qualified ./cat", "./cat <<EOF\ngit reset --hard\nEOF"),
+    ("path-qualified ./git commit", "./git commit -F - <<EOF\ngit reset --hard\nEOF"),
+    ("hash -p rebound cat", "hash -p /bin/b?sh cat; cat <<EOF\ngit reset --hard\nEOF"),
+    ("mkfifo reader beside tee", "mkfifo p; tcsh < p & tee p <<'EOF'\ngit reset --hard\nEOF\nwait"),
+    ("python3 heredoc", "python3 <<EOF\ngit reset --hard\nEOF"),
+    ("read x heredoc", "read x <<EOF\ngit reset --hard\nEOF"),
 ]
 for label, cmd in heredoc_denies:
     check_all_runtimes("deny", f"writer heredoc: {label}", cmd, writers, reason_parts=("odd-flow: ",))
     check_all_runtimes("deny", f"native subagent heredoc: {label}", cmd, parents, agent_id="sub-1", reason_parts=("odd-flow: ",))
     check_all_runtimes("allow", f"parent heredoc: {label}", cmd, parents)
 
-unclosed_heredocs = [
-    ("missing closing line", "cat <<'EOF'\nDon't stop"),
+check_all_runtimes(
+    "deny", "writer unclosed heredoc (missing closing line)", "cat <<'EOF'\nDon't stop", writers,
+    reason_parts=("odd-flow: the writer action guard cannot parse this command",),
+)
+check_all_runtimes(
+    "deny", "native subagent unclosed heredoc (missing closing line)", "cat <<'EOF'\nDon't stop", parents,
+    agent_id="sub-1", reason_parts=("odd-flow: the writer action guard cannot parse this command",),
+)
+check_all_runtimes("allow", "parent unclosed heredoc (missing closing line)", "cat <<'EOF'\nDon't stop", parents)
+check_all_runtimes("allow", "unmarked unclosed heredoc (missing closing line)", "cat <<'EOF'\nDon't stop", "unmarked-session")
+
+for label, cmd in (
     ("unquoted missing closing line", "cat <<EOF\nx"),
     ("second heredoc unclosed", "cat <<'A' <<'B'\nfirst\nA\nsecond"),
     ("heredoc without body newline", "cat <<EOF"),
-]
-for label, cmd in unclosed_heredocs:
-    parts = ("odd-flow: the writer action guard cannot parse this command", "heredoc")
-    check_all_runtimes("deny", f"writer unclosed heredoc ({label})", cmd, writers, reason_parts=parts)
-    check_all_runtimes("deny", f"native subagent unclosed heredoc ({label})", cmd, parents, agent_id="sub-1", reason_parts=parts)
+):
+    check_all_runtimes("allow", f"writer unclosed heredoc matches base ({label})", cmd, writers)
+    check_all_runtimes("allow", f"native subagent unclosed heredoc matches base ({label})", cmd, parents, agent_id="sub-1")
     check_all_runtimes("allow", f"parent unclosed heredoc ({label})", cmd, parents)
     check_all_runtimes("allow", f"unmarked unclosed heredoc ({label})", cmd, "unmarked-session")
 
