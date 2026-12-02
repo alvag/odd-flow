@@ -928,9 +928,41 @@ def stripped_git_env():
     return {key: value for key, value in os.environ.items() if key not in GIT_ENV_OVERRIDES}
 
 
+def run_git_windows(argv, *, env, timeout):
+    """Bound the whole Git process tree on Windows.
+
+    subprocess.run kills only the direct child on timeout and then waits for its pipes without a
+    limit, and Git for Windows' cmd\\git.exe launcher can leave a mingw64 child holding them.
+    """
+    import subprocess
+
+    proc = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        proc.kill()
+        try:
+            proc.communicate(timeout=1)
+        except subprocess.TimeoutExpired:
+            pass
+        raise
+    return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
+
+
 def run_git(args, *, cwd, env, timeout):
     import subprocess
 
+    if sys.platform == "win32":
+        return run_git_windows(
+            ["git", "-C", str(cwd), "-c", "core.fsmonitor=false", *args], env=env, timeout=timeout,
+        )
     return subprocess.run(
         ["git", "-C", str(cwd), "-c", "core.fsmonitor=false", *args],
         env=env, capture_output=True, timeout=timeout, check=False,
@@ -2867,6 +2899,34 @@ def read_writer_launch_count(record):
     return len(data)
 
 
+WRITER_LAUNCH_LOCK_OFFSET = 1 << 30
+WRITER_LAUNCH_LOCK_TIMEOUT = 5.0
+
+
+def append_writer_launch_count_locked(fd, launches):
+    """Windows emulates O_APPEND as seek plus write, so concurrent appends need a lock.
+
+    The lock sits far beyond the record's end so that readers of the record are never blocked by it.
+    """
+    import msvcrt
+
+    os.lseek(fd, WRITER_LAUNCH_LOCK_OFFSET, os.SEEK_SET)
+    deadline = time.monotonic() + WRITER_LAUNCH_LOCK_TIMEOUT
+    while True:
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            break
+        except OSError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.005)
+    try:
+        os.write(fd, b"1" * launches)
+    finally:
+        os.lseek(fd, WRITER_LAUNCH_LOCK_OFFSET, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+
+
 def append_writer_launch_count(record, launches):
     if record is None or launches <= 0:
         return
@@ -2874,7 +2934,10 @@ def append_writer_launch_count(record, launches):
         record.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(record, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         try:
-            os.write(fd, b"1" * launches)
+            if sys.platform == "win32":
+                append_writer_launch_count_locked(fd, launches)
+            else:
+                os.write(fd, b"1" * launches)
         finally:
             os.close(fd)
     except OSError:

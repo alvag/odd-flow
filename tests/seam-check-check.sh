@@ -11,6 +11,7 @@ import os
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 root, scratch = map(Path, sys.argv[1:])
@@ -19,6 +20,14 @@ home, temp, data, profiles = (scratch / name for name in ("home", "temp", "data"
 workspace = scratch / "workspace"
 for directory in (home, temp, data, profiles, workspace / "src"):
     directory.mkdir(parents=True)
+WIN = sys.platform == "win32"
+
+
+def sh_path(path):
+    # Git Bash would unescape the backslashes of a raw Windows path embedded in a command line.
+    return path.as_posix() if WIN else str(path)
+
+
 spec_file = workspace / "writer-spec.md"
 spec_file.write_text("# Role: write\n\n## Allowed edit surfaces\nsrc/app.py\n")
 explore_spec_file = workspace / "explore-spec.md"
@@ -195,11 +204,13 @@ for rt in (None, "codex", "antigravity"):
     # 2. Claude Task alias and Orca task-create / worker-start launches; worker-start --task does not count.
     s2 = f"parent-2-{tag}"
     prompt(s2, "work", rt, **FULL)
-    launch_orca("allow", "orca task-create --spec-file", f"orca orchestration task-create --spec-file {spec_file}", s2, rt, **FULL)
+    launch_orca("allow", "orca task-create --spec-file", f"orca orchestration task-create --spec-file {sh_path(spec_file)}", s2, rt, **FULL)
     launch_orca("allow", "orca worker-start --task (does not count)", "orca orchestration worker-start --task task_1", s2, rt, **FULL)
     check_commit("allow", "commit after 1 counted launch + 1 worker-start --task", s2, rt, **FULL)
-    launch_orca("allow", "orca task-create --spec-file (2nd cycle 1)", f"orca orchestration task-create --spec-file {spec_file}", s2, rt, **FULL)
-    launch_orca("allow", "orca worker-start --spec", f"orca orchestration worker-start --spec {shlex.quote(WRITER_BRIEF)}", s2, rt, **FULL)
+    launch_orca("allow", "orca task-create --spec-file (2nd cycle 1)", f"orca orchestration task-create --spec-file {sh_path(spec_file)}", s2, rt, **FULL)
+    # On Windows the PowerShell reader used for Codex and Antigravity rejects a quoted multi-line --spec value.
+    spec_arg = f"--spec-file {sh_path(spec_file)}" if WIN and rt else f"--spec {shlex.quote(WRITER_BRIEF)}"
+    launch_orca("allow", "orca worker-start --spec", f"orca orchestration worker-start {spec_arg}", s2, rt, **FULL)
     check_commit("deny", "commit after 2 orca writer launches", s2, rt, count=2, **FULL)
     check_commit("allow", "retry after orca launch denial", s2, rt, **FULL)
 
@@ -228,14 +239,14 @@ for rt in (None, "codex", "antigravity"):
     s5 = f"parent-5-{tag}"
     prompt(s5, "work", rt, **FULL)
     launch_native("allow", "explore native launch 1", EXPLORE_BRIEF, s5, rt, **FULL)
-    launch_orca("allow", "explore orca launch 2", f"orca orchestration task-create --spec-file {explore_spec_file}", s5, rt, **FULL)
+    launch_orca("allow", "explore orca launch 2", f"orca orchestration task-create --spec-file {sh_path(explore_spec_file)}", s5, rt, **FULL)
     check_commit("allow", "commit after 2 explore launches", s5, rt, **FULL)
 
     # 6. Writer launch denied by admission (missing surface) is not counted.
     s6 = f"parent-6-{tag}"
     prompt(s6, "work", rt, **FULL)
     launch_native("deny", "denied native writer launch", BAD_WRITER_BRIEF, s6, rt, **FULL)
-    launch_orca("deny", "denied orca writer launch", f"orca orchestration task-create --spec-file {bad_spec_file}", s6, rt, **FULL)
+    launch_orca("deny", "denied orca writer launch", f"orca orchestration task-create --spec-file {sh_path(bad_spec_file)}", s6, rt, **FULL)
     launch_native("allow", "one valid writer launch after denied launches", WRITER_BRIEF, s6, rt, **FULL)
     check_commit("allow", "commit after denied launches + 1 valid launch", s6, rt, **FULL)
 
@@ -264,8 +275,8 @@ for rt in (None, "codex", "antigravity"):
     s9 = f"parent-9-{tag}"
     prompt(s9, "work", rt, **FULL)
     batch = (
-        f"orca orchestration task-create --spec-file {spec_file} && "
-        f"orca orchestration task-create --spec-file {spec_file}"
+        f"orca orchestration task-create --spec-file {sh_path(spec_file)} && "
+        f"orca orchestration task-create --spec-file {sh_path(spec_file)}"
     )
     launch_orca("allow", "batch 2 writer launches", batch, s9, rt, **FULL)
     launch_native("allow", "3rd writer launch", WRITER_BRIEF, s9, rt, **FULL)
@@ -310,6 +321,39 @@ for round_num in range(10):
     assert all(r.returncode == 0 and not r.stderr and not r.stdout for r in results), results
     check_commit("deny", f"concurrent launches round {round_num} denied once", session, count=2, **FULL)
     check_commit("allow", f"concurrent launches round {round_num} retry allowed", session, **FULL)
+
+# Appends to one record from many processes released together must all be counted.
+APPEND_DRIVER = """
+import importlib.util, sys, time
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("pre_tool_use", sys.argv[1])
+hook_module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(hook_module)
+record, start, appends = Path(sys.argv[2]), float(sys.argv[3]), int(sys.argv[4])
+while time.time() < start:
+    pass
+for _ in range(appends):
+    hook_module.append_writer_launch_count(record, 1)
+"""
+appenders, appends_each = 8, 25
+burst_session = "parent-burst"
+prompt(burst_session, "work", **FULL)
+burst_record = data / "writer-launches" / hashlib.sha256(burst_session.encode()).hexdigest()
+release_at = time.time() + 2
+appender_procs = [
+    subprocess.Popen(
+        [sys.executable, "-I", "-B", "-c", APPEND_DRIVER, str(root / "scripts" / "pre-tool-use.py"),
+         str(burst_record), str(release_at), str(appends_each)],
+        env=env,
+    )
+    for _ in range(appenders)
+]
+assert all(proc.wait() == 0 for proc in appender_procs)
+check_commit(
+    "deny", f"{appenders} processes appending {appends_each} launches each are all counted", burst_session,
+    count=appenders * appends_each, **FULL,
+)
+check_commit("allow", "retry after concurrent appends", burst_session, **FULL)
 
 for expected, (total, failed) in counts.items():
     print(f"{expected} cases: {total}, failed: {failed}")
