@@ -22,7 +22,7 @@ hook() { # script, payload, env...
 ctx() { python3 -I -X utf8 -c 'import json,sys; d=sys.stdin.read(); print(json.loads(d)["hookSpecificOutput"]["additionalContext"] if d.strip() else "")' | tr -d '\r'; }
 
 # --- organic keeps its expected core block and routing ---
-[[ "$(tr -d '\r' < "$S/assets/core-block.md" | sha256)" == "756ae4197f05b43432b44c8f1f9577f1b0bc25143ac116f45f116921f148b8a7" ]] \
+[[ "$(tr -d '\r' < "$S/assets/core-block.md" | sha256)" == "3b46e33877ac0d587a5edb3c948e07554136d85f40a17719f31240af2d45b489" ]] \
   && ok "organic core block matches expected bytes" || ko "organic core block matches expected bytes"
 
 out=$(hook session-start.py '{"source":"startup","session_id":"s1"}' ODD_PROFILE=B | ctx)

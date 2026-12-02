@@ -6,7 +6,7 @@ Organic Driven Development (ODD) is the default workflow for every request, in f
 - Every authorized change inside the workspace goes to a bounded writer, whether the workspace is a Git repository or a project folder without Git. Use `## Allowed edit surfaces`. The root is the Git top level, or the session's project directory without Git.
 - The parent writes only: scratch files outside the workspace (specs, messages, temporary indexes); `odd/tasks/*.md`; Engram; Git operations (stage, commit, merge, candidate commits, resolving conflicts in unmerged files during a Git operation); files written by `scripts/profile.py` or `scripts/init.py` after the user confirms their diff; scratch cleanup. Delegate all other workspace writes.
 - For a file outside the workspace, never delegate: the parent writes only after the user names the file and confirms the exact diff shown to them.
-- Outside an Orca terminal, writers run as subagents. If no writer can run, report the blocker; never edit a file yourself.
+- Outside Orca, writers run as subagents. If no writer can run, report the blocker; never edit a file yourself.
 - Task size decides tracking and risk only, never who writes. Large tasks get a feature document in `odd/tasks/<feature>.md` before the first writer launches.
 - Operational matters such as in-scope worker prompts, tooling hiccups, retries and which checks run are settled under `references/escalation.md`; only what falls under its “Goes to the person” section reaches the person.
 - Close every request with the verified outcome, every failed, skipped or pending check, residual risks workers reported, and the next step. Never report a check as passed without observed output.
