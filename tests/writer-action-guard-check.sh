@@ -99,7 +99,7 @@ def issue_token(role, token):
     (tokens_dir / key).write_text(json.dumps({"role": role, "issuedAt": time.time_ns() // 1_000_000}))
 
 
-def check_bash(expected, label, command, session, runtime=None, agent_id="", cwd=None, reason_parts=None, **overrides):
+def check_bash(expected, label, command, session, runtime=None, agent_id="", cwd=None, reason_parts=None, tool="Bash", **overrides):
     use_cwd = str(cwd if cwd is not None else workspace)
     if runtime == "antigravity":
         payload = {
@@ -112,7 +112,7 @@ def check_bash(expected, label, command, session, runtime=None, agent_id="", cwd
             payload["cwd"] = use_cwd
     else:
         payload = {
-            "tool_name": "Bash",
+            "tool_name": tool,
             "tool_input": {"command": command},
             "session_id": session,
             "cwd": use_cwd,
@@ -416,6 +416,314 @@ for label, cmd, code, target_writers in unsupported_char_cases:
     check_all_runtimes("deny", f"native subagent unsupported char ({label})", cmd, parents, agent_id="sub-1", reason_parts=parts)
     check_all_runtimes("allow", f"parent unsupported char ({label})", cmd, parents)
     check_all_runtimes("allow", f"unmarked unsupported char ({label})", cmd, "unmarked-session")
+
+# 9. Heredoc behavior matches base a45fee8 (no heredoc-body skipping; #208 item 1 remains open).
+check_all_runtimes("allow", "writer here-string <<<", 'cat <<< "hello"', writers)
+check_all_runtimes("allow", "native subagent here-string <<<", 'cat <<< "hello"', parents, agent_id="sub-1")
+
+heredoc_denies = [
+    ("quoted heredoc with apostrophe", "cat > notes.md <<'EOF'\nDon't stop\nEOF"),
+    ("unquoted heredoc with apostrophe and $HOME", "cat > notes.md <<EOF\nIt's $HOME\nEOF"),
+    ("git commit heredoc with apostrophe", "git commit -F - <<'EOF'\nfix: it's done\nEOF"),
+    ("git commit --file=- heredoc with apostrophe", "git commit --file=- <<'EOF'\nfix: it's done\nEOF"),
+    ("git tag -F - heredoc with apostrophe", "git tag -F - v1.0 <<'EOF'\ntag: it's done\nEOF"),
+    ("tee heredoc with apostrophe", "tee out.txt <<'EOF'\nDon't stop\nEOF"),
+    ("cat piped to tee heredoc", "cat <<'EOF' | tee out.txt\nDon't stop\nEOF"),
+    ("double-quoted heredoc with lone backtick", 'cat > notes.md <<"EOF"\nDon\'t use ` here\nEOF'),
+    ("backslash-escaped heredoc", "cat > notes.md <<\\EOF\nDon't stop\nEOF"),
+    ("strip-tab heredoc <<-", "cat <<-EOF\n\tIt's tabbed\n\tEOF"),
+    ("destructive command after quoted heredoc", "cat > notes.md <<'EOF'\nDon't stop\nEOF\ngit reset --hard"),
+    ("destructive command after plain heredoc", "cat <<'EOF'\nx\nEOF\ngit reset --hard"),
+    ("destructive command after ;", "cat <<EOF; git reset --hard\nx\nEOF"),
+    ("destructive command after &&", "cat <<EOF && git reset --hard\nx\nEOF"),
+    ("destructive command after |", "cat <<EOF | git reset --hard\nx\nEOF"),
+    ("destructive command after <<- heredoc", "cat <<-EOF\n\tIt's tabbed\n\tEOF\ngit clean -fd"),
+    ("unquoted heredoc with $(git reset --hard)", "cat <<EOF\n$(git reset --hard)\nEOF"),
+    ("unquoted heredoc with backtick git reset --hard", "cat <<EOF\n`git reset --hard`\nEOF"),
+    ("fake delimiter with leading space", "cat <<EOF\ngit reset --hard\n EOF"),
+    ("fake <<- delimiter with leading spaces", "cat <<-EOF\n  EOF\ngit reset --hard"),
+    ("backslash-newline closing delimiter", "cat <<EOF\nhello\nEO\\\nF\ngit reset --hard\nEOF"),
+    ("split $\\n( git reset", "cat <<EOF\n$\\\n(git reset --hard)\nEOF"),
+    ("split $\\n( cat .env", "cat <<EOF\n$\\\n(cat .env)\nEOF"),
+    ("path-qualified ./cat", "./cat <<EOF\ngit reset --hard\nEOF"),
+    ("path-qualified ./git commit", "./git commit -F - <<EOF\ngit reset --hard\nEOF"),
+    ("hash -p rebound cat", "hash -p /bin/b?sh cat; cat <<EOF\ngit reset --hard\nEOF"),
+    ("mkfifo reader beside tee", "mkfifo p; tcsh < p & tee p <<'EOF'\ngit reset --hard\nEOF\nwait"),
+    ("python3 heredoc", "python3 <<EOF\ngit reset --hard\nEOF"),
+    ("read x heredoc", "read x <<EOF\ngit reset --hard\nEOF"),
+]
+for label, cmd in heredoc_denies:
+    check_all_runtimes("deny", f"writer heredoc: {label}", cmd, writers, reason_parts=("odd-flow: ",))
+    check_all_runtimes("deny", f"native subagent heredoc: {label}", cmd, parents, agent_id="sub-1", reason_parts=("odd-flow: ",))
+    check_all_runtimes("allow", f"parent heredoc: {label}", cmd, parents)
+
+check_all_runtimes(
+    "deny", "writer unclosed heredoc (missing closing line)", "cat <<'EOF'\nDon't stop", writers,
+    reason_parts=("odd-flow: the writer action guard cannot parse this command",),
+)
+check_all_runtimes(
+    "deny", "native subagent unclosed heredoc (missing closing line)", "cat <<'EOF'\nDon't stop", parents,
+    agent_id="sub-1", reason_parts=("odd-flow: the writer action guard cannot parse this command",),
+)
+check_all_runtimes("allow", "parent unclosed heredoc (missing closing line)", "cat <<'EOF'\nDon't stop", parents)
+check_all_runtimes("allow", "unmarked unclosed heredoc (missing closing line)", "cat <<'EOF'\nDon't stop", "unmarked-session")
+
+for label, cmd in (
+    ("unquoted missing closing line", "cat <<EOF\nx"),
+    ("second heredoc unclosed", "cat <<'A' <<'B'\nfirst\nA\nsecond"),
+    ("heredoc without body newline", "cat <<EOF"),
+):
+    check_all_runtimes("allow", f"writer unclosed heredoc matches base ({label})", cmd, writers)
+    check_all_runtimes("allow", f"native subagent unclosed heredoc matches base ({label})", cmd, parents, agent_id="sub-1")
+    check_all_runtimes("allow", f"parent unclosed heredoc ({label})", cmd, parents)
+    check_all_runtimes("allow", f"unmarked unclosed heredoc ({label})", cmd, "unmarked-session")
+
+# 10. Non-reading secret-name mentions and /Users/Shared (#208); real reads stay denied.
+secret_mention_allows = [
+    ("echo .env >> .gitignore", "echo .env >> .gitignore"),
+    ("printf .env >> .gitignore", "printf '%s\\n' .env >> .gitignore"),
+    ("grep --exclude=.env", "grep --exclude=.env -r foo src"),
+    ("grep --exclude .env", "grep --exclude .env -r foo src"),
+    ("git check-ignore .env", "git check-ignore .env"),
+    ("git -C . check-ignore .env", "git -C . check-ignore .env"),
+    ("cat /Users/Shared/notes.txt", "cat /Users/Shared/notes.txt"),
+]
+for label, cmd in secret_mention_allows:
+    check_all_runtimes("allow", f"writer secret mention: {label}", cmd, writers)
+    check_all_runtimes("allow", f"native subagent secret mention: {label}", cmd, parents, agent_id="sub-1")
+
+secret_read_denies = [
+    ("grep X .env", "grep X .env"),
+    ("grep --exclude=.env X .env", "grep --exclude=.env X .env"),
+    ("grep --exclude-from=.env X src", "grep --exclude-from=.env X src"),
+    ("grep --include=.env -r foo src", "grep --include=.env -r foo src"),
+    ("grep -r --include=.env", "grep -r --include=.env '' ."),
+    ("grep -r --include .env", "grep -r --include .env '' ."),
+    ("rsync --include=.env", "rsync -a --include=.env --exclude='*' ./ out/"),
+    ("tar --include=.env", "tar -cf /tmp/x.tar --include=.env ."),
+    ("cp .env x", "cp .env x"),
+    ("source .env", "source .env"),
+    ("echo $(cat .env)", "echo $(cat .env)"),
+    ("echo foo < .env", "echo foo < .env"),
+    ("git check-ignore .env < .env", "git check-ignore .env < .env"),
+    ("git -C . check-ignore .env < .env", "git -C . check-ignore .env < .env"),
+    ("git --git-dir=.env check-ignore foo", "git --git-dir=.env check-ignore foo"),
+    ("cat /Users/Shared/.env", "cat /Users/Shared/.env"),
+    ("echo piped to xargs cat", "echo .env | xargs cat"),
+    ("printf piped to xargs cat", "printf .env | xargs cat"),
+    ("echo ssh key piped to xargs", "echo ~/.ssh/id_rsa | xargs cat"),
+    ("echo in substitution", "cat $(echo .env)"),
+    ("echo in backticks", "cat `echo .env`"),
+    ("echo via variable", "f=$(echo .env); cat $f"),
+    ("echo piped to bash", "echo cat .env | bash"),
+    ("eval of echo", "eval $(echo cat .env)"),
+    ("check-ignore piped to xargs", "git check-ignore .env | xargs cat"),
+    ("check-ignore of ssh key", "git check-ignore ~/.ssh/id_rsa"),
+    ("--exclude into sh -c", "sh -c 'cat \"$2\"' x --exclude .env"),
+    ("--exclude into awk ARGV", "awk 'BEGIN{while((getline l < ARGV[2])>0) print l}' --exclude .env"),
+    ("cd Shared then other home", "cd /Users/Shared && cat ../other_user_xyz/x"),
+    ("echo .env without redirect", "echo .env"),
+    ("echo .env in process substitution", "cat <(echo .env >> .gitignore)"),
+    ("check-ignore with --stdin", "git check-ignore --stdin .env"),
+    ("check-ignore with .. segment", "git check-ignore ../.env"),
+    ("Shared with .. segment", "cat /Users/Shared/../Shared/notes.txt"),
+    ("git -C /Users/Shared", "git -C /Users/Shared status"),
+]
+for label, cmd in secret_read_denies:
+    check_all_runtimes("deny", f"writer secret read: {label}", cmd, writers)
+    check_all_runtimes("deny", f"native subagent secret read: {label}", cmd, parents, agent_id="sub-1")
+
+powershell_secret_mention_allows = [
+    ("echo .env >> .gitignore", "echo .env >> .gitignore"),
+    ("git check-ignore .env", "git check-ignore .env"),
+]
+for label, cmd in powershell_secret_mention_allows:
+    check_bash("allow", f"writer powershell secret mention: {label}", cmd, writers["claude"], tool="PowerShell")
+    check_bash("allow", f"native subagent powershell secret mention: {label}", cmd, parents["claude"], agent_id="sub-1", tool="PowerShell")
+
+powershell_secret_read_denies = [
+    ("echo .env | % { Get-Content $_ }", "echo .env | % { Get-Content $_ }"),
+    ("Write-Output .env | % { Get-Content $_ }", "Write-Output .env | % { Get-Content $_ }"),
+    ("git check-ignore .env | % { gc $_ }", "git check-ignore .env | % { gc $_ }"),
+]
+for label, cmd in powershell_secret_read_denies:
+    check_bash("deny", f"writer powershell secret read: {label}", cmd, writers["claude"], tool="PowerShell")
+    check_bash("deny", f"native subagent powershell secret read: {label}", cmd, parents["claude"], agent_id="sub-1", tool="PowerShell")
+
+# 11. Non-destructive git checkout -b, switch -c, restore --staged (#208); destructive forms stay denied.
+git_nondestructive_allows = [
+    ("git checkout -b feat", "git checkout -b feat"),
+    ("git checkout -b feat main", "git checkout -b feat main"),
+    ("git switch -c feat", "git switch -c feat"),
+    ("git switch -c feat main", "git switch -c feat main"),
+    ("git restore --staged src/app.py", "git restore --staged src/app.py"),
+    ("git restore -S src/app.py", "git restore -S src/app.py"),
+]
+for label, cmd in git_nondestructive_allows:
+    check_all_runtimes("allow", f"writer git: {label}", cmd, writers)
+    check_all_runtimes("allow", f"native subagent git: {label}", cmd, parents, agent_id="sub-1")
+
+git_destructive_denies = [
+    ("git checkout -B feat", "git checkout -B feat"),
+    ("git checkout -b x -- src/app.py", "git checkout -b x -- src/app.py"),
+    ("git checkout HEAD -- src/app.py", "git checkout HEAD -- src/app.py"),
+    ("git switch -C feat", "git switch -C feat"),
+    ("git switch -c x -- src/app.py", "git switch -c x -- src/app.py"),
+    ("git switch --discard-changes main", "git switch --discard-changes main"),
+    ("git restore --staged --worktree src/app.py", "git restore --staged --worktree src/app.py"),
+    ("git restore -SW src/app.py", "git restore -SW src/app.py"),
+]
+for label, cmd in git_destructive_denies:
+    check_all_runtimes("deny", f"writer git destructive: {label}", cmd, writers)
+    check_all_runtimes("deny", f"native subagent git destructive: {label}", cmd, parents, agent_id="sub-1")
+
+# 12. Verification grants inside code fences, one - / * bullet, or one pair of backticks (#208).
+formatted_verification = (
+    "```sh",
+    "git reset --hard",
+    "```",
+    "- npm install",
+    "* prettier --write .",
+    "`alembic upgrade head`",
+    "- `cargo add serde`",
+    "``git clean -fd``",
+    "- - uv add pytest",
+)
+formatted_writers = {
+    "claude": worker("w-fmt-claude", surfaces=("src/app.py",), verification=formatted_verification),
+    "codex": worker("w-fmt-codex", surfaces=("src/app.py",), verification=formatted_verification, runtime="codex"),
+    "antigravity": worker(
+        "w-fmt-agy", surfaces=("src/app.py",), verification=formatted_verification,
+        runtime="antigravity", prefix="You are working inside Orca, a multi-agent IDE.\n",
+    ),
+}
+for label, cmd in (
+    ("fenced git reset --hard", "git reset --hard"),
+    ("dash bullet npm install", "npm install"),
+    ("star bullet prettier --write .", "prettier --write ."),
+    ("backticked alembic upgrade head", "alembic upgrade head"),
+    ("bullet+backtick cargo add serde", "cargo add serde"),
+):
+    check_all_runtimes("allow", f"formatted verification: {label}", cmd, formatted_writers)
+
+for label, cmd in (
+    ("double-backticked grant does not strip twice", "git clean -fd"),
+    ("double-bullet grant does not strip twice", "uv add pytest"),
+    ("fenced grant is not prefix-matched", "git reset --hard HEAD"),
+):
+    check_all_runtimes("deny", f"formatted verification boundary: {label}", cmd, formatted_writers)
+
+fenced_heading_writer = worker(
+    "w-fenced-heading",
+    surfaces=("src/app.py",),
+    prefix="# Role: write\n\nTask\n\n```markdown\n## Verification\ngit clean -fd\n```\n\n",
+)
+check_bash("deny", "fenced ## Verification heading grants nothing", "git clean -fd", fenced_heading_writer)
+
+unclosed_fence_writer = worker(
+    "w-unclosed-fence",
+    surfaces=("src/app.py",),
+    verification=("```sh", "npm install", "## Notes", "git clean -fd"),
+)
+check_all_runtimes("deny", "unclosed verification fence grants nothing (body)", "npm install", {
+    "claude": unclosed_fence_writer,
+    "codex": worker("w-unclosed-fence-codex", surfaces=("src/app.py",), verification=("```sh", "npm install", "## Notes", "git clean -fd"), runtime="codex"),
+    "antigravity": worker("w-unclosed-fence-agy", surfaces=("src/app.py",), verification=("```sh", "npm install", "## Notes", "git clean -fd"), runtime="antigravity", prefix="You are working inside Orca, a multi-agent IDE.\n"),
+})
+check_bash("deny", "unclosed verification fence grants nothing past heading", "git clean -fd", unclosed_fence_writer)
+
+# 13. Arithmetic << inside $(( )), (( )), and for (( ; ; )) is shift, not heredoc (B2/B3).
+for label, cmd in (
+    ("echo $((1<<2))", "echo $((1<<2))"),
+    ("x=$((1 << 3)); echo $x", "x=$((1 << 3)); echo $x"),
+    ("((x = 1 << 3))", "((x = 1 << 3))"),
+    ("(( (1 << 2) + (3 << 1) ))", "(( (1 << 2) + (3 << 1) ))"),
+    ("for ((i=0; i<<2; i++))", "for ((i=0; i<<2; i++)); do :; done"),
+):
+    check_all_runtimes("allow", f"writer arithmetic shift: {label}", cmd, writers)
+    check_all_runtimes("allow", f"native subagent arithmetic shift: {label}", cmd, parents, agent_id="sub-1")
+
+for label, cmd in (
+    ("((x=1<<EOF))", "((x=1<<EOF))\ngit reset --hard\nEOF"),
+    ("for ((;i<<EOF;))", "for ((i=0;i<<EOF;i++)); do :; done\ngit reset --hard\nEOF"),
+    ("echo $((1<<EOF))", "echo $((1<<EOF))\ngit reset --hard\nEOF"),
+    ("ambiguous $((1<<EOF) )", "echo $((1<<EOF) )\ngit reset --hard\nEOF"),
+    ("ambiguous ((x=1<<EOF); echo ok)", "((x=1<<EOF); echo ok)\ngit reset --hard\nEOF"),
+):
+    check_all_runtimes("deny", f"writer arithmetic shift hides nothing: {label}", cmd, writers, reason_parts=("odd-flow: ",))
+    check_all_runtimes("deny", f"native subagent arithmetic shift hides nothing: {label}", cmd, parents, agent_id="sub-1", reason_parts=("odd-flow: ",))
+    check_all_runtimes("allow", f"parent arithmetic shift: {label}", cmd, parents)
+
+# 14. $[ ] and ${ } expansions (B3): "(" is not a subshell and "<<" is not a heredoc; $( ) / ` ` still scanned.
+for label, cmd in (
+    ("$[ (1<<EOF) ]", "echo $[ (1<<EOF) ]\ngit reset --hard\nEOF"),
+    ("$[ 2*(1<<EOF) ]", "x=$[ 2*(1<<EOF) ]\ngit reset --hard\nEOF"),
+    ("${x:(1<<EOF)}", "x=abc; echo ${x:(1<<EOF)}\ngit reset --hard\nEOF"),
+    ("${x[(1<<EOF)]}", "echo ${x[(1<<EOF)]}\ngit reset --hard\nEOF"),
+    ("${x:-(1<<EOF)}", "echo ${x:-(1<<EOF)}\ngit reset --hard\nEOF"),
+    ("$(git reset) inside $[ ]", "echo $[ $(git reset --hard) ]"),
+    ("$(git reset) inside ${ }", "echo ${x:-$(git reset --hard)}"),
+):
+    check_all_runtimes("deny", f"writer expansion paren hides nothing: {label}", cmd, writers, reason_parts=("odd-flow: ",))
+    check_all_runtimes("deny", f"native subagent expansion paren hides nothing: {label}", cmd, parents, agent_id="sub-1", reason_parts=("odd-flow: ",))
+
+for label, cmd in (
+    ("$[1+2]", "echo $[1+2]"),
+    ("${x:1:2}", "x=abc; echo ${x:1:2}"),
+    ("$[ (1<<2) ]", "echo $[ (1<<2) ]"),
+):
+    check_all_runtimes("allow", f"writer expansion arithmetic: {label}", cmd, writers)
+
+# 15. Non-qualifying arrays, assignments, let, and shell-fed heredocs behave as base (body scanned).
+array_assignment_denies = [
+    ("a[(1<<EOF)]=1", "a[(1<<EOF)]=1\ngit reset --hard\nEOF"),
+    ("a[ (1<<EOF) ]=1", "a[ (1<<EOF) ]=1\ngit reset --hard\nEOF"),
+    ("a[(1<<EOF)]+=1", "a[(1<<EOF)]+=1\ngit reset --hard\nEOF"),
+    ("a[1+(1<<EOF)]=1", "a[1+(1<<EOF)]=1\ngit reset --hard\nEOF"),
+    ("x=(1<<EOF)", "x=(1<<EOF)\ngit reset --hard\nEOF"),
+    ("x=( (1<<EOF) )", "x=( (1<<EOF) )\ngit reset --hard\nEOF"),
+    ("a+=( (1<<EOF) )", "a+=( (1<<EOF) )\ngit reset --hard\nEOF"),
+    ("let x=(1<<EOF)", "let x=(1<<EOF)\ngit reset --hard\nEOF"),
+    ("let y=2 x=(1<<EOF)", "let y=2 x=(1<<EOF)\ngit reset --hard\nEOF"),
+    ("a[(1<<EOF)]=1 true", "a[(1<<EOF)]=1 true\ngit reset --hard\nEOF"),
+    ("b=1; a[(1<<EOF)]=1", "b=1; a[(1<<EOF)]=1\ngit reset --hard\nEOF"),
+    ("echo ok && a[(1<<EOF)]=1", "echo ok && a[(1<<EOF)]=1\ngit reset --hard\nEOF"),
+]
+for label, cmd in array_assignment_denies:
+    check_all_runtimes("deny", f"writer array/assignment << hides nothing: {label}", cmd, writers)
+    check_all_runtimes("deny", f"native subagent array/assignment << hides nothing: {label}", cmd, parents, agent_id="sub-1")
+    check_all_runtimes("allow", f"parent array/assignment <<: {label}", cmd, parents)
+
+shell_fed_denies = [
+    ("sh <<EOF", "sh <<EOF\ngit reset --hard\nEOF"),
+    ("bash <<'EOF'", "bash <<'EOF'\ngit reset --hard\nEOF"),
+    ("zsh <<'EOF'", "zsh <<'EOF'\ngit reset --hard\nEOF"),
+    ("exec sh <<EOF", "exec sh <<EOF\ngit reset --hard\nEOF"),
+    ("env sh <<EOF", "env sh <<EOF\ngit reset --hard\nEOF"),
+    ("command sh <<EOF", "command sh <<EOF\ngit reset --hard\nEOF"),
+    ("nice sh <<EOF", "nice sh <<EOF\ngit reset --hard\nEOF"),
+    ("bash -s <<EOF", "bash -s <<EOF\ngit reset --hard\nEOF"),
+    ("sh /dev/stdin <<EOF", "sh /dev/stdin <<EOF\ngit reset --hard\nEOF"),
+    ("(sh) <<EOF", "(sh) <<EOF\ngit reset --hard\nEOF"),
+    ("{ sh; } <<EOF", "{ sh; } <<EOF\ngit reset --hard\nEOF"),
+    ("if true; then sh; fi <<EOF", "if true; then sh; fi <<EOF\ngit reset --hard\nEOF"),
+    ("source /dev/stdin <<EOF", "source /dev/stdin <<EOF\ngit reset --hard\nEOF"),
+    (". /dev/stdin <<EOF", ". /dev/stdin <<EOF\ngit reset --hard\nEOF"),
+    ("xargs -I{} sh -c {} <<EOF", "xargs -I{} sh -c {} <<EOF\ngit reset --hard\nEOF"),
+    ("cat <<EOF | sh", "cat <<EOF | sh\ngit reset --hard\nEOF"),
+    ("cat <<EOF | tee x | sh", "cat <<EOF | tee x | sh\ngit reset --hard\nEOF"),
+    ("cat <<EOF | xargs -I{} sh -c {}", "cat <<EOF | xargs -I{} sh -c {}\ngit reset --hard\nEOF"),
+    ("cat <<EOF | xargs -0 sh -c", "cat <<EOF | xargs -0 sh -c\ngit reset --hard\nEOF"),
+    ("cat <(cat <<EOF) | sh", "cat <(cat <<EOF\ngit reset --hard\nEOF\n) | sh"),
+    ('sh -c "$(cat <<EOF)"', 'sh -c "$(cat <<EOF\ngit reset --hard\nEOF\n)"'),
+    ('eval "$(cat <<EOF)"', 'eval "$(cat <<EOF\ngit reset --hard\nEOF\n)"'),
+    ("while read -r l; do sh -c", 'while read -r l; do sh -c "$l"; done <<EOF\ngit reset --hard\nEOF'),
+    ("bash <<'EOF' secret read", "bash <<'EOF'\ncat .env\nEOF"),
+]
+for label, cmd in shell_fed_denies:
+    check_all_runtimes("deny", f"writer shell-fed heredoc: {label}", cmd, writers)
+    check_all_runtimes("deny", f"native subagent shell-fed heredoc: {label}", cmd, parents, agent_id="sub-1")
+    check_all_runtimes("allow", f"parent shell-fed heredoc: {label}", cmd, parents)
 
 for expected, (total, failed) in counts.items():
     print(f"{expected} cases: {total}, failed: {failed}")

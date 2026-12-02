@@ -863,6 +863,8 @@ def powershell_launches(command, *, scan):
 def launch_spec(verb, args):
     """Find the spec-or-task option, or return None for a help request."""
     selected = None
+    has_retry_of = False
+    retry_empty = False
     i = 0
     while i < len(args):
         word, dynamic = args[i]
@@ -879,10 +881,24 @@ def launch_spec(verb, args):
                 raise LaunchError(f"cannot parse {verb} arguments: {key} needs a value")
             value, dynamic = args[i]
             i += 1
+        if key == "--retry-of":
+            has_retry_of = True
+            retry_empty |= not value
         if key in SPEC_FLAGS:
             if selected is not None or not value:
                 raise LaunchError(f"cannot parse {verb} arguments: expected exactly one non-empty spec or task option")
             selected = key, value, dynamic
+    if has_retry_of:
+        if verb != "worker-start":
+            raise LaunchError(f"cannot parse {verb} arguments: --retry-of is only valid on worker-start")
+        if selected is None:
+            raise LaunchError(
+                f"cannot parse {verb} arguments: --retry-of requires --task; add --task <task_id> naming the failed Task"
+            )
+        if selected[0] != "--task":
+            raise LaunchError(f"cannot parse {verb} arguments: --retry-of cannot be combined with {selected[0]}")
+        if retry_empty:
+            raise LaunchError(f"cannot parse {verb} arguments: --retry-of needs a non-empty value")
     if selected is None or (selected[0] == "--task" and verb != "worker-start"):
         raise LaunchError(f"cannot parse {verb} arguments: expected a spec file or inline spec")
     return selected
@@ -1447,6 +1463,10 @@ JS_PACKAGE_MANAGERS = {"npm", "pnpm", "yarn", "bun"}
 JS_INSTALL_SUBCOMMANDS = {"install", "i", "add", "ci"}
 ENV_EXEMPT_SUFFIXES = {"example", "sample", "template"}
 SECRET_BASENAMES = {".netrc", ".npmrc", ".pypirc", "id_rsa", "id_ed25519"}
+NON_READING_COMMANDS = {"echo", "printf"}
+STDOUT_FILE_REDIRECTS = {">", "1>", ">>", "1>>"}
+EXCLUDE_FLAGS = {"--exclude", "--exclude-dir", "--extend-exclude", "--force-exclude"}
+EXCLUDE_FLAG_COMMANDS = {"grep", "egrep", "fgrep", "rg", "rsync", "tar", "diff", "ruff", "black", "zip"}
 OTHER_HOME_RE = re.compile(r"^/(?:users|home)/([^/]+)(?:/|$)", re.IGNORECASE)
 OTHER_TILDE_RE = re.compile(r"^~([^/\\+-][^/\\]*)(?:/|$)")
 PYTHON_PROGRAM_RE = re.compile(r"^(?:python(?:\d+(?:\.\d+)*)?|py)$", re.IGNORECASE)
@@ -1512,22 +1532,49 @@ def writer_action_reason(what):
 
 
 def verification_commands(prompt):
-    """Extract whitespace-normalized lines under ## Verification outside code fences."""
+    """Extract whitespace-normalized lines under ## Verification, including fenced, bulleted, or backticked lines."""
     if not isinstance(prompt, str):
         return []
     surface = load_surface()
-    lines = list(surface.outside_fences(prompt, []))
+    raw_lines = prompt.splitlines()
+    fence = None
+    fence_start = None
+    in_fence = [False] * len(raw_lines)
+    outside = list(raw_lines)
+    for i, line in enumerate(raw_lines):
+        match = surface.FENCE.match(line)
+        if fence:
+            outside[i] = ""
+            if match and match[1].startswith(fence) and not match[2].strip():
+                fence = None
+                fence_start = None
+            else:
+                in_fence[i] = True
+        elif match and (match[1][0] == "~" or "`" not in match[2]):
+            fence = match[1]
+            fence_start = i
+            outside[i] = ""
+    if fence is not None:
+        for i in range(fence_start, len(raw_lines)):
+            in_fence[i] = False
+
     commands = []
     in_section = False
-    for i, line in enumerate(lines):
+    for i, line in enumerate(outside):
         if line.strip() == "## Verification" or surface.ATX_HEADING.match(line) or (
-            line.strip() and i + 1 < len(lines) and surface.SETEXT_UNDERLINE.fullmatch(lines[i + 1])
+            line.strip() and i + 1 < len(outside) and surface.SETEXT_UNDERLINE.fullmatch(outside[i + 1])
         ):
             in_section = line.strip() == "## Verification"
             continue
         if not in_section:
             continue
-        normalized = " ".join(line.split())
+        if in_fence[i]:
+            entry = raw_lines[i]
+        else:
+            entry = re.sub(r"^[-*][ \t]+", "", line.lstrip()).strip()
+            if len(entry) >= 2 and entry.startswith("`") and entry.endswith("`"):
+                entry = entry[1:-1].strip()
+        normalized = " ".join(entry.split())
         if normalized:
             commands.append(normalized)
     return sorted(set(commands))
@@ -1637,7 +1684,7 @@ def unsupported_char_error(ch):
     )
 
 
-def read_posix_word_and_subs(command, pos, current_dir, dir_stack, *, strict=False):
+def read_posix_word_and_subs(command, pos, current_dir, dir_stack, *, strict=False, with_context=False):
     """Read one POSIX shell word and yield simple commands inside its substitutions."""
     parts = []
     substitution_part = '"$"'
@@ -1646,7 +1693,7 @@ def read_posix_word_and_subs(command, pos, current_dir, dir_stack, *, strict=Fal
         if fragment[0] == "$(":
             end = yield from iter_posix_simple_commands(
                 command, pos, substitution=True, initial_dir=current_dir,
-                initial_stack=list(dir_stack), strict=strict,
+                initial_stack=list(dir_stack), strict=strict, top_level=False, with_context=with_context,
             )
             if end is None:
                 return None, pos
@@ -1660,7 +1707,7 @@ def read_posix_word_and_subs(command, pos, current_dir, dir_stack, *, strict=Fal
             inner = re.sub(r"\\([$`\\\n])", lambda m: m[1].replace("\n", ""), body[1])
             yield from iter_posix_simple_commands(
                 inner, 0, substitution=False, initial_dir=current_dir,
-                initial_stack=list(dir_stack), strict=strict,
+                initial_stack=list(dir_stack), strict=strict, top_level=False, with_context=with_context,
             )
             pos = body.end()
             parts.append(substitution_part)
@@ -1674,7 +1721,7 @@ def read_posix_word_and_subs(command, pos, current_dir, dir_stack, *, strict=Fal
             if quoted[0] == "$(":
                 end = yield from iter_posix_simple_commands(
                     command, pos, substitution=True, initial_dir=current_dir,
-                    initial_stack=list(dir_stack), strict=strict,
+                    initial_stack=list(dir_stack), strict=strict, top_level=False, with_context=with_context,
                 )
                 if end is None:
                     return None, pos
@@ -1687,7 +1734,7 @@ def read_posix_word_and_subs(command, pos, current_dir, dir_stack, *, strict=Fal
                 inner = re.sub(r'\\([$`"\\\n])', lambda m: m[1].replace("\n", ""), body[1])
                 yield from iter_posix_simple_commands(
                     inner, 0, substitution=False, initial_dir=current_dir,
-                    initial_stack=list(dir_stack), strict=strict,
+                    initial_stack=list(dir_stack), strict=strict, top_level=False, with_context=with_context,
                 )
                 pos = body.end()
                 parts.append("$")
@@ -1702,6 +1749,7 @@ def read_posix_word_and_subs(command, pos, current_dir, dir_stack, *, strict=Fal
 
 def iter_posix_simple_commands(
     command, pos=0, *, substitution=False, initial_dir=None, initial_stack=(), strict=False,
+    top_level=True, with_context=False,
 ):
     """Yield (words, raw_words, redirects, normalized, effective_dir) for each POSIX simple command."""
     words = []
@@ -1721,7 +1769,14 @@ def iter_posix_simple_commands(
         nonlocal current_dir
         if words or redirects:
             normalized = " ".join("".join(segment_parts).split())
-            yield list(words), list(raw_words), list(redirects), normalized, current_dir
+            if with_context:
+                yield (
+                    list(words), list(raw_words), list(redirects), normalized, current_dir,
+                    top_level and not substitution and not paren_stack,
+                    op in {"|", "|&"},
+                )
+            else:
+                yield list(words), list(raw_words), list(redirects), normalized, current_dir
             if words and op not in {"|", "|&"}:
                 current_dir = update_directory_state(words, raw_words, current_dir, dir_stack, posix=True)
 
@@ -1758,7 +1813,7 @@ def iter_posix_simple_commands(
             segment_parts.append(value)
         elif kind == "word":
             word, pos = yield from read_posix_word_and_subs(
-                command, token.start(), current_dir, dir_stack, strict=strict,
+                command, token.start(), current_dir, dir_stack, strict=strict, with_context=with_context,
             )
             if word is None:
                 if strict:
@@ -1843,7 +1898,7 @@ def iter_posix_simple_commands(
     return pos if substitution else None
 
 
-def iter_powershell_simple_commands(command, initial_dir, *, strict=False):
+def iter_powershell_simple_commands(command, initial_dir, *, strict=False, with_context=False):
     """Yield (words, raw_words, redirects, normalized, effective_dir) for PowerShell statements."""
     ps_token = re.compile(
         r"(?P<space>[ \t]+)|(?P<comment><#[\s\S]*?#>|#[^\r\n]*)|"
@@ -1860,14 +1915,26 @@ def iter_powershell_simple_commands(command, initial_dir, *, strict=False):
     current_dir = initial_dir
     dir_stack = []
     pos = 0
+    nest_depth = 0
+    stmt_top_level = True
 
     def emit(sep=None):
-        nonlocal current_dir
+        nonlocal current_dir, stmt_top_level
         if words or redirects:
             normalized = " ".join("".join(segment_parts).split())
-            yield list(words), list(raw_words), list(redirects), normalized, current_dir
+            if with_context:
+                piped_out = sep == "|" or (
+                    sep is not None and "\n" in sep and bool(re.match(LEADING_PIPE, command[pos:]))
+                )
+                yield (
+                    list(words), list(raw_words), list(redirects), normalized, current_dir,
+                    stmt_top_level, piped_out,
+                )
+            else:
+                yield list(words), list(raw_words), list(redirects), normalized, current_dir
             if words and sep != "|":
                 current_dir = update_directory_state(words, raw_words, current_dir, dir_stack, posix=False)
+            stmt_top_level = nest_depth == 0
 
     while pos < len(command):
         match = ps_token.match(command, pos)
@@ -1892,7 +1959,10 @@ def iter_powershell_simple_commands(command, initial_dir, *, strict=False):
             redirects.clear()
             segment_parts.clear()
             redirect_op = None
+            stmt_top_level = nest_depth == 0
         else:
+            if not words and not redirects:
+                stmt_top_level = nest_depth == 0
             segment_parts.append(raw)
             if kind == "single":
                 value, dynamic = raw[1:-1].replace("''", "'"), False
@@ -1903,6 +1973,7 @@ def iter_powershell_simple_commands(command, initial_dir, *, strict=False):
             else:
                 dynamic = any(ch in raw for ch in "$`*?[")
                 value = raw
+                nest_depth = max(0, nest_depth + raw.count("(") + raw.count("{") - raw.count(")") - raw.count("}"))
             if redirect_op is not None:
                 redirects.append((redirect_op, value, dynamic))
                 redirect_op = None
@@ -1923,11 +1994,12 @@ def is_in_workspace(directory, root):
     return any(workspace_spelling(candidate, root).is_relative_to(root) for candidate in candidates)
 
 
-def env_wrapper_dir(words, raw_words, base_dir, *, posix):
-    """Apply any env -C/--chdir option in command wrappers, returning (resolved_dir, is_known)."""
+def _parse_env_wrapper(words, raw_words, base_dir, *, posix):
+    """Apply env -C/--chdir wrappers, returning (resolved_dir, dir_targets)."""
     start = 0
     shell_assignment, env_assignment = posix, False
     effective = base_dir
+    dir_targets = []
     while start < len(words):
         if posix:
             start = posix_prefix_end(raw_words, start)
@@ -1966,11 +2038,17 @@ def env_wrapper_dir(words, raw_words, base_dir, *, posix):
                 else:
                     val, val_dyn = "", True
             if wrapper == "env" and opt_key in {"-C", "--chdir"}:
+                dir_targets.append((val, val_dyn))
                 effective = resolve_dir_token(val, val_dyn, effective)
         if wrapper == "timeout":
             start += 1
         shell_assignment, env_assignment = False, wrapper == "env"
-    return effective
+    return effective, dir_targets
+
+
+def env_wrapper_dir(words, raw_words, base_dir, *, posix):
+    """Apply any env -C/--chdir option in command wrappers, returning resolved_dir."""
+    return _parse_env_wrapper(words, raw_words, base_dir, posix=posix)[0]
 
 
 def path_inside_any(norm_str, bases):
@@ -2002,7 +2080,7 @@ def path_inside_any(norm_str, bases):
     return False
 
 
-def is_secret_candidate(candidate, dynamic, current_dir, root, granted_files, current_user):
+def is_secret_candidate(candidate, dynamic, current_dir, root, granted_files, current_user, *, allow_shared=True):
     """Return True if candidate names a secret file/directory not granted by exact surface."""
     if not candidate:
         return False
@@ -2037,7 +2115,17 @@ def is_secret_candidate(candidate, dynamic, current_dir, root, granted_files, cu
         if not path_inside_any(norm_slash, (home, root)):
             if match := OTHER_HOME_RE.match(norm_slash):
                 user = match.group(1)
-                if current_user is None or user.casefold() != current_user.casefold():
+                shared_ok = (
+                    allow_shared
+                    and not dynamic
+                    and ".." not in slash.split("/")
+                    and norm_slash[:7].casefold() == "/users/"
+                    and user.casefold() == "shared"
+                )
+                if (
+                    (current_user is None or user.casefold() != current_user.casefold())
+                    and not shared_ok
+                ):
                     other_home = True
     elif slash.startswith("~/") and home is not None:
         expanded = posixpath.normpath(f"{home.as_posix()}/{slash[2:]}")
@@ -2069,19 +2157,101 @@ def is_secret_candidate(candidate, dynamic, current_dir, root, granted_files, cu
     return True
 
 
-def secret_read_denial(words, start, redirects, current_dir, root, granted_files, current_user):
-    candidates = []
-    for word, dynamic in words[start + 1:]:
-        candidates.append((word, dynamic))
-        if word.startswith("-") and "=" in word:
-            _, _, val = word.partition("=")
-            if val:
-                candidates.append((val, dynamic))
+def is_safe_workspace_relative_name(word, dynamic):
+    """Return True for a literal workspace-relative path with no leading /, ~, drive, or .. segment."""
+    if dynamic or not word:
+        return False
+    slash = word.replace("\\", "/")
+    if slash.startswith(("/", "~")):
+        return False
+    if PureWindowsPath(word).drive or PureWindowsPath(word).is_absolute():
+        return False
+    return ".." not in slash.split("/")
+
+
+def safe_check_ignore_indices(arg_words, sub_args):
+    """Return arg_words indices of safe workspace-relative git check-ignore arguments."""
+    prefix_len = len(arg_words) - len(sub_args)
+    after_double_dash = False
+    for word, _ in sub_args:
+        if not after_double_dash:
+            if word == "--":
+                after_double_dash = True
+                continue
+            if word.casefold() == "--stdin":
+                return set()
+    safe = set()
+    after_double_dash = False
+    for idx, (word, dynamic) in enumerate(sub_args):
+        if not after_double_dash and word == "--":
+            after_double_dash = True
+            continue
+        if not after_double_dash and word.startswith("-"):
+            if "=" not in word:
+                safe.add(prefix_len + idx)
+            continue
+        if is_safe_workspace_relative_name(word, dynamic):
+            safe.add(prefix_len + idx)
+    return safe
+
+
+def secret_read_denial(
+    words, start, redirects, current_dir, root, granted_files, current_user,
+    *, top_level=False, piped_out=False, dir_targets=(),
+):
+    candidates = [(target, dynamic, False) for target, dynamic in dir_targets]
+    prog = program_name(words[start][0]) if start < len(words) else ""
+    arg_words = words[start + 1:]
+    has_stdout_file_redirect = any(
+        op in STDOUT_FILE_REDIRECTS and target and not dynamic
+        and target not in {"/dev/stdout", "/dev/fd/1"}
+        for op, target, dynamic in redirects
+    )
+    if prog in NON_READING_COMMANDS and top_level and not piped_out and has_stdout_file_redirect:
+        arg_words = []
+    check_ignore_safe_args = set()
+    if prog == "git":
+        in_ws, sub, sub_args = git_command_in_workspace(arg_words, current_dir, root)
+        if sub == "check-ignore" and in_ws and top_level and not piped_out:
+            check_ignore_safe_args = safe_check_ignore_indices(arg_words, sub_args)
+
+    allow_exclude_flags = prog in EXCLUDE_FLAG_COMMANDS
+    dir_change_cmd = prog in DIRECTORY_CHANGES
+    i = 0
+    after_double_dash = False
+    while i < len(arg_words):
+        word, dynamic = arg_words[i]
+        if i in check_ignore_safe_args:
+            i += 1
+            continue
+        if not after_double_dash:
+            if word == "--":
+                after_double_dash = True
+                i += 1
+                continue
+            key, eq, val = word.partition("=")
+            if allow_exclude_flags and key.casefold() in EXCLUDE_FLAGS:
+                i += 1 if eq else 2
+                continue
+            if not dir_change_cmd and word in {"-C", "--chdir"}:
+                if i + 1 < len(arg_words):
+                    next_word, next_dyn = arg_words[i + 1]
+                    candidates.append((next_word, next_dyn, False))
+                    i += 2
+                    continue
+            if word.startswith("-C") and len(word) > 2:
+                candidates.append((word[2:], dynamic, False))
+            if word.startswith("-") and eq and val:
+                candidates.append((val, dynamic, not dir_change_cmd and key not in {"-C", "--chdir"}))
+        candidates.append((word, dynamic, not dir_change_cmd))
+        i += 1
     for op, target, dynamic in redirects:
         if op in {"<", "0<", "<>"} or (op.endswith("<") and not op.endswith(("<<", "<<<"))):
-            candidates.append((target, dynamic))
-    for cand, dynamic in candidates:
-        if is_secret_candidate(cand, dynamic, current_dir, root, granted_files, current_user):
+            candidates.append((target, dynamic, True))
+    for cand, dynamic, allow_shared in candidates:
+        if is_secret_candidate(
+            cand, dynamic, current_dir, root, granted_files, current_user, allow_shared=allow_shared,
+        ):
             return writer_action_reason(f"secret read ({cand})")
     return None
 
@@ -2246,11 +2416,102 @@ def unwrap_runner(prog, args, effective_dir):
     return prog, args, effective_dir
 
 
+def is_safe_git_branch_create(sub_args, short_flag, long_flag=None):
+    """Allow git checkout -b <new> [<start>] and git switch -c <new> [<start>] without destructive flags."""
+    saw_create = False
+    positionals = 0
+    safe_flags = {
+        short_flag, "-q", "--quiet", "-t", "--track", "--no-track",
+        "-l", "--guess", "--no-guess", "--progress", "--no-progress",
+    }
+    if long_flag:
+        safe_flags.add(long_flag)
+    for word, _ in sub_args:
+        if word == "--":
+            return False
+        if word.startswith("-"):
+            if word == short_flag:
+                saw_create = True
+                continue
+            if word.startswith(short_flag) and len(word) > 2:
+                saw_create = True
+                positionals += 1
+                continue
+            if long_flag and word.startswith(long_flag + "="):
+                saw_create = True
+                positionals += 1
+                continue
+            if word in safe_flags:
+                if word == long_flag:
+                    saw_create = True
+                continue
+            return False
+        positionals += 1
+    return saw_create and 1 <= positionals <= 2
+
+
+def is_safe_git_restore_staged(sub_args):
+    """Allow git restore --staged/-S <paths> when --worktree/-W and destructive flags are absent."""
+    staged = False
+    has_path = False
+    has_pathspec_file = False
+    safe_long = {
+        "--quiet", "--progress", "--no-progress", "--ignore-unmerged",
+        "--ignore-skip-worktree-bits", "--overlay", "--no-overlay", "--pathspec-file-nul",
+    }
+    value_long = {"--source", "--pathspec-from-file"}
+    i = 0
+    after_double_dash = False
+    while i < len(sub_args):
+        word, _ = sub_args[i]
+        if after_double_dash:
+            has_path = True
+            i += 1
+            continue
+        if word == "--":
+            after_double_dash = True
+            i += 1
+            continue
+        if word.startswith("--"):
+            key, eq, _ = word.partition("=")
+            if key == "--staged":
+                staged = True
+            elif key == "--worktree":
+                return False
+            elif key in value_long:
+                if key == "--pathspec-from-file":
+                    has_pathspec_file = True
+                if not eq:
+                    i += 1
+            elif key not in safe_long:
+                return False
+        elif word.startswith("-") and len(word) > 1:
+            for idx, ch in enumerate(word[1:], 2):
+                if ch == "S":
+                    staged = True
+                elif ch == "s":
+                    if not word[idx:]:
+                        i += 1
+                    break
+                elif ch != "q":
+                    return False
+        else:
+            has_path = True
+        i += 1
+    return staged and (has_path or has_pathspec_file)
+
+
 def writer_workspace_command_denial(prog, args, effective_dir, root):
     """Check destructive git, installs, migrations, and repo-wide formatters inside workspace."""
     if prog == "git":
         in_ws, sub, sub_args = git_command_in_workspace(args, effective_dir, root)
         if not in_ws or not sub:
+            return None
+        if sub == "checkout" and is_safe_git_branch_create(sub_args, "-b"):
+            return None
+        if sub == "switch" and is_safe_git_branch_create(sub_args, "-c", "--create"):
+            return None
+        if sub == "restore" and is_safe_git_restore_staged(sub_args):
             return None
         if sub in DESTRUCTIVE_GIT_SUBCOMMANDS:
             return writer_action_reason(f"destructive git (git {sub})")
@@ -2445,18 +2706,21 @@ def writer_action_denial(payload, command, *, powershell):
         current_user = current_username()
         posix = not powershell
         iterator = (
-            iter_powershell_simple_commands(command, cwd, strict=True)
-            if powershell else iter_posix_simple_commands(command, initial_dir=cwd, strict=True)
+            iter_powershell_simple_commands(command, cwd, strict=True, with_context=True)
+            if powershell else iter_posix_simple_commands(command, initial_dir=cwd, strict=True, with_context=True)
         )
-        for words, raw_words, redirects, normalized, cmd_dir in iterator:
+        for words, raw_words, redirects, normalized, cmd_dir, top_level, piped_out in iterator:
             if normalized in granted_commands:
                 continue
             start, _, _ = command_start(words, posix=posix, raw_words=raw_words)
-            if reason := secret_read_denial(words, start, redirects, cmd_dir, root, granted_files, current_user):
+            effective_dir, dir_targets = _parse_env_wrapper(words, raw_words, cmd_dir, posix=posix)
+            if reason := secret_read_denial(
+                words, start, redirects, cmd_dir, root, granted_files, current_user,
+                top_level=top_level, piped_out=piped_out, dir_targets=dir_targets,
+            ):
                 return reason
             if start >= len(words):
                 continue
-            effective_dir = env_wrapper_dir(words, raw_words, cmd_dir, posix=posix)
             prog = program_name(words[start][0])
             if reason := writer_workspace_command_denial(prog, words[start + 1:], effective_dir, root):
                 return reason
@@ -2676,8 +2940,11 @@ def denial_reason(payload, *, read_launches=bash_launches):
                     raise LaunchError(f"{LAUNCH_ARGUMENTS_ERROR}: keep launch verbs out of quoted text "
                                       "in the same command, or run the launch as its own plain command")
             except LaunchError as exc:
-                hint = f" {PARSE_HINT}" if str(exc).startswith("cannot parse the orchestration launch") else ""
-                return f"{exc}.{hint} Pass a readable file with a literal spec path to --spec-file, and fix the spec before launching."
+                msg = str(exc)
+                if "--retry-of" in msg:
+                    return f"{msg}."
+                hint = f" {PARSE_HINT}" if msg.startswith("cannot parse the orchestration launch") else ""
+                return f"{msg}.{hint} Pass a readable file with a literal spec path to --spec-file, and fix the spec before launching."
             except Exception:
                 writer_launches = 0
                 if launches or RAW_LAUNCH.search(command):

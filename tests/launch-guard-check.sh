@@ -1414,6 +1414,81 @@ class LaunchGuardCheck(unittest.TestCase):
             with self.subTest(reader=reader, runtime=options["runtime"]):
                 self.deny(reader, command, nested_hint, **options)
 
+    def test_worker_start_retry_of_206(self):
+        bash_runtimes = linux_runtimes + (("win32", {"runtime": "claude"}),)
+        retry_hint = "add --task <task_id> naming the failed Task"
+        for reader, options in all_runtimes:
+            for command in (
+                "orca orchestration worker-start --task task_x --retry-of ctx_x --terminal term_x",
+                "orca orchestration worker-start --retry-of ctx_x --task task_x --terminal term_x",
+                "orca orchestration worker-start --task task_x --retry-of ctx_x --agent claude --worktree wt_x",
+                "orca orchestration worker-start --task task_x --retry-of=ctx_x --terminal term_x --json",
+                "orca orchestration --json worker-start --retry-of ctx_x --task task_x --terminal term_x",
+                "orca orchestration worker-start --task task_x --terminal term_x",
+                "orca orchestration task-create --retry-of ctx_x --help",
+            ):
+                with self.subTest(allow=command, reader=reader, runtime=options["runtime"]):
+                    self.allow(reader, command, **options)
+            for command, hint in (
+                ("orca orchestration worker-start --retry-of ctx_x --terminal term_x", retry_hint),
+                ("orca orchestration worker-start --retry-of=ctx_x --terminal term_x --json", retry_hint),
+                ("orca orchestration --json worker-start --retry-of ctx_x --terminal term_x", retry_hint),
+                ("orca orchestration worker-start --retry-of= --terminal term_x", retry_hint),
+                ("orca orchestration worker-start --retry-of ctx_x --spec-file valid.md",
+                 "--retry-of cannot be combined with --spec-file"),
+                ("orca orchestration worker-start --spec-file valid.md --retry-of ctx_x",
+                 "--retry-of cannot be combined with --spec-file"),
+                ("orca orchestration worker-start --retry-of ctx_x --spec '# Role: explore'",
+                 "--retry-of cannot be combined with --spec"),
+                ("orca orchestration task-create --retry-of ctx_x --task-title 'T1 write: example'",
+                 "--retry-of is only valid on worker-start"),
+                ("orca orchestration task-create --retry-of ctx_x --spec-file valid.md",
+                 "--retry-of is only valid on worker-start"),
+                ("orca orchestration task-create --task task_x --task-title 'T1 write: example'",
+                 "expected a spec file or inline spec"),
+                ("orca orchestration worker-start --retry-of", "--retry-of needs a value"),
+                ("orca orchestration worker-start --retry-of --terminal term_x", "--retry-of needs a value"),
+                ("orca orchestration worker-start --task task_x --retry-of= --terminal term_x",
+                 "--retry-of needs a non-empty value"),
+            ):
+                with self.subTest(deny=command, reader=reader, runtime=options["runtime"]):
+                    output = self.decision(reader, command, **options)
+                    self.assertEqual(output["decision"], "deny", output)
+                    self.assertIn(hint, output["reason"])
+                    if "--retry-of" in command:
+                        self.assertNotIn("Pass a readable file with a literal spec path to --spec-file", output["reason"])
+        for reader, options in bash_runtimes:
+            for command in (
+                "orca orchestration worker-start --task task_x --retry-of $d --terminal term_x",
+                "orca orchestration worker-start --task $d --terminal term_x",
+            ):
+                with self.subTest(bash_dynamic_allow=command, reader=reader, runtime=options["runtime"]):
+                    self.allow(reader, command, **options)
+            for command, hint in (
+                ("orca orchestration worker-start --retry-of '' --terminal term_x", retry_hint),
+                ("orca orchestration worker-start --retry-of $d --terminal term_x", retry_hint),
+                ("orca orchestration worker-start --task task_x --retry-of '' --terminal term_x",
+                 "--retry-of needs a non-empty value"),
+                ("orca orchestration worker-start --retry-of $d --spec-file valid.md",
+                 "--retry-of cannot be combined with --spec-file"),
+            ):
+                with self.subTest(bash_deny=command, reader=reader, runtime=options["runtime"]):
+                    output = self.decision(reader, command, **options)
+                    self.assertEqual(output["decision"], "deny", output)
+                    self.assertIn(hint, output["reason"])
+                    self.assertNotIn("Pass a readable file with a literal spec path to --spec-file", output["reason"])
+        for reader, options in windows_runtimes:
+            for command in (
+                "orca orchestration worker-start --retry-of '' --terminal term_x",
+                "orca orchestration worker-start --retry-of $d --terminal term_x",
+                "orca orchestration worker-start --task task_x --retry-of $d --terminal term_x",
+                'orca orchestration worker-start --retry-of "$d" --terminal term_x',
+                "orca orchestration worker-start --task $d --terminal term_x",
+                'orca orchestration worker-start --task "$d" --terminal term_x',
+            ):
+                with self.subTest(ps_deny=command, runtime=options["runtime"]):
+                    self.deny(reader, command, "keep launch verbs out of the line", **options)
+
 
 unittest.main(verbosity=2)
 PY
