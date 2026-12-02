@@ -220,6 +220,43 @@ expect "resolve: orca terminal field" '"orca_terminal": "term_abc"' "$out" 0 $ec
 ARGS="resolve verify --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1); ec=$?
 expect "resolve: no orca terminal, launch unchanged" '"launch": "worker-start", "terminal_command": null, "orca_terminal": null' "$out" 0 $ec
 
+ARGS="show"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ORCA_STRUCTURED_SESSION=1 ORCA_AGENT_SESSION_ID=chat_abc); ec=$?
+expect "show: inside an Orca chat session" "orca: chat session chat_abc; workers start with worker-start in their own tab" "$out" 0 $ec
+
+ARGS="show --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ORCA_STRUCTURED_SESSION=1 ORCA_AGENT_SESSION_ID=chat_abc); ec=$?
+expect "show --json: chat session includes orca_chat" '"orca_chat": "chat_abc"' "$out" 0 $ec
+expect "show --json: chat session keeps orca_terminal null" '"orca_terminal": null' "$out" 0 $ec
+
+ARGS="resolve verify --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_PROFILE=claude-codex ORCA_STRUCTURED_SESSION=1 ORCA_AGENT_SESSION_ID=chat_abc); ec=$?
+expect "resolve: codex role in chat launches with worker-start" '"launch": "worker-start", "terminal_command": null, "orca_terminal": null, "split_command": null, "orca_chat": "chat_abc"' "$out" 0 $ec
+
+ARGS="resolve verify"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_PROFILE=claude-codex ORCA_STRUCTURED_SESSION=1 ORCA_AGENT_SESSION_ID=chat_abc); ec=$?
+if [[ "$ec" == 0 && "$out" != *"launch: terminal"* ]]; then pass=$((pass+1)); echo "PASS resolve text: codex in chat omits terminal launch"; else fail=$((fail+1)); echo "FAIL resolve text: codex in chat printed terminal launch: $out"; fi
+
+ARGS="show"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ORCA_STRUCTURED_SESSION=1 ORCA_AGENT_SESSION_ID=$'chat_abc\n```\ninjected'); ec=$?
+expect "show: malformed chat id treated as no chat" "orca: no Orca terminal (ORCA_TERMINAL_HANDLE unset); workers fall back to subagents or inline" "$out" 0 $ec
+if [[ "$out" == *injected* ]]; then fail=$((fail+1)); echo "FAIL show: malformed chat id text leaked"; else pass=$((pass+1)); echo "PASS show: malformed chat id text not leaked"; fi
+
+ARGS="resolve verify --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_PROFILE=claude-codex ORCA_STRUCTURED_SESSION=1 ORCA_AGENT_SESSION_ID='chat_a`b'); ec=$?
+expect "resolve: malformed chat id keeps codex terminal launch" '"launch": "terminal"' "$out" 0 $ec
+if [[ "$out" == *orca_chat* ]]; then fail=$((fail+1)); echo "FAIL resolve: malformed chat id emitted orca_chat"; else pass=$((pass+1)); echo "PASS resolve: malformed chat id omits orca_chat"; fi
+
+ARGS="show --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ORCA_STRUCTURED_SESSION=1 ORCA_AGENT_SESSION_ID='chat_a`b'); ec=$?
+if [[ "$ec" == 0 && "$out" != *orca_chat* ]]; then pass=$((pass+1)); echo "PASS show --json: malformed chat id omits orca_chat"; else fail=$((fail+1)); echo "FAIL show --json: malformed chat id emitted orca_chat: $out"; fi
+
+ARGS="show --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ORCA_STRUCTURED_SESSION=0 ORCA_AGENT_SESSION_ID=chat_abc); ec=$?
+if [[ "$ec" == 0 && "$out" != *orca_chat* ]]; then pass=$((pass+1)); echo "PASS show --json: ORCA_STRUCTURED_SESSION=0 omits orca_chat"; else fail=$((fail+1)); echo "FAIL show --json: ORCA_STRUCTURED_SESSION=0 emitted orca_chat: $out"; fi
+
+for check_args in "show" "show --json" "resolve verify" "resolve verify --json"; do
+  ARGS="$check_args"
+  base_out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_PROFILE=claude-codex ORCA_TERMINAL_HANDLE=term_abc); base_ec=$?
+  chat_out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_PROFILE=claude-codex ORCA_TERMINAL_HANDLE=term_abc ORCA_STRUCTURED_SESSION=1 ORCA_AGENT_SESSION_ID=chat_abc); chat_ec=$?
+  expect "terminal wins byte-for-byte over chat vars: $check_args" "$base_out" "$chat_out" "$base_ec" "$chat_ec" exact
+  if [[ "$base_out" == *orca_chat* ]]; then fail=$((fail+1)); echo "FAIL terminal $check_args emitted orca_chat"; else pass=$((pass+1)); echo "PASS terminal $check_args omits orca_chat"; fi
+  non_orca_out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_PROFILE=claude-codex); non_orca_ec=$?
+  if [[ "$non_orca_ec" == 0 && "$non_orca_out" != *orca_chat* ]]; then pass=$((pass+1)); echo "PASS non-Orca $check_args omits orca_chat"; else fail=$((fail+1)); echo "FAIL non-Orca $check_args emitted orca_chat"; fi
+done
+
 printf '{"profiles":{"X":{"write":{"effort":"high"}}}}' > "$T/profiles.json"
 ARGS="list"; out=$(run CLAUDE_CODE_SESSION_ID=s1); ec=$?
 expect "effort without model rejected" "'effort' requires 'model'" "$out" 2 $ec

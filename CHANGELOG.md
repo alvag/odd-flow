@@ -11,6 +11,8 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Added
 
+- Chat-session Orca dispatch (#199): `profile.py` detects Orca chat sessions (`ORCA_STRUCTURED_SESSION=1` with a valid `ORCA_AGENT_SESSION_ID` and no valid `ORCA_TERMINAL_HANDLE`), prints `orca: chat session <id>; workers start with worker-start in their own tab` in `show`, emits `orca_chat` in `resolve --json` and `show --json` only during chat sessions so terminal and non-Orca JSON stay unchanged, and resolves `launch` to `worker-start` for all agents including Codex; `pane.py open` exits 0 with `handle: null` and a chat placement note without calling Orca, and `skills/odd-flow/references/orca-dispatch.md` updates the Codex, Without Orca, and Limits notes.
+
 - In full delegation, `PreToolUse` now counts admitted writer launches per parent session across Claude Code (`Agent`/`Task`, `Bash`/`PowerShell`), Codex (`spawn_agent`, `Bash`), and Antigravity (`invoke_subagent`, `run_command`), and denies the parent's next non-`--amend` `git commit` once when 2 or more writer launches ran since the last commit, resetting the count so the retry passes (#188).
 
 - Writers and native subagents can no longer run workspace-scoped destructive Git commands, package installs, database migrations, or repository-wide formatters, nor read secret files or another user's home through shell tools (`Bash`, `PowerShell`, `run_command`), unless the worker's first prompt grants the exact command under `## Verification` or exact file under `## Allowed edit surfaces`. Parent, unmarked, and non-writer worker sessions stay exempt (#187).

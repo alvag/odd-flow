@@ -305,6 +305,7 @@ open_pane() {
     ${settle_ms+ODD_FLOW_SPLIT_SETTLE_MS="$settle_ms"} ORCA_FAIL_CREATE="${fail_create-0}" \
     ORCA_FAIL_TITLE="${fail_title-0}" ORCA_HANG="${hang-}" ORCA_TRACE_TIMEOUT="${trace_timeout-}" ORCA_FAIL_BASELINE="${fail_baseline-}" \
     ${win_consoles+WIN_CONSOLES="$win_consoles"} ${posix_ttys+POSIX_TTYS="$posix_ttys"} \
+    ${structured_session+ORCA_STRUCTURED_SESSION="$structured_session"} ${agent_session+ORCA_AGENT_SESSION_ID="$agent_session"} \
     "${command[@]}" open --title 'T1 verify: example' ${format[@]+"${format[@]}"} "$@" 2>&1
 }
 calls() {
@@ -741,6 +742,27 @@ expect "ordinary split refusal is visible and does not retry" 1 "$ec" "split ref
 
 out=$(parent="" open_pane --role verify --cols 200); ec=$?
 expect "outside Orca: refuse" 2 "$ec" "workers fall back to subagents or inline"
+
+out=$(parent="" structured_session=1 agent_session=chat_abc open_pane --role verify --cols 200); ec=$?
+expect "chat session: exit 0 with handle null and no Orca calls" 0 "$ec" \
+  '"placement": "tab", "handle": null, "parent": null, "target": null, "reason": "chat session; workers start with worker-start in their own tab"' \
+  $'\nargv:\n\nend argv'
+
+out=$(text_output=1 parent="" structured_session=1 agent_session=chat_abc open_pane --role explore); ec=$?
+expect "chat session text: prints tab placement note and role notice without Orca calls" 0 "$ec" \
+  'pane: tab -: chat session; workers start with worker-start in their own tab | explore -> antigravity / gemini-4 / effort low' \
+  $'\nargv:\n\nend argv'
+
+out=$(parent="" structured_session=1 agent_session='chat_a`b' open_pane --role verify --cols 200); ec=$?
+expect "chat session with malformed id: refuse without Orca calls" 2 "$ec" \
+  "workers fall back to subagents or inline" $'\nargv:\n\nend argv'
+
+layout "$p"
+base_term=$(open_pane --role verify --cols 160); base_ec=$?
+base_argv=$(cat "$T/argv")
+out=$(structured_session=1 agent_session=chat_abc open_pane --role verify --cols 160); ec=$?
+[[ "$ec" == "$base_ec" && "$out" == "$base_term" && "$(cat "$T/argv")" == "$base_argv" ]] || ec=1
+expect "terminal with chat vars stays byte-for-byte identical" 0 "$ec" '"placement": "split-right", "handle": "term_new"'
 
 layout "$(split vertical "$p" "$(split horizontal "$(split vertical "$r1" "$r2")" "$(split horizontal "$r3" "$(leaf term_r4)")")")"
 out=$(open_pane --role verify --cols 80); ec=$?
