@@ -160,13 +160,16 @@ def check_bash(expected, label, command, session, runtime=None, agent_id="", cwd
 
 
 def check_all_runtimes(
-    expected, label, command, sessions, agent_id="", cwd=None, reason_parts=None, posix_syntax=False, **overrides,
+    expected, label, command, sessions, agent_id="", cwd=None, reason_parts=None, posix_syntax=False, powershell_reader_gap=False, **overrides,
 ):
     runtimes = (None, "codex", "antigravity")
     if posix_syntax and WIN:
         # On Windows the Codex and Antigravity shells are parsed as PowerShell, which has no heredocs or $( ) / ` ` substitution.
         runtimes = (None,)
         print(f"SKIP {label} on codex and antigravity: POSIX shell syntax is not PowerShell syntax")
+    elif powershell_reader_gap and WIN:
+        runtimes = (None,)
+        print(f"SKIP {label} on codex and antigravity: known gap, the PowerShell reader does not scan $( ) subexpressions")
     for rt in runtimes:
         sess = sessions[rt or "claude"] if isinstance(sessions, dict) else sessions
         check_bash(
@@ -209,8 +212,6 @@ POSIX_ONLY_LABELS = {
     "unquoted heredoc with backtick git reset --hard",
     "split $\\n( git reset",
     "split $\\n( cat .env",
-    "echo $(cat .env)",
-    "echo in substitution",
     "echo in backticks",
     "echo via variable",
     "eval of echo",
@@ -218,6 +219,12 @@ POSIX_ONLY_LABELS = {
     "$(git reset) inside ${ }",
     'sh -c "$(cat <<EOF)"',
     'eval "$(cat <<EOF)"',
+}
+
+# Valid PowerShell that the PowerShell reader does not scan yet.
+POWERSHELL_READER_GAP_LABELS = {
+    "echo $(cat .env)",
+    "echo in substitution",
 }
 
 # 1. Core deny cases on each runtime for both Orca-marked writers and native subagents.
@@ -576,8 +583,12 @@ secret_read_denies = [
 ]
 for label, cmd in secret_read_denies:
     posix = label in POSIX_ONLY_LABELS
-    check_all_runtimes("deny", f"writer secret read: {label}", cmd, writers, posix_syntax=posix)
-    check_all_runtimes("deny", f"native subagent secret read: {label}", cmd, parents, agent_id="sub-1", posix_syntax=posix)
+    gap = label in POWERSHELL_READER_GAP_LABELS
+    check_all_runtimes("deny", f"writer secret read: {label}", cmd, writers, posix_syntax=posix, powershell_reader_gap=gap)
+    check_all_runtimes(
+        "deny", f"native subagent secret read: {label}", cmd, parents, agent_id="sub-1",
+        posix_syntax=posix, powershell_reader_gap=gap,
+    )
 
 powershell_secret_mention_allows = [
     ("echo .env >> .gitignore", "echo .env >> .gitignore"),
