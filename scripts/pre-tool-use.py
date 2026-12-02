@@ -84,7 +84,12 @@ VALUE_FLAGS = {
 # Tokenize the literal launch forms, not the evaluated shell program. Keep quoted
 # operators and newlines inside their words, and never run a command to find a spec.
 ANSI_C_QUOTE = r"\$'(?:\\[\s\S]|[^'\\])*'"
+ANSI_C_QUOTE_RE = re.compile(ANSI_C_QUOTE)
+SINGLE_QUOTE_RE = re.compile(r"'[^']*'")
 WORD_FRAGMENT = re.compile(rf"""(?:\$\$|{ANSI_C_QUOTE}|'[^']*'|\\[\s\S]|\$(?!\()|[^\s;&|()<>'"`\\$])+|\$\(|""" r'["`]')
+POSIX_WORD_FRAGMENT = re.compile(
+    rf"""(?:\$\$|{ANSI_C_QUOTE}|'[^']*'|\\[\s\S]|\$(?![(\[{{])|[^\s;&|()<>'"`\\$])+|\$[({{[]|""" r'["`]'
+)
 SHELL_TOKEN = re.compile(
     r"""(?P<space>[ \t]+|\\\n)|(?P<comment>\#[^\n]*)|"""
     r"""(?P<redirect>[0-9]*(?:<<<|<<-?|<>|>>|>&|<&|>\||[<>]))|"""
@@ -94,6 +99,7 @@ SHELL_TOKEN = re.compile(
 WORD_PART = re.compile(rf"""\$\$|{ANSI_C_QUOTE}|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[\s\S]|(?:[^'"\\$]|\$(?!['$]))+""")
 DOUBLE_QUOTE_PART = re.compile(r"\\[$`\"\\\n]|(?P<expansion>[$`])")
 QUOTED_FRAGMENT = re.compile(r'\\[\s\S]|\$\(|["`]|[^"`\\$]+|\$')
+POSIX_QUOTED_FRAGMENT = re.compile(r'\\[\s\S]|\$[({[]|["`]|[^"`\\$]+|\$')
 BACKTICK_BODY = re.compile(r'((?:\\[\s\S]|[^\\`])*)`')
 POWERSHELL_TOKEN = re.compile(
     r"(?P<space>[ \t]+)|(?P<separator>\r?\n|&&|\|\||[;|])|"
@@ -1682,13 +1688,180 @@ def unsupported_char_error(ch):
     )
 
 
+def parse_fail(detail, *, strict):
+    if strict:
+        raise WriterCommandParseError(
+            f"the writer action guard cannot parse this command ({detail}). "
+            "Rewrite it cleanly, or return it with a reason."
+        )
+    return None
+
+
+def scan_backtick_substitution(command, pos, current_dir, dir_stack, *, quoted, strict):
+    """Scan a backtick command substitution starting after opening backtick; return new pos or None."""
+    body = BACKTICK_BODY.match(command, pos)
+    if body is None:
+        return parse_fail("unclosed backtick substitution", strict=strict)
+    escapes = r'\\([$`"\\\n])' if quoted else r"\\([$`\\\n])"
+    inner = re.sub(escapes, lambda m: m[1].replace("\n", ""), body[1])
+    yield from iter_posix_simple_commands(
+        inner, 0, substitution=False, initial_dir=current_dir,
+        initial_stack=list(dir_stack), strict=strict,
+    )
+    return body.end()
+
+
+def read_posix_double_quoted(command, pos, current_dir, dir_stack, *, strict=False):
+    """Read inside double quotes starting after opening '"'; return (parts, new_pos) or (None, pos)."""
+    parts = ['"']
+    while quoted := POSIX_QUOTED_FRAGMENT.match(command, pos):
+        pos = quoted.end()
+        frag = quoted[0]
+        if frag == "$(":
+            end = yield from iter_posix_simple_commands(
+                command, pos, substitution=True, initial_dir=current_dir,
+                initial_stack=list(dir_stack), strict=strict,
+            )
+            if end is None:
+                return None, pos
+            pos = end
+            parts.append("$")
+        elif frag in {"${", "$["}:
+            end = yield from read_posix_expansion(
+                command, pos, frag, current_dir, dir_stack, in_double_quote=True, strict=strict,
+            )
+            if end is None:
+                return None, pos
+            pos = end
+            parts.append("$")
+        elif frag == "`":
+            end = yield from scan_backtick_substitution(
+                command, pos, current_dir, dir_stack, quoted=True, strict=strict,
+            )
+            if end is None:
+                return None, pos
+            pos = end
+            parts.append("$")
+        else:
+            parts.append(frag)
+            if frag == '"':
+                return parts, pos
+    return None, pos
+
+
+def read_posix_expansion(
+    command, pos, opener, current_dir, dir_stack, *, in_double_quote=False, strict=False,
+):
+    """Scan ${...} or $[...] starting after opener; return end pos or None."""
+    bracket_depth = 1 if opener == "$[" else 0
+    while pos < len(command):
+        ch = command[pos]
+        if opener == "$[":
+            if ch == "]":
+                bracket_depth -= 1
+                pos += 1
+                if bracket_depth == 0:
+                    return pos
+                continue
+            if ch == "[":
+                bracket_depth += 1
+                pos += 1
+                continue
+        elif ch == "}":
+            return pos + 1
+
+        if command.startswith("$(", pos):
+            end = yield from iter_posix_simple_commands(
+                command, pos + 2, substitution=True, initial_dir=current_dir,
+                initial_stack=list(dir_stack), strict=strict,
+            )
+            if end is None:
+                return None
+            pos = end
+            continue
+        if command.startswith("${", pos) or command.startswith("$[", pos):
+            nested = command[pos:pos + 2]
+            # Inside $[ ], inner ${ } and $[ ] follow normal quoting; inside "${ }", keep double-quote context for ${ }.
+            nested_dq = in_double_quote and opener == "${" and nested == "${"
+            end = yield from read_posix_expansion(
+                command, pos + 2, nested, current_dir, dir_stack,
+                in_double_quote=nested_dq, strict=strict,
+            )
+            if end is None:
+                return None
+            pos = end
+            continue
+        if ch == "`":
+            end = yield from scan_backtick_substitution(
+                command, pos + 1, current_dir, dir_stack, quoted=in_double_quote, strict=strict,
+            )
+            if end is None:
+                return None
+            pos = end
+            continue
+        if ch == '"':
+            if opener == "$[" and in_double_quote:
+                return parse_fail("unsupported quote inside arithmetic expansion", strict=strict)
+            qparts, pos = yield from read_posix_double_quoted(
+                command, pos + 1, current_dir, dir_stack, strict=strict,
+            )
+            if qparts is None:
+                return parse_fail("unclosed quote or substitution", strict=strict)
+            continue
+        if opener == "${":
+            if command.startswith("$'", pos):
+                if in_double_quote:
+                    return parse_fail("ambiguous quote inside parameter expansion", strict=strict)
+                match = ANSI_C_QUOTE_RE.match(command, pos)
+                if match is None:
+                    return parse_fail("unclosed quote or substitution", strict=strict)
+                pos = match.end()
+                continue
+            if ch == "'":
+                if in_double_quote:
+                    return parse_fail("ambiguous quote inside parameter expansion", strict=strict)
+                match = SINGLE_QUOTE_RE.match(command, pos)
+                if match is None:
+                    return parse_fail("unclosed quote or substitution", strict=strict)
+                pos = match.end()
+                continue
+            if ch == "\\":
+                if pos + 1 >= len(command):
+                    return parse_fail("unclosed expansion", strict=strict)
+                nxt = command[pos + 1]
+                if in_double_quote:
+                    if nxt in "{}":
+                        return parse_fail("ambiguous escape inside parameter expansion", strict=strict)
+                    pos += 2 if nxt in '$`"\\\n' else 1
+                else:
+                    pos += 2
+                continue
+            if ch == "{":
+                return parse_fail("ambiguous brace inside parameter expansion", strict=strict)
+        else:
+            if command.startswith("$'", pos) or ch in "'#{}":
+                return parse_fail("unsupported syntax inside arithmetic expansion", strict=strict)
+            if ch == "\\":
+                if pos + 1 < len(command) and command[pos + 1] == "\n":
+                    pos += 2
+                    continue
+                return parse_fail("unsupported escape inside arithmetic expansion", strict=strict)
+        if ch.isspace() and ch not in " \t\n":
+            if strict:
+                raise unsupported_char_error(ch)
+            return None
+        pos += 1
+    return parse_fail("unclosed expansion", strict=strict)
+
+
 def read_posix_word_and_subs(command, pos, current_dir, dir_stack, *, strict=False):
     """Read one POSIX shell word and yield simple commands inside its substitutions."""
     parts = []
     substitution_part = '"$"'
-    while fragment := WORD_FRAGMENT.match(command, pos):
+    while fragment := POSIX_WORD_FRAGMENT.match(command, pos):
         pos = fragment.end()
-        if fragment[0] == "$(":
+        frag = fragment[0]
+        if frag == "$(":
             end = yield from iter_posix_simple_commands(
                 command, pos, substitution=True, initial_dir=current_dir,
                 initial_stack=list(dir_stack), strict=strict,
@@ -1698,50 +1871,33 @@ def read_posix_word_and_subs(command, pos, current_dir, dir_stack, *, strict=Fal
             pos = end
             parts.append(substitution_part)
             continue
-        if fragment[0] == "`":
-            body = BACKTICK_BODY.match(command, pos)
-            if body is None:
-                return None, pos
-            inner = re.sub(r"\\([$`\\\n])", lambda m: m[1].replace("\n", ""), body[1])
-            yield from iter_posix_simple_commands(
-                inner, 0, substitution=False, initial_dir=current_dir,
-                initial_stack=list(dir_stack), strict=strict,
+        if frag in {"${", "$["}:
+            end = yield from read_posix_expansion(
+                command, pos, frag, current_dir, dir_stack, in_double_quote=False, strict=strict,
             )
-            pos = body.end()
+            if end is None:
+                return None, pos
+            pos = end
             parts.append(substitution_part)
             continue
-        if fragment[0] != '"':
-            parts.append(fragment[0])
+        if frag == "`":
+            end = yield from scan_backtick_substitution(
+                command, pos, current_dir, dir_stack, quoted=False, strict=strict,
+            )
+            if end is None:
+                return None, pos
+            pos = end
+            parts.append(substitution_part)
             continue
-        parts.append('"')
-        while quoted := QUOTED_FRAGMENT.match(command, pos):
-            pos = quoted.end()
-            if quoted[0] == "$(":
-                end = yield from iter_posix_simple_commands(
-                    command, pos, substitution=True, initial_dir=current_dir,
-                    initial_stack=list(dir_stack), strict=strict,
-                )
-                if end is None:
-                    return None, pos
-                pos = end
-                parts.append("$")
-            elif quoted[0] == "`":
-                body = BACKTICK_BODY.match(command, pos)
-                if body is None:
-                    return None, pos
-                inner = re.sub(r'\\([$`"\\\n])', lambda m: m[1].replace("\n", ""), body[1])
-                yield from iter_posix_simple_commands(
-                    inner, 0, substitution=False, initial_dir=current_dir,
-                    initial_stack=list(dir_stack), strict=strict,
-                )
-                pos = body.end()
-                parts.append("$")
-            else:
-                parts.append(quoted[0])
-                if quoted[0] == '"':
-                    break
-        else:
+        if frag != '"':
+            parts.append(frag)
+            continue
+        qparts, pos = yield from read_posix_double_quoted(
+            command, pos, current_dir, dir_stack, strict=strict,
+        )
+        if qparts is None:
             return None, pos
+        parts.extend(qparts)
     return shell_word("".join(parts)), pos
 
 
@@ -1769,37 +1925,35 @@ def iter_heredoc_substitutions(body, current_dir, dir_stack, *, strict):
             pos = end
             continue
         if ch == "`":
-            match = BACKTICK_BODY.match(body, pos + 1)
-            if match is None:
-                if strict:
-                    raise WriterCommandParseError(
-                        "the writer action guard cannot parse this command (unclosed backtick substitution). "
-                        "Rewrite it cleanly, or return it with a reason."
-                    )
-                return False
-            inner = re.sub(r"\\([$`\\\n])", lambda m: m[1].replace("\n", ""), match[1])
-            yield from iter_posix_simple_commands(
-                inner, 0, substitution=False, initial_dir=current_dir,
-                initial_stack=list(dir_stack), strict=strict,
+            end = yield from scan_backtick_substitution(
+                body, pos + 1, current_dir, dir_stack, quoted=False, strict=strict,
             )
-            pos = match.end()
+            if end is None:
+                return False
+            pos = end
             continue
         pos += 1
     return True
 
 
-def consume_heredocs(command, pos, heredocs, current_dir, dir_stack, *, strict):
+def scan_shell_heredoc_body(body, strip_tabs, quoted, current_dir, dir_stack, *, strict):
+    """Scan a shell-fed heredoc body as POSIX simple commands."""
+    shell_body = "".join(line.lstrip("\t") for line in body.splitlines(keepends=True)) if strip_tabs else body
+    if not quoted:
+        shell_body = re.sub(r"\\([$`\\\n])", lambda m: m[1].replace("\n", ""), shell_body)
+    yield from iter_posix_simple_commands(
+        shell_body, 0, substitution=False, initial_dir=current_dir,
+        initial_stack=list(dir_stack), strict=strict,
+    )
+
+
+def consume_heredocs(command, pos, heredocs, current_dir, dir_stack, *, strict, consumed=None):
     """Consume queued heredoc bodies starting after a newline; return new pos or None."""
-    for delimiter, strip_tabs, quoted in heredocs:
+    for delimiter, strip_tabs, quoted, shell_fed in heredocs:
         body_start = pos
         while True:
             if pos >= len(command):
-                if strict:
-                    raise WriterCommandParseError(
-                        "the writer action guard cannot parse this command (unclosed heredoc). "
-                        "Rewrite it cleanly, or return it with a reason."
-                    )
-                return None
+                return parse_fail("unclosed heredoc", strict=strict)
             nl = command.find("\n", pos)
             line_end = len(command) if nl == -1 else nl
             line = command[pos:line_end]
@@ -1814,6 +1968,12 @@ def consume_heredocs(command, pos, heredocs, current_dir, dir_stack, *, strict):
                     )
                     if not ok:
                         return None
+                if shell_fed:
+                    yield from scan_shell_heredoc_body(
+                        body, strip_tabs, quoted, current_dir, dir_stack, strict=strict,
+                    )
+                elif consumed is not None:
+                    consumed.append((body, strip_tabs, quoted, current_dir, list(dir_stack)))
                 break
             pos = next_pos
     return pos
@@ -1829,6 +1989,9 @@ def iter_posix_simple_commands(
     segment_parts = []
     cases = []
     heredocs = []
+    pending_pipe_heredocs = []
+    pipeline_heredoc_start = 0
+    pipeline_has_shell = False
     redirect_op = None
     seen_redirection = False
     stdin_pipe = False
@@ -1840,24 +2003,44 @@ def iter_posix_simple_commands(
     arith_frames = []
 
     def emit(op=None):
-        nonlocal current_dir
+        nonlocal current_dir, pipeline_has_shell, pipeline_heredoc_start
         if words or redirects:
             normalized = " ".join("".join(segment_parts).split())
             yield list(words), list(raw_words), list(redirects), normalized, current_dir
-            if words and not arith_frames and op not in {"|", "|&"}:
-                current_dir = update_directory_state(words, raw_words, current_dir, dir_stack, posix=True)
+            if words:
+                start, _, _ = command_start(words, posix=True, raw_words=raw_words)
+                if start < len(words) and program_name(words[start][0]) in NESTED_SHELLS:
+                    pipeline_has_shell = True
+                    for entry in heredocs[pipeline_heredoc_start:]:
+                        entry[3] = True
+                    if pending_pipe_heredocs:
+                        for body, strip_tabs, quoted, her_dir, her_stack in pending_pipe_heredocs:
+                            yield from scan_shell_heredoc_body(
+                                body, strip_tabs, quoted, her_dir, her_stack, strict=strict,
+                            )
+                        pending_pipe_heredocs.clear()
+                if not arith_frames and op not in {"|", "|&"}:
+                    current_dir = update_directory_state(words, raw_words, current_dir, dir_stack, posix=True)
+        if op not in {"|", "|&", "(", ")"}:
+            pipeline_has_shell = False
+            pipeline_heredoc_start = len(heredocs)
+            pending_pipe_heredocs.clear()
 
     def flush_heredocs():
-        nonlocal pos
+        nonlocal pos, pipeline_heredoc_start
         if not heredocs:
             return True
+        captured = [] if stdin_pipe else None
         next_pos = yield from consume_heredocs(
-            command, pos, heredocs, current_dir, dir_stack, strict=strict,
+            command, pos, heredocs, current_dir, dir_stack, strict=strict, consumed=captured,
         )
         if next_pos is None:
             return False
         pos = next_pos
         heredocs.clear()
+        pipeline_heredoc_start = 0
+        if captured:
+            pending_pipe_heredocs.extend(captured)
         return True
 
     def fail_unclosed_heredoc():
@@ -1942,7 +2125,7 @@ def iter_posix_simple_commands(
                 bare_op = redirect_op.lstrip("0123456789")
                 if bare_op in {"<<", "<<-"}:
                     delim, quoted = parse_heredoc_delimiter(raw_word, word)
-                    heredocs.append((delim, bare_op == "<<-", quoted))
+                    heredocs.append([delim, bare_op == "<<-", quoted, pipeline_has_shell])
                 redirect_op = None
             elif cases and cases[-1] == "subject":
                 cases[-1] = "in"
@@ -2993,8 +3176,11 @@ def denial_reason(payload, *, read_launches=bash_launches):
                     raise LaunchError(f"{LAUNCH_ARGUMENTS_ERROR}: keep launch verbs out of quoted text "
                                       "in the same command, or run the launch as its own plain command")
             except LaunchError as exc:
-                hint = f" {PARSE_HINT}" if str(exc).startswith("cannot parse the orchestration launch") else ""
-                return f"{exc}.{hint} Pass a readable file with a literal spec path to --spec-file, and fix the spec before launching."
+                msg = str(exc)
+                if "--retry-of" in msg:
+                    return f"{msg}."
+                hint = f" {PARSE_HINT}" if msg.startswith("cannot parse the orchestration launch") else ""
+                return f"{msg}.{hint} Pass a readable file with a literal spec path to --spec-file, and fix the spec before launching."
             except Exception:
                 writer_launches = 0
                 if launches or RAW_LAUNCH.search(command):

@@ -1452,7 +1452,11 @@ class LaunchGuardCheck(unittest.TestCase):
                  "--retry-of needs a non-empty value"),
             ):
                 with self.subTest(deny=command, reader=reader, runtime=options["runtime"]):
-                    self.deny(reader, command, hint, **options)
+                    output = self.decision(reader, command, **options)
+                    self.assertEqual(output["decision"], "deny", output)
+                    self.assertIn(hint, output["reason"])
+                    if "--retry-of" in command:
+                        self.assertNotIn("Pass a readable file with a literal spec path to --spec-file", output["reason"])
         for reader, options in bash_runtimes:
             for command in (
                 "orca orchestration worker-start --task task_x --retry-of $d --terminal term_x",
@@ -1469,7 +1473,10 @@ class LaunchGuardCheck(unittest.TestCase):
                  "--retry-of cannot be combined with --spec-file"),
             ):
                 with self.subTest(bash_deny=command, reader=reader, runtime=options["runtime"]):
-                    self.deny(reader, command, hint, **options)
+                    output = self.decision(reader, command, **options)
+                    self.assertEqual(output["decision"], "deny", output)
+                    self.assertIn(hint, output["reason"])
+                    self.assertNotIn("Pass a readable file with a literal spec path to --spec-file", output["reason"])
         for reader, options in windows_runtimes:
             for command in (
                 "orca orchestration worker-start --retry-of '' --terminal term_x",

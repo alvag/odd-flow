@@ -600,6 +600,36 @@ for label, cmd in (
     check_all_runtimes("deny", f"writer ambiguous arithmetic fails closed: {label}", cmd, writers, reason_parts=parts)
     check_all_runtimes("deny", f"native subagent ambiguous arithmetic fails closed: {label}", cmd, parents, agent_id="sub-1", reason_parts=parts)
 
+# 14. $[ ] and ${ } expansions (B3): "(" is not a subshell and "<<" is not a heredoc; $( ) / ` ` still scanned.
+for label, cmd in (
+    ("$[ (1<<EOF) ]", "echo $[ (1<<EOF) ]\ngit reset --hard\nEOF"),
+    ("$[ 2*(1<<EOF) ]", "x=$[ 2*(1<<EOF) ]\ngit reset --hard\nEOF"),
+    ("${x:(1<<EOF)}", "x=abc; echo ${x:(1<<EOF)}\ngit reset --hard\nEOF"),
+    ("${x[(1<<EOF)]}", "echo ${x[(1<<EOF)]}\ngit reset --hard\nEOF"),
+    ("${x:-(1<<EOF)}", "echo ${x:-(1<<EOF)}\ngit reset --hard\nEOF"),
+    ("$(git reset) inside $[ ]", "echo $[ $(git reset --hard) ]"),
+    ("$(git reset) inside ${ }", "echo ${x:-$(git reset --hard)}"),
+):
+    check_all_runtimes("deny", f"writer expansion paren hides nothing: {label}", cmd, writers, reason_parts=("odd-flow: ",))
+    check_all_runtimes("deny", f"native subagent expansion paren hides nothing: {label}", cmd, parents, agent_id="sub-1", reason_parts=("odd-flow: ",))
+
+for label, cmd in (
+    ("$[1+2]", "echo $[1+2]"),
+    ("${x:1:2}", "x=abc; echo ${x:1:2}"),
+    ("$[ (1<<2) ]", "echo $[ (1<<2) ]"),
+):
+    check_all_runtimes("allow", f"writer expansion arithmetic: {label}", cmd, writers)
+
+# 15. Shell-fed heredocs: scan body as commands (or fail closed) when feeding a shell directly or via pipe.
+for label, cmd in (
+    ("sh <<EOF", "sh <<EOF\ngit reset --hard\nEOF"),
+    ("bash <<'EOF'", "bash <<'EOF'\ngit reset --hard\nEOF"),
+    ("cat <<EOF | sh", "cat <<EOF | sh\ngit reset --hard\nEOF"),
+):
+    check_all_runtimes("deny", f"writer shell-fed heredoc: {label}", cmd, writers)
+    check_all_runtimes("deny", f"native subagent shell-fed heredoc: {label}", cmd, parents, agent_id="sub-1")
+    check_all_runtimes("allow", f"parent shell-fed heredoc: {label}", cmd, parents)
+
 for expected, (total, failed) in counts.items():
     print(f"{expected} cases: {total}, failed: {failed}")
 sys.exit(any(failed for _, failed in counts.values()))
