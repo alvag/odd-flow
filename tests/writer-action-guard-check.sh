@@ -422,6 +422,10 @@ heredoc_allows = [
     ("quoted heredoc with apostrophe", "cat > notes.md <<'EOF'\nDon't stop\nEOF"),
     ("unquoted heredoc with apostrophe and $HOME", "cat > notes.md <<EOF\nIt's $HOME\nEOF"),
     ("git commit heredoc with apostrophe", "git commit -F - <<'EOF'\nfix: it's done\nEOF"),
+    ("git commit --file=- heredoc with apostrophe", "git commit --file=- <<'EOF'\nfix: it's done\nEOF"),
+    ("git tag -F - heredoc with apostrophe", "git tag -F - v1.0 <<'EOF'\ntag: it's done\nEOF"),
+    ("tee heredoc with apostrophe", "tee out.txt <<'EOF'\nDon't stop\nEOF"),
+    ("cat piped to tee heredoc", "cat <<'EOF' | tee out.txt\nDon't stop\nEOF"),
     ("double-quoted heredoc with lone backtick", 'cat > notes.md <<"EOF"\nDon\'t use ` here\nEOF'),
     ("backslash-escaped heredoc", "cat > notes.md <<\\EOF\nDon't stop\nEOF"),
     ("strip-tab heredoc <<-", "cat <<-EOF\n\tIt's tabbed\n\tEOF"),
@@ -434,17 +438,24 @@ for label, cmd in heredoc_allows:
 
 heredoc_denies = [
     ("destructive command after quoted heredoc", "cat > notes.md <<'EOF'\nDon't stop\nEOF\ngit reset --hard"),
+    ("destructive command after plain heredoc", "cat <<'EOF'\nx\nEOF\ngit reset --hard"),
+    ("destructive command after ;", "cat <<EOF; git reset --hard\nx\nEOF"),
+    ("destructive command after &&", "cat <<EOF && git reset --hard\nx\nEOF"),
+    ("destructive command after |", "cat <<EOF | git reset --hard\nx\nEOF"),
     ("destructive command after <<- heredoc", "cat <<-EOF\n\tIt's tabbed\n\tEOF\ngit clean -fd"),
     ("unquoted heredoc with $(git reset --hard)", "cat <<EOF\n$(git reset --hard)\nEOF"),
     ("unquoted heredoc with backtick git reset --hard", "cat <<EOF\n`git reset --hard`\nEOF"),
+    ("fake delimiter with leading space", "cat <<EOF\ngit reset --hard\n EOF"),
+    ("fake <<- delimiter with leading spaces", "cat <<-EOF\n  EOF\ngit reset --hard"),
 ]
 for label, cmd in heredoc_denies:
-    check_all_runtimes("deny", f"writer heredoc: {label}", cmd, writers)
-    check_all_runtimes("deny", f"native subagent heredoc: {label}", cmd, parents, agent_id="sub-1")
+    check_all_runtimes("deny", f"writer heredoc: {label}", cmd, writers, reason_parts=("odd-flow: ",))
+    check_all_runtimes("deny", f"native subagent heredoc: {label}", cmd, parents, agent_id="sub-1", reason_parts=("odd-flow: ",))
     check_all_runtimes("allow", f"parent heredoc: {label}", cmd, parents)
 
 unclosed_heredocs = [
     ("missing closing line", "cat <<'EOF'\nDon't stop"),
+    ("unquoted missing closing line", "cat <<EOF\nx"),
     ("second heredoc unclosed", "cat <<'A' <<'B'\nfirst\nA\nsecond"),
     ("heredoc without body newline", "cat <<EOF"),
 ]
@@ -587,18 +598,13 @@ for label, cmd in (
 for label, cmd in (
     ("((x=1<<EOF))", "((x=1<<EOF))\ngit reset --hard\nEOF"),
     ("for ((;i<<EOF;))", "for ((i=0;i<<EOF;i++)); do :; done\ngit reset --hard\nEOF"),
+    ("echo $((1<<EOF))", "echo $((1<<EOF))\ngit reset --hard\nEOF"),
+    ("ambiguous $((1<<EOF) )", "echo $((1<<EOF) )\ngit reset --hard\nEOF"),
+    ("ambiguous ((x=1<<EOF); echo ok)", "((x=1<<EOF); echo ok)\ngit reset --hard\nEOF"),
 ):
-    check_all_runtimes("deny", f"writer arithmetic shift hides nothing: {label}", cmd, writers)
-    check_all_runtimes("deny", f"native subagent arithmetic shift hides nothing: {label}", cmd, parents, agent_id="sub-1")
+    check_all_runtimes("deny", f"writer arithmetic shift hides nothing: {label}", cmd, writers, reason_parts=("odd-flow: ",))
+    check_all_runtimes("deny", f"native subagent arithmetic shift hides nothing: {label}", cmd, parents, agent_id="sub-1", reason_parts=("odd-flow: ",))
     check_all_runtimes("allow", f"parent arithmetic shift: {label}", cmd, parents)
-
-for label, cmd in (
-    ("ambiguous $((1<<EOF) )", "echo $((1<<EOF) )"),
-    ("ambiguous ((x=1<<EOF); echo ok)", "((x=1<<EOF); echo ok)"),
-):
-    parts = ("odd-flow: the writer action guard cannot parse this command",)
-    check_all_runtimes("deny", f"writer ambiguous arithmetic fails closed: {label}", cmd, writers, reason_parts=parts)
-    check_all_runtimes("deny", f"native subagent ambiguous arithmetic fails closed: {label}", cmd, parents, agent_id="sub-1", reason_parts=parts)
 
 # 14. $[ ] and ${ } expansions (B3): "(" is not a subshell and "<<" is not a heredoc; $( ) / ` ` still scanned.
 for label, cmd in (
@@ -620,12 +626,53 @@ for label, cmd in (
 ):
     check_all_runtimes("allow", f"writer expansion arithmetic: {label}", cmd, writers)
 
-# 15. Shell-fed heredocs: scan body as commands (or fail closed) when feeding a shell directly or via pipe.
-for label, cmd in (
+# 15. Non-qualifying arrays, assignments, let, and shell-fed heredocs behave as base (body scanned).
+array_assignment_denies = [
+    ("a[(1<<EOF)]=1", "a[(1<<EOF)]=1\ngit reset --hard\nEOF"),
+    ("a[ (1<<EOF) ]=1", "a[ (1<<EOF) ]=1\ngit reset --hard\nEOF"),
+    ("a[(1<<EOF)]+=1", "a[(1<<EOF)]+=1\ngit reset --hard\nEOF"),
+    ("a[1+(1<<EOF)]=1", "a[1+(1<<EOF)]=1\ngit reset --hard\nEOF"),
+    ("x=(1<<EOF)", "x=(1<<EOF)\ngit reset --hard\nEOF"),
+    ("x=( (1<<EOF) )", "x=( (1<<EOF) )\ngit reset --hard\nEOF"),
+    ("a+=( (1<<EOF) )", "a+=( (1<<EOF) )\ngit reset --hard\nEOF"),
+    ("let x=(1<<EOF)", "let x=(1<<EOF)\ngit reset --hard\nEOF"),
+    ("let y=2 x=(1<<EOF)", "let y=2 x=(1<<EOF)\ngit reset --hard\nEOF"),
+    ("a[(1<<EOF)]=1 true", "a[(1<<EOF)]=1 true\ngit reset --hard\nEOF"),
+    ("b=1; a[(1<<EOF)]=1", "b=1; a[(1<<EOF)]=1\ngit reset --hard\nEOF"),
+    ("echo ok && a[(1<<EOF)]=1", "echo ok && a[(1<<EOF)]=1\ngit reset --hard\nEOF"),
+]
+for label, cmd in array_assignment_denies:
+    check_all_runtimes("deny", f"writer array/assignment << hides nothing: {label}", cmd, writers)
+    check_all_runtimes("deny", f"native subagent array/assignment << hides nothing: {label}", cmd, parents, agent_id="sub-1")
+    check_all_runtimes("allow", f"parent array/assignment <<: {label}", cmd, parents)
+
+shell_fed_denies = [
     ("sh <<EOF", "sh <<EOF\ngit reset --hard\nEOF"),
     ("bash <<'EOF'", "bash <<'EOF'\ngit reset --hard\nEOF"),
+    ("zsh <<'EOF'", "zsh <<'EOF'\ngit reset --hard\nEOF"),
+    ("exec sh <<EOF", "exec sh <<EOF\ngit reset --hard\nEOF"),
+    ("env sh <<EOF", "env sh <<EOF\ngit reset --hard\nEOF"),
+    ("command sh <<EOF", "command sh <<EOF\ngit reset --hard\nEOF"),
+    ("nice sh <<EOF", "nice sh <<EOF\ngit reset --hard\nEOF"),
+    ("bash -s <<EOF", "bash -s <<EOF\ngit reset --hard\nEOF"),
+    ("sh /dev/stdin <<EOF", "sh /dev/stdin <<EOF\ngit reset --hard\nEOF"),
+    ("(sh) <<EOF", "(sh) <<EOF\ngit reset --hard\nEOF"),
+    ("{ sh; } <<EOF", "{ sh; } <<EOF\ngit reset --hard\nEOF"),
+    ("if true; then sh; fi <<EOF", "if true; then sh; fi <<EOF\ngit reset --hard\nEOF"),
+    ("source /dev/stdin <<EOF", "source /dev/stdin <<EOF\ngit reset --hard\nEOF"),
+    (". /dev/stdin <<EOF", ". /dev/stdin <<EOF\ngit reset --hard\nEOF"),
+    ("xargs -I{} sh -c {} <<EOF", "xargs -I{} sh -c {} <<EOF\ngit reset --hard\nEOF"),
     ("cat <<EOF | sh", "cat <<EOF | sh\ngit reset --hard\nEOF"),
-):
+    ("cat <<EOF | tee x | sh", "cat <<EOF | tee x | sh\ngit reset --hard\nEOF"),
+    ("cat <<EOF | xargs -I{} sh -c {}", "cat <<EOF | xargs -I{} sh -c {}\ngit reset --hard\nEOF"),
+    ("cat <<EOF | xargs -0 sh -c", "cat <<EOF | xargs -0 sh -c\ngit reset --hard\nEOF"),
+    ("cat <(cat <<EOF) | sh", "cat <(cat <<EOF\ngit reset --hard\nEOF\n) | sh"),
+    ('sh -c "$(cat <<EOF)"', 'sh -c "$(cat <<EOF\ngit reset --hard\nEOF\n)"'),
+    ('eval "$(cat <<EOF)"', 'eval "$(cat <<EOF\ngit reset --hard\nEOF\n)"'),
+    ("while read -r l; do sh -c", 'while read -r l; do sh -c "$l"; done <<EOF\ngit reset --hard\nEOF'),
+    ("bash <<'EOF' secret read", "bash <<'EOF'\ncat .env\nEOF"),
+]
+for label, cmd in shell_fed_denies:
     check_all_runtimes("deny", f"writer shell-fed heredoc: {label}", cmd, writers)
     check_all_runtimes("deny", f"native subagent shell-fed heredoc: {label}", cmd, parents, agent_id="sub-1")
     check_all_runtimes("allow", f"parent shell-fed heredoc: {label}", cmd, parents)
