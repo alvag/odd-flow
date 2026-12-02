@@ -563,10 +563,28 @@ run_snapshot "$T/spec-everyday.md" "$ORD_WT" "$T/snap_ord_wt.json"
 D_ORD_WT=$(out_clean)
 check_ordinary_git_ops "$ORD_WT" "$T/snap_ord_wt.json" "$D_ORD_WT" wt
 
+run_snapshot "$T/spec-everyday.md" "$ORD_WT" "$T/snap_ord_wt_main.json"
+D_ORD_WT_MAIN=$(out_clean)
+label='wt: ordinary Git ops run in the main checkout are not flagged (exit 0)'
+git -C "$ORD_WT_MAIN" switch -q -c main-x origin/main
+git -C "$ORD_WT_MAIN" push -q -u origin main-x
+git -C "$ORD_WT_MAIN" switch -q main
+git -C "$ORD_WT_MAIN" branch -q -D main-x
+git -C "$ORD_WT_MAIN" worktree add -q -b main-wt "$T/main_extra_wt" origin/main
+git -C "$ORD_WT_MAIN" -c protocol.file.allow=always submodule update --init -q
+run_check "$T/snap_ord_wt_main.json" "$D_ORD_WT_MAIN" "$ORD_WT"
+expect is_exit0_empty
+
 NB_COMMON="$T/proj.git"
 NB_WS="$NB_COMMON/main"
 git clone -q --bare "$ORD_SRC" "$NB_COMMON"
 git -C "$NB_COMMON" worktree add -q main
+git -C "$NB_COMMON" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+git -C "$NB_COMMON" fetch -q origin
+git -C "$NB_WS" switch -q -c nb-base
+run_snapshot "$T/spec-everyday.md" "$NB_WS" "$T/snap_nb_ops.json"
+D_NB_OPS=$(out_clean)
+check_ordinary_git_ops "$NB_WS" "$T/snap_nb_ops.json" "$D_NB_OPS" nb
 run_snapshot "$T/spec-everyday.md" "$NB_WS" "$T/snap_nb.json"
 D_NB=$(out_clean)
 
