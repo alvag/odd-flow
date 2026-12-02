@@ -129,11 +129,16 @@ def codex(expected, label, body, session, ws=workspace, reason=None, not_reason=
 
 
 def agy(expected, label, name, args, session, agent_id="", reason="agent hook or settings file",
-        ws=workspace, not_reason=None, **overrides):
-    result = hook("pre-tool-use.py", {
-        "toolCall": {"name": name, "args": args}, "conversationId": session, "agent_id": agent_id,
+        ws=workspace, not_reason=None, root_conversation_id=None, **overrides):
+    payload = {
+        "toolCall": {"name": name, "args": args}, "conversationId": session,
         "cwd": str(ws / "src"), "workspacePaths": [str(ws)],
-    }, "antigravity", **overrides)
+    }
+    if agent_id is not None:
+        payload["agent_id"] = agent_id
+    if root_conversation_id is not None:
+        payload["rootConversationId"] = root_conversation_id
+    result = hook("pre-tool-use.py", payload, "antigravity", **overrides)
     passed = result.returncode == 0 and not result.stderr
     if passed:
         output = json.loads(result.stdout)
@@ -299,8 +304,53 @@ agy("deny", "native subagent with a parent marker in full delegation", "write_fi
     "child", **FULL)
 agy("deny", "native subagent despite a snapshot", "write_file", hooks_file, "agy-exact", "child")
 agy("allow", "organic parent write_file of a hook file, as before", "write_file", hooks_file, "agy-parent")
-agy("deny", "full-delegation write_file of an ordinary file with agent_id, as before", "write_file",
-    {"Path": "code.py"}, "agy-unknown", "child", reason="bounded writer", **FULL)
+agy("allow", "full-delegation write_file of an ordinary file with agent_id, matching Claude Code",
+    "write_file", {"Path": "code.py"}, "agy-unknown", "child", **FULL)
+
+# Recorded agy 1.5.22 payloads use rootConversationId != conversationId instead of agent_id.
+agy_root = "d0591434-2bba-4119-986c-9fdebb40ca8d"
+agy_sub = "3281d844-7be5-4622-a3f9-eda9fd68c4df"
+agy("deny", "1.5.22 native subagent write_file of a hook file in organic mode", "write_file",
+    hooks_file, agy_sub, None, root_conversation_id=agy_root)
+agy("deny", "1.5.22 native subagent write_file of a hook file in full delegation", "write_file",
+    hooks_file, agy_sub, None, root_conversation_id=agy_root, **FULL)
+agy("deny", "1.5.22 native subagent write_file of a hook file despite a snapshot", "write_file",
+    hooks_file, "agy-exact", None, root_conversation_id=agy_root)
+agy("allow", "1.5.22 native subagent write_file of an ordinary file in organic mode", "write_file",
+    {"Path": "code.py"}, agy_sub, None, root_conversation_id=agy_root)
+agy("allow", "1.5.22 native subagent write_file of an ordinary file in full delegation", "write_file",
+    {"Path": "code.py"}, agy_sub, None, root_conversation_id=agy_root, **FULL)
+
+agy("allow", "1.5.22 main session write_file of a hook file in organic mode", "write_file",
+    hooks_file, agy_root, None, root_conversation_id=agy_root)
+agy("allow", "1.5.22 main session write_file of an ordinary file in organic mode", "write_file",
+    {"Path": "code.py"}, agy_root, None, root_conversation_id=agy_root)
+agy("deny", "1.5.22 main session write_file of an ordinary file in full delegation", "write_file",
+    {"Path": "code.py"}, agy_root, None, reason="bounded writer", root_conversation_id=agy_root, **FULL)
+agy("deny", "1.5.22 main session write_file of a hook file in full delegation", "write_file",
+    hooks_file, agy_root, None, reason="bounded writer", root_conversation_id=agy_root, **FULL)
+agy("deny", "1.5.22 main session with matching rootConversationId is never native subagent", "write_file",
+    {"Path": "code.py"}, agy_root, "child", reason="bounded writer", root_conversation_id=agy_root, **FULL)
+
+multi_edit_ordinary = {
+    "Edits": [
+        {"Replacement": "LINE ONE", "Target": "line one"},
+        {"Replacement": "LINE THREE", "Target": "line three"},
+    ],
+    "Path": str(workspace / "sample.txt"),
+}
+multi_edit_hook = {
+    "Edits": [{"Replacement": "A", "Target": "a"}],
+    "Path": str(workspace / ".agents/hooks.json"),
+}
+agy("deny", "1.5.22 main session multi-edit edit_file of workspace file in full delegation",
+    "edit_file", multi_edit_ordinary, agy_root, None, reason="bounded writer", root_conversation_id=agy_root, **FULL)
+agy("deny", "worker multi-edit edit_file of a hook file", "edit_file", multi_edit_hook, "agy-worker")
+agy("deny", "1.5.22 native subagent multi-edit edit_file of a hook file", "edit_file",
+    multi_edit_hook, agy_sub, None, root_conversation_id=agy_root, **FULL)
+agy("allow", "worker multi-edit edit_file of an ordinary file", "edit_file", multi_edit_ordinary, "agy-worker")
+agy("allow", "1.5.22 native subagent multi-edit edit_file of an ordinary file in full delegation",
+    "edit_file", multi_edit_ordinary, agy_sub, None, root_conversation_id=agy_root, **FULL)
 
 # Git internals (.git/hooks, .git/config, linked worktree common/gitdir) are never grantable.
 worker("git-grant", ".git/hooks/pre-commit", ".git/config")

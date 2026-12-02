@@ -49,6 +49,8 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Fixed
 
+- Antigravity native subagents in `agy` 1.5.22+ (`rootConversationId != conversationId`, falling back to `agent_id` only when `rootConversationId` is missing or empty, and never for main sessions where `rootConversationId == conversationId`) are now recognized in `scripts/pre-tool-use.py`: `antigravity_edit_decision` matches Claude Code by exempting native subagents from the parent edit guard in both modes while denying ungranted agent-config and Git-internal edits, and `antigravity_main()` propagates their identity on `run_command` and `invoke_subagent` for `writer_action_denial` and `seam_check_update` (#167).
+
 - The Codex `PreToolUse` command handler in `hooks/codex-hooks.json` now sets `"onFailure": "block"` (while keeping the 10 s timeout and leaving `SessionStart` and `UserPromptSubmit` unchanged), so Codex 0.173.0+ fails closed when the hook exits nonzero or times out while Codex 0.171.0 ignores the field.
 
 - `delegation.md` now rejects a writer result on any non-zero `surface.py agent-config` exit (1 flagged, 2 could not check), `surface.py` (`exact_agent_config_entry`) and `scripts/pre-tool-use.py` (`named_agent_config`) share exact non-glob `AGENT_CONFIG` grant parsing (rejecting bare roots such as `.claude` and `/.` directory suffixes), `scripts/pre-tool-use.py` reports a `surface.py` load failure instead of calling edits agent hook or settings files when `surface.py` cannot load, and `tests/agent-config-shell-check.sh` and `tests/worker-config-guard-check.sh` assert exact exit-1 output, ordinary-path load-failure denial, FIFO entries, symlinked snapshot output targets, and unreadable directories (#204, items 1, 2, 4, 6).

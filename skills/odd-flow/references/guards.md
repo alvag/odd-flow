@@ -35,7 +35,7 @@ Orca workers are exempt through the first-prompt decision recorded under `PLUGIN
 
 ### Antigravity
 
-In Antigravity 1.5.16, `PreToolUse` checks parent `write_file`, `edit_file`, `write_to_file`, `replace_file_content` and `multi_replace_file_content` targets (`Path` or `TargetFile`) with the Claude Code path rules (both final symlink and referent). External targets outside system temp return `force_ask` with the named-file and exact-diff requirement. Marked workers are exempt via `PLUGIN_DATA`; unresolved mode denies the edit. The last three tool names come from the contract and remain untested live.
+In Antigravity, `PreToolUse` checks parent `write_file`, `edit_file`, `write_to_file`, `replace_file_content`, `multi_replace_file_content` (last three untested live) via `Path`/`TargetFile` using Claude Code rules (symlink and referent); external non-temp targets return `force_ask` (named-file, exact-diff). Marked workers (`PLUGIN_DATA`) and native subagents (`1.5.22+`: `rootConversationId != conversationId`, not `agent_id`) are exempt but hit [worker agent-config guard](#worker-agent-config-guard); unresolved mode denies.
 
 Live checks: the parent guard and a first-line worker role on 2026-11-24 (`edcf3e0`, `agy` 1.5.16 in Orca); marking of an Orca-dispatched worker on 2026-11-25 (`agy` 1.5.17, Orca 1.4.274).
 
@@ -57,7 +57,7 @@ On [parent-guarded](#parent-edit-guard) edit tools, in either mode, `PreToolUse`
 
 ## Worker action guard
 
-In Claude Code (`Bash`, `PowerShell`), Codex (`Bash`) and Antigravity (`run_command`), `PreToolUse` guards Orca-marked `write` workers (role recorded write-once at the first prompt) and native subagents (`agent_id`), in either mode; parent, unmarked, and non-`write` workers (`explore`, `verify`, `review`, `refute`) stay exempt.
+In Claude Code (`Bash`, `PowerShell`), Codex (`Bash`), and Antigravity (`run_command`), `PreToolUse` guards Orca-marked `write` workers (first-prompt role) and native subagents (`agent_id`, or Antigravity 1.5.22+ `rootConversationId != conversationId`), in either mode; parent, unmarked, and non-`write` workers (`explore`, `verify`, `review`, `refute`) stay exempt.
 
 - **Workspace-scoped actions** (effective directory after literal `cd`/`pushd`, `env -C`, `git -C`, `--git-dir`, `--work-tree`, or tool dir flags is inside the workspace; non-literal or external directories stay open): destructive git (`reset`, `clean`, `checkout`, `switch`, `restore`, `rebase`, `stash` except `list`/`show`, `cherry-pick`, `merge`, `pull`, `revert`, `am`, `branch` `-d`/`-D`/`-f`/`-m`/`-M`, `update-ref`), package installs (`npm`/`pnpm`/`yarn`/`bun` `install`/`i`/`add`/`ci`, `pip`/`pip3`/`python -m pip install`, `uv` `add`/`sync`/`pip install`, `poetry`/`cargo` `add`/`install`, `gem`/`bundle` `install`, `composer` `install`/`require`, `go` `get`/`install`, `brew install`), migrations (`manage.py migrate`, `rails`/`rake db:migrate`, `prisma migrate`, `alembic` `upgrade`/`downgrade`, `knex migrate:*`, `sequelize db:migrate`), and repo-wide formatters (`prettier --write`, `eslint --fix`, `black`, `ruff format`/`--fix`, `gofmt -w`, `cargo fmt` with no path, `.`, `./`, or workspace root).
 - **Secret reads** (any directory): arguments or input redirections naming `.env`/`.env.<suffix>` (except `.example`, `.sample`, `.template`), `~/.ssh`, `~/.aws/credentials`, `~/.netrc`/`.netrc`, `.npmrc`, `.pypirc`, `id_rsa`/`id_ed25519`, or another user's home (`/Users/<other>`, `/home/<other>`).

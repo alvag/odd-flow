@@ -3029,24 +3029,29 @@ ANTIGRAVITY_EDIT_TOOLS = {
 }
 
 
+def antigravity_native_subagent(payload):
+    """Return True when payload comes from an Antigravity native subagent."""
+    conversation_id = payload.get("conversationId")
+    root_id = payload.get("rootConversationId")
+    if isinstance(root_id, str) and root_id:
+        return isinstance(conversation_id, str) and bool(conversation_id) and root_id != conversation_id
+    agent_id = payload.get("agent_id")
+    return isinstance(agent_id, str) and bool(agent_id)
+
+
 def antigravity_edit_decision(payload, args):
     """Classify a parent edit; returns (decision, reason) with decision None to allow."""
     conversation = payload.get("conversationId")
     delegate = "Full delegation sends workspace changes to a bounded writer."
     target = None
     try:
-        agent_id = payload.get("agent_id")
-        native = isinstance(agent_id, str) and bool(agent_id)
+        native = antigravity_native_subagent(payload)
         prompt_hook = load_prompt_hook()
         worker = prompt_hook.is_worker_session(conversation)
         if native or worker:
             granted = set() if native else prompt_hook.worker_surfaces(conversation)
             reason = worker_edit_denial([args.get("Path"), args.get("TargetFile")], payload, granted)
-            if reason:
-                return "deny", reason
-        # agent_id only adds the agent-config check; it does not exempt a call from the parent guard.
-        if worker:
-            return None, None
+            return ("deny" if reason else None), reason
         mode = prompt_hook.mode_state(conversation).get("mode")
         if mode == "organic":
             return None, None
@@ -3088,7 +3093,8 @@ def antigravity_main():
             normalized = {
                 "cwd": payload.get("cwd") or (workspaces[0] if isinstance(workspaces, list) and workspaces else None),
                 "conversationId": payload.get("conversationId"),
-                "agent_id": payload.get("agent_id"),
+                "agent_id": (payload.get("agent_id") or payload.get("conversationId"))
+                if antigravity_native_subagent(payload) else None,
             }
             if name == "run_command":
                 normalized |= {

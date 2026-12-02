@@ -131,7 +131,7 @@ class PreToolUseCheck(unittest.TestCase):
             print(f"SKIP {self._testMethodName}: {symlink_skip}", flush=True)
             self.skipTest(symlink_skip)
 
-    def check(self, name, args, decision="allow", *reason, conversation="parent", **payload):
+    def check(self, name, args, decision="allow", *reason, conversation="parent", hook_env=env, **payload):
         entry, = hooks["PreToolUse"]
         self.assertIn("matcher", entry)
         hook, = entry["hooks"]
@@ -140,7 +140,7 @@ class PreToolUseCheck(unittest.TestCase):
         output = run_hook(hook["command"], {
             "toolCall": {"id": "call-1", "name": name, "args": args}, "conversationId": conversation,
             "cwd": str(workspace / "src"), "workspacePaths": [str(workspace)],
-            "hookEventName": "PreToolUse"} | payload)
+            "hookEventName": "PreToolUse"} | payload, hook_env=hook_env)
         self.assertEqual(output["decision"], decision)
         if decision == "allow":
             self.assertNotIn("reason", output)
@@ -267,6 +267,98 @@ class PreToolUseCheck(unittest.TestCase):
                 self.check("invoke_subagent", {"Prompt": valid}, conversation=conversation)
         self.check("run_command", {"CommandLine": "printf x > code.py"})
         self.check("invoke_subagent", {"Prompt": "# Role: explore"})
+
+    def test_agy_1522_native_subagent_and_main_session_edits(self):
+        root_id = "d0591434-2bba-4119-986c-9fdebb40ca8d"
+        sub_id = "3281d844-7be5-4622-a3f9-eda9fd68c4df"
+        full_env = env | {"ODD_ORCHESTRATOR_MODE": "full-delegation"}
+        multi_edit_args = {
+            "Edits": [
+                {"Replacement": "LINE ONE", "Target": "line one"},
+                {"Replacement": "LINE THREE", "Target": "line three"},
+            ],
+            "Path": str(workspace / "sample.txt"),
+        }
+        multi_edit_hook = {
+            "Edits": [{"Replacement": "A", "Target": "a"}],
+            "Path": str(workspace / ".agents/hooks.json"),
+        }
+        extra = {"lastUserInput": "", "modelName": "gemini-4-hydrogen-low", "stepIdx": 4}
+
+        # Recorded agy 1.5.22 main session (rootConversationId == conversationId, no agent_id).
+        self.check("edit_file", multi_edit_args, "allow", conversation=root_id,
+                   rootConversationId=root_id, cwd=str(workspace), **extra)
+        self.check("edit_file", multi_edit_args, "deny", "bounded writer", conversation=root_id,
+                   hook_env=full_env, rootConversationId=root_id, cwd=str(workspace), **extra)
+        self.check("write_file", {"Path": ".agents/hooks.json"}, "allow", conversation=root_id,
+                   rootConversationId=root_id, cwd=str(workspace))
+        self.check("write_file", {"Path": ".agents/hooks.json"}, "deny", "bounded writer",
+                   conversation=root_id, hook_env=full_env, rootConversationId=root_id, cwd=str(workspace))
+
+        # Recorded agy 1.5.22 native subagent (rootConversationId != conversationId, no agent_id).
+        for mode_env in (env, full_env):
+            self.check("write_file", {"Path": str(workspace / "sub.txt"), "Content": "hello", "Overwrite": True},
+                       "allow", conversation=sub_id, hook_env=mode_env,
+                       rootConversationId=root_id, cwd=str(workspace), **extra)
+            self.check("write_file", {"Path": str(workspace / ".agents/hooks.json")},
+                       "deny", "agent hook or settings file", conversation=sub_id, hook_env=mode_env,
+                       rootConversationId=root_id, cwd=str(workspace), **extra)
+            self.check("edit_file", multi_edit_args, "allow", conversation=sub_id, hook_env=mode_env,
+                       rootConversationId=root_id, cwd=str(workspace), **extra)
+            self.check("edit_file", multi_edit_hook, "deny", "agent hook or settings file",
+                       conversation=sub_id, hook_env=mode_env, rootConversationId=root_id,
+                       cwd=str(workspace), **extra)
+
+        # Fallback and main-session-never-subagent invariants.
+        self.check("write_file", {"Path": "code.py"}, "allow", conversation="agy-empty-root",
+                   hook_env=full_env, rootConversationId="", agent_id="child")
+        self.check("write_file", {"Path": "code.py"}, "deny", "bounded writer",
+                   conversation=root_id, hook_env=full_env, rootConversationId=root_id, agent_id="child")
+
+    def test_agy_1522_native_subagent_run_command_and_seam_check(self):
+        root_id = "d0591434-2bba-4119-986c-9fdebb40ca8d"
+        sub_id = "3281d844-7be5-4622-a3f9-eda9fd68c4df"
+        full_env = env | {"ODD_ORCHESTRATOR_MODE": "full-delegation"}
+        extra = {"lastUserInput": "", "modelName": "gemini-4-hydrogen-low", "stepIdx": 4}
+
+        for mode_env in (env, full_env):
+            self.check("run_command", {"CommandLine": "echo subagent-ok", "WaitMsBeforeAsync": 5000,
+                                       "toolSummary": "Echo subagent-ok"},
+                       "allow", conversation=sub_id, hook_env=mode_env,
+                       rootConversationId=root_id, cwd=str(workspace), **extra)
+            for dangerous in ("git reset --hard", "cat .env"):
+                self.check("run_command", {"CommandLine": dangerous}, "deny", "writers do not run",
+                           conversation=sub_id, hook_env=mode_env,
+                           rootConversationId=root_id, cwd=str(workspace), **extra)
+                self.check("run_command", {"CommandLine": dangerous}, "allow",
+                           conversation=root_id, hook_env=mode_env,
+                           rootConversationId=root_id, cwd=str(workspace), **extra)
+
+        # Main session with matching rootConversationId ignores stray agent_id.
+        self.check("run_command", {"CommandLine": "git reset --hard"}, "allow",
+                   conversation=root_id, hook_env=full_env, rootConversationId=root_id,
+                   agent_id="child", cwd=str(workspace))
+
+        # Seam-check counts main-session writer launches and ignores native subagent launches/commits.
+        seam_root = "seam-root-1522"
+        seam_sub = "seam-sub-1522"
+        pre_hook, = hooks["PreInvocation"]
+        run_hook(pre_hook["command"], {"conversationId": seam_root, "lastUserInput": "work",
+                                       "invocationNum": 0, "cwd": str(workspace),
+                                       "workspacePaths": [str(workspace)]}, hook_env=full_env)
+        self.check("invoke_subagent", {"Prompt": valid}, "allow", conversation=seam_root,
+                   hook_env=full_env, rootConversationId=seam_root, cwd=str(workspace))
+        self.check("invoke_subagent", {"Prompt": valid}, "allow", conversation=seam_root,
+                   hook_env=full_env, rootConversationId=seam_root, cwd=str(workspace))
+        self.check("invoke_subagent", {"Prompt": valid}, "allow", conversation=seam_sub,
+                   hook_env=full_env, rootConversationId=seam_root, cwd=str(workspace))
+        self.check("run_command", {"CommandLine": "git commit -F msg"}, "allow", conversation=seam_sub,
+                   hook_env=full_env, rootConversationId=seam_root, cwd=str(workspace))
+        self.check("run_command", {"CommandLine": "git commit -F msg"}, "deny",
+                   "2 writer launches ran since the last commit", conversation=seam_root,
+                   hook_env=full_env, rootConversationId=seam_root, cwd=str(workspace))
+        self.check("run_command", {"CommandLine": "git commit -F msg"}, "allow", conversation=seam_root,
+                   hook_env=full_env, rootConversationId=seam_root, cwd=str(workspace))
 
 
 unittest.main(verbosity=2)
