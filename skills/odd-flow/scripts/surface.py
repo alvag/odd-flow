@@ -6,7 +6,6 @@ import glob
 import ntpath
 from pathlib import Path
 import re
-import sys
 
 ROLE = "# Role: write"
 HEADING = "## Allowed edit surfaces"

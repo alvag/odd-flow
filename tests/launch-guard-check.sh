@@ -47,8 +47,20 @@ SHELL_RUNTIMES = (
 
 
 class LaunchGuardCheck(unittest.TestCase):
-    def decision(self, command=None, *, prompt=None, runtime="claude", tool="Bash", hook_env=env):
-        payload = {"cwd": str(scratch)}
+    def decision(
+        self,
+        command=None,
+        *,
+        prompt=None,
+        runtime="claude",
+        tool="Bash",
+        hook_env=env,
+        cwd=scratch,
+        session_id=None,
+    ):
+        payload = {"cwd": str(cwd)}
+        if session_id is not None and runtime != "antigravity":
+            payload["session_id"] = session_id
         if runtime == "antigravity":
             if tool == "invoke_subagent":
                 payload["toolCall"] = {"name": "invoke_subagent", "args": {"Prompt": prompt}}
@@ -166,6 +178,27 @@ class LaunchGuardCheck(unittest.TestCase):
         broken = dict(env, CLAUDE_PLUGIN_ROOT=str(scratch / "missing"), PLUGIN_ROOT=str(scratch / "missing"))
         self.allow(prompt=bad, runtime="claude", tool="Agent", hook_env=broken)
         self.allow(command="orca orchestration task-create --spec-file bad.md", runtime="claude", tool="Bash", hook_env=broken)
+
+    def test_three_writer_launches_do_not_block_parent_commit(self):
+        repo = scratch / "workspace"
+        repo.mkdir(exist_ok=True)
+        subprocess.run(["git", "init", "-q", str(repo)], env=env, check=True)
+        parent_env = dict(
+            env,
+            CLAUDE_PLUGIN_DATA=str(scratch / "data"),
+            CLAUDE_CODE_SESSION_ID="parent",
+            ODD_ORCHESTRATOR_MODE="full-delegation",
+        )
+        for _ in range(3):
+            self.allow(prompt=valid, runtime="claude", tool="Agent", cwd=repo, session_id="parent", hook_env=parent_env)
+        self.allow(
+            command="git commit -m x",
+            runtime="claude",
+            tool="Bash",
+            cwd=repo,
+            session_id="parent",
+            hook_env=parent_env,
+        )
 
 
 unittest.main(verbosity=2)

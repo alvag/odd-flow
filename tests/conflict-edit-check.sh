@@ -1000,9 +1000,9 @@ shim_cases = (
     "claude Write: failing env rev-parse preserves stripped-root odd/tasks allow",
     "codex apply_patch: failing env rev-parse preserves stripped-root deny",
     "antigravity write_file: failing env rev-parse preserves stripped-root deny",
-    "claude Edit: slow env rev-parse fails closed on dotfiles",
-    "codex apply_patch: slow env rev-parse fails closed on dotfiles",
-    "antigravity write_file: slow env rev-parse fails closed on dotfiles",
+    "claude Edit: slow env rev-parse allows",
+    "codex apply_patch: slow env rev-parse allows",
+    "antigravity write_file: slow env rev-parse allows",
 )
 if shim_skip:
     for label in shim_cases:

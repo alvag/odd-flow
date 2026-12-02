@@ -420,6 +420,17 @@ check("S6 non-Git workspace uses project directory",
 check("S6 non-Git workspace falls back to payload cwd", edit("code", cwd=folder / "src"), "deny")
 check("S7 internal resolution error allows", edit("bad\0path"))
 
+check("S5 write worker first prompt stays silent in organic mode",
+      prompt("worker-state-check", "# Role: write\nTask"))
+check("S5 write worker is exempt", edit("code", session="worker-state-check", **full))
+actual_data_dirs = {entry.name for entry in data.iterdir()}
+removed_data_dirs = {"worker-surfaces", "worker-roles", "worker-action-grants", "writer-launches"}
+if actual_data_dirs != {"prompt-sessions", "session-modes"} or (actual_data_dirs & removed_data_dirs):
+    failed += 1
+    print(f"FAIL S5 plugin data dir holds only prompt-sessions and session-modes: {sorted(actual_data_dirs)}")
+else:
+    print("PASS S5 plugin data dir holds only prompt-sessions and session-modes")
+
 hooks = json.loads((root / "hooks/hooks.json").read_text())["hooks"]
 matched = {tool for entry in hooks["PreToolUse"] for tool in entry["matcher"].split("|")}
 if not {"Agent", "Task", "Bash", "PowerShell", "Edit", "Write", "NotebookEdit"} <= matched:
