@@ -47,6 +47,8 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Fixed
 
+- The Codex `PreToolUse` command handler in `hooks/codex-hooks.json` now sets `"onFailure": "block"` (while keeping the 10 s timeout and leaving `SessionStart` and `UserPromptSubmit` unchanged), so Codex 0.173.0+ fails closed when the hook exits nonzero or times out while Codex 0.171.0 ignores the field.
+
 - `delegation.md` now rejects a writer result on any non-zero `surface.py agent-config` exit (1 flagged, 2 could not check), `surface.py` (`exact_agent_config_entry`) and `scripts/pre-tool-use.py` (`named_agent_config`) share exact non-glob `AGENT_CONFIG` grant parsing (rejecting bare roots such as `.claude` and `/.` directory suffixes), `scripts/pre-tool-use.py` reports a `surface.py` load failure instead of calling edits agent hook or settings files when `surface.py` cannot load, and `tests/agent-config-shell-check.sh` and `tests/worker-config-guard-check.sh` assert exact exit-1 output, ordinary-path load-failure denial, FIFO entries, symlinked snapshot output targets, and unreadable directories (#204, items 1, 2, 4, 6).
 
 - Workers and native subagents can no longer edit inside Git directories (`.git`, per-worktree git dir, and common dir outside the workspace root, resolved without a subprocess, with `.git`-path spelling fallback) across Claude Code, Codex, and Antigravity (`scripts/pre-tool-use.py`), and `skills/odd-flow/scripts/surface.py` (`SNAPSHOT_VERSION = 3`) now snapshots and flags ungrantable changes to `hooks/`, `config`, and `config.worktree` under `git:` in `snapshot` and `agent-config`, ignoring `[branch "..."]` sections, `url`/`pushurl`/`fetch` in `[remote "..."]`, and `url`/`active` in `[submodule "..."]` (#205).

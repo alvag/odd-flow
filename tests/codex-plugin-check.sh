@@ -85,6 +85,11 @@ class CodexPluginCheck(unittest.TestCase):
                 shlex.split(hook["command"]),
                 ["python3", "-I", "${PLUGIN_ROOT}/scripts/" + script, "--runtime", "codex"],
             )
+            self.assertEqual(hook["timeout"], 10)
+            if entry is pre:
+                self.assertEqual(hook.get("onFailure"), "block")
+            else:
+                self.assertNotIn("onFailure", hook)
             self.assertTrue((root / "scripts" / script).is_file())
 
     def test_session_start_binds_codex_profile(self):
