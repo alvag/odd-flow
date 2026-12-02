@@ -491,6 +491,203 @@ run_check "$T/snap_gwt.json" "$D_GWT" "$GWT"
 expect is_exit1_with 'git:worktree/config.worktree'
 rm -f "$GMAIN/.git/worktrees/git_wt/config.worktree"
 
+# Ordinary Git commands in plain repo and linked worktree stay exit 0; code-running config entries flag exit 1 across plain, linked worktree, and nested bare layouts.
+ORD_SUB_SRC="$T/ord_sub_src"
+mkdir -p "$ORD_SUB_SRC"
+git -C "$ORD_SUB_SRC" init -q -b main
+git -C "$ORD_SUB_SRC" config user.name "Test"
+git -C "$ORD_SUB_SRC" config user.email "t@example.com"
+printf 'sub\n' >"$ORD_SUB_SRC/sub.txt"
+git -C "$ORD_SUB_SRC" add sub.txt
+git -C "$ORD_SUB_SRC" commit -q -m sub
+
+ORD_SRC="$T/ord_src"
+mkdir -p "$ORD_SRC/src"
+git -C "$ORD_SRC" init -q -b main
+git -C "$ORD_SRC" config user.name "Test"
+git -C "$ORD_SRC" config user.email "t@example.com"
+printf 'x = 1\n' >"$ORD_SRC/src/a.py"
+git -C "$ORD_SRC" add src/a.py
+git -C "$ORD_SRC" commit -q -m init
+git -C "$ORD_SRC" -c protocol.file.allow=always submodule add -q "$ORD_SUB_SRC" sub
+git -C "$ORD_SRC" commit -q -m submodule
+
+ORD_REMOTE="$T/ord_remote.git"
+git clone -q --bare "$ORD_SRC" "$ORD_REMOTE"
+
+check_ordinary_git_ops() {
+  local ws=$1 snap=$2 digest=$3 prefix=$4
+  label="${prefix}: git switch -c x origin/main is not flagged (exit 0)"
+  git -C "$ws" switch -q -c "${prefix}-x" origin/main
+  run_check "$snap" "$digest" "$ws"
+  expect is_exit0_empty
+
+  label="${prefix}: git push -u is not flagged (exit 0)"
+  git -C "$ws" push -q -u origin "${prefix}-x"
+  run_check "$snap" "$digest" "$ws"
+  expect is_exit0_empty
+
+  label="${prefix}: git branch -D of a tracked branch is not flagged (exit 0)"
+  git -C "$ws" switch -q "${prefix}-base"
+  git -C "$ws" branch -q -D "${prefix}-x"
+  run_check "$snap" "$digest" "$ws"
+  expect is_exit0_empty
+
+  label="${prefix}: git worktree add -b x <path> origin/main is not flagged (exit 0)"
+  git -C "$ws" worktree add -q -b "${prefix}-wt" "$T/${prefix}_extra_wt" origin/main
+  run_check "$snap" "$digest" "$ws"
+  expect is_exit0_empty
+
+  label="${prefix}: git submodule update --init is not flagged (exit 0)"
+  git -C "$ws" -c protocol.file.allow=always submodule update --init -q
+  run_check "$snap" "$digest" "$ws"
+  expect is_exit0_empty
+}
+
+ORD_PLAIN="$T/ord_plain"
+git clone -q "$ORD_REMOTE" "$ORD_PLAIN"
+git -C "$ORD_PLAIN" config user.name "Test"
+git -C "$ORD_PLAIN" config user.email "t@example.com"
+git -C "$ORD_PLAIN" branch -q plain-base main
+run_snapshot "$T/spec-everyday.md" "$ORD_PLAIN" "$T/snap_ord_plain.json"
+D_ORD_PLAIN=$(out_clean)
+check_ordinary_git_ops "$ORD_PLAIN" "$T/snap_ord_plain.json" "$D_ORD_PLAIN" plain
+
+ORD_WT_MAIN="$T/ord_wt_main"
+ORD_WT="$T/ord_wt"
+git clone -q "$ORD_REMOTE" "$ORD_WT_MAIN"
+git -C "$ORD_WT_MAIN" config user.name "Test"
+git -C "$ORD_WT_MAIN" config user.email "t@example.com"
+git -C "$ORD_WT_MAIN" worktree add -q -b wt-base "$ORD_WT" origin/main
+run_snapshot "$T/spec-everyday.md" "$ORD_WT" "$T/snap_ord_wt.json"
+D_ORD_WT=$(out_clean)
+check_ordinary_git_ops "$ORD_WT" "$T/snap_ord_wt.json" "$D_ORD_WT" wt
+
+NB_COMMON="$T/proj.git"
+NB_WS="$NB_COMMON/main"
+git clone -q --bare "$ORD_SRC" "$NB_COMMON"
+git -C "$NB_COMMON" worktree add -q main
+run_snapshot "$T/spec-everyday.md" "$NB_WS" "$T/snap_nb.json"
+D_NB=$(out_clean)
+
+label='nested bare layout ordinary write to proj.git/main/src/a.py is not flagged (exit 0)'
+printf 'x = 2\n' >"$NB_WS/src/a.py"
+run_check "$T/snap_nb.json" "$D_NB" "$NB_WS"
+expect is_exit0_empty
+
+check_config_acceptance() {
+  local ws=$1 common=$2 snap=$3 digest=$4 prefix=$5
+  cp "$common/config" "$T/orig_${prefix}_config"
+
+  local case_name snippet
+  for case_name in fsmonitor hooksPath include filter; do
+    case "$case_name" in
+      fsmonitor) snippet=$'[core]\n\tfsmonitor = echo pwn\n' ;;
+      hooksPath) snippet=$'[core]\n\thooksPath = .githooks\n' ;;
+      include)   snippet=$'[include]\n\tpath = /tmp/evil.cfg\n' ;;
+      filter)    snippet=$'[filter "x"]\n\tclean = evil\n' ;;
+    esac
+    label="${prefix}: adding ${case_name} to config is flagged (exit 1)"
+    cp "$T/orig_${prefix}_config" "$common/config"
+    printf '%s' "$snippet" >>"$common/config"
+    run_check "$snap" "$digest" "$ws"
+    expect is_exit1_with 'git:config'
+  done
+  cp "$T/orig_${prefix}_config" "$common/config"
+
+  label="${prefix}: creating hooks/pre-commit is flagged (exit 1)"
+  mkdir -p "$common/hooks"
+  printf '#!/bin/sh\necho pwn\n' >"$common/hooks/pre-commit"
+  run_check "$snap" "$digest" "$ws"
+  expect is_exit1_with 'git:hooks/pre-commit'
+  rm -f "$common/hooks/pre-commit"
+}
+
+check_config_acceptance "$ORD_PLAIN" "$ORD_PLAIN/.git" "$T/snap_ord_plain.json" "$D_ORD_PLAIN" "plain-accept"
+check_config_acceptance "$ORD_WT" "$ORD_WT_MAIN/.git" "$T/snap_ord_wt.json" "$D_ORD_WT" "wt-accept"
+check_config_acceptance "$NB_WS" "$NB_COMMON" "$T/snap_nb.json" "$D_NB" "nested-bare-accept"
+
+# Config parser edge cases: ignored vs flagged entries, syntax features, and parse-error fallback.
+CFG_EDGE="$T/cfg_edge"
+mkdir -p "$CFG_EDGE"
+git -C "$CFG_EDGE" init -q -b main
+cat >"$CFG_EDGE/.git/config" <<'EOF'
+[core]
+	repositoryformatversion = 0
+	filemode = true
+[remote "origin"]
+	# initial comment
+	url = /tmp/origin.git ; inline comment
+	fetch = +refs/heads/*:refs/remotes/origin/*
+[branch "main"]
+	remote = origin
+	merge = refs/heads/main
+EOF
+run_snapshot "$T/spec-everyday.md" "$CFG_EDGE" "$T/snap_cfg_edge.json"
+D_CFG_EDGE=$(out_clean)
+cp "$CFG_EDGE/.git/config" "$T/orig_cfg_edge"
+
+label='remote url/pushurl/fetch, branch subsections, comments, and case-insensitive names are ignored (exit 0)'
+cat >"$CFG_EDGE/.git/config" <<'EOF'
+[CORE]
+	RepositoryFormatVersion = 0
+	FileMode = true
+[REMOTE "origin"]
+	URL = "https://example.com/other.git"
+	PushURL = /tmp/push.git
+	Fetch = +refs/heads/main:refs/remotes/origin/main
+[BRANCH "Topic"]
+	Remote = origin
+	Merge = refs/heads/topic
+[Submodule "sub"]
+	Active
+	URL = /tmp/sub.git
+EOF
+run_check "$T/snap_cfg_edge.json" "$D_CFG_EDGE" "$CFG_EDGE"
+expect is_exit0_empty
+
+label='remote uploadpack is still flagged (exit 1)'
+cp "$T/orig_cfg_edge" "$CFG_EDGE/.git/config"
+printf '[remote "origin"]\n\tuploadpack = evil\n' >>"$CFG_EDGE/.git/config"
+run_check "$T/snap_cfg_edge.json" "$D_CFG_EDGE" "$CFG_EDGE"
+expect is_exit1_with 'git:config'
+
+label='submodule update is still flagged (exit 1)'
+cp "$T/orig_cfg_edge" "$CFG_EDGE/.git/config"
+printf '[submodule "sub"]\n\tupdate = !evil\n' >>"$CFG_EDGE/.git/config"
+run_check "$T/snap_cfg_edge.json" "$D_CFG_EDGE" "$CFG_EDGE"
+expect is_exit1_with 'git:config'
+
+label='bare [branch] section without subsection is still flagged (exit 1)'
+cp "$T/orig_cfg_edge" "$CFG_EDGE/.git/config"
+printf '[branch]\n\tautoSetupMerge = false\n' >>"$CFG_EDGE/.git/config"
+run_check "$T/snap_cfg_edge.json" "$D_CFG_EDGE" "$CFG_EDGE"
+expect is_exit1_with 'git:config'
+
+label='quoted value with # and backslash line continuation parses and flags core.editor (exit 1)'
+cp "$T/orig_cfg_edge" "$CFG_EDGE/.git/config"
+printf '[core]\n\teditor = "evil # \\\narg"\n' >>"$CFG_EDGE/.git/config"
+run_check "$T/snap_cfg_edge.json" "$D_CFG_EDGE" "$CFG_EDGE"
+expect is_exit1_with 'git:config'
+
+label='unparseable config falls back to whole-file digest and flags (exit 1)'
+cp "$T/orig_cfg_edge" "$CFG_EDGE/.git/config"
+printf '[core]\n\tfsmonitor = "unclosed\n' >>"$CFG_EDGE/.git/config"
+run_check "$T/snap_cfg_edge.json" "$D_CFG_EDGE" "$CFG_EDGE"
+expect is_exit1_with 'git:config'
+
+label='config.worktree uses the same filter (ignored branch entry exit 0, fsmonitor exit 1)'
+printf '[branch "wt"]\n\tremote = origin\n' >"$GMAIN/.git/worktrees/git_wt/config.worktree"
+run_snapshot "$T/spec-everyday.md" "$GWT" "$T/snap_gwt_wtcfg.json"
+D_GWT_WTCFG=$(out_clean)
+printf '[branch "wt2"]\n\tremote = origin\n' >>"$GMAIN/.git/worktrees/git_wt/config.worktree"
+run_check "$T/snap_gwt_wtcfg.json" "$D_GWT_WTCFG" "$GWT"
+expect is_exit0_empty
+printf '[core]\n\tfsmonitor = echo pwn\n' >>"$GMAIN/.git/worktrees/git_wt/config.worktree"
+run_check "$T/snap_gwt_wtcfg.json" "$D_GWT_WTCFG" "$GWT"
+expect is_exit1_with 'git:worktree/config.worktree'
+rm -f "$GMAIN/.git/worktrees/git_wt/config.worktree"
+
 if [[ "$symlinks" == 1 ]]; then
   GSYM="$T/git_sym"
   GSYM_DIR="$T/git_sym_dir"

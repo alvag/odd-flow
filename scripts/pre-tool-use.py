@@ -1123,12 +1123,15 @@ def git_internal_dirs(root):
 
 
 def git_internal_name(path, git_dirs, root):
-    """Return a display name when path falls inside any Git directory, else None."""
+    """Return a display name when path falls inside a Git directory outside root or in root/.git."""
+    dot_git = root / ".git"
     for gdir in git_dirs:
         spelled = workspace_spelling(path, gdir)
         if spelled == gdir or spelled.is_relative_to(gdir):
             root_spelled = workspace_spelling(spelled, root)
             if root_spelled.is_relative_to(root):
+                if gdir != dot_git and gdir != root and workspace_spelling(root, gdir).is_relative_to(gdir):
+                    continue
                 return root_spelled.relative_to(root).as_posix()
             return str(spelled)
     return None

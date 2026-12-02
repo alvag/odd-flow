@@ -36,6 +36,12 @@ AGENT_CONFIG = re.compile(rf"(?:\A|/)(?:{'|'.join(AGENT_CONFIG_PATTERNS)})")
 AGENT_CONFIG_ROOTS = frozenset({".claude", ".codex", ".agents", ".agent", "_agents", "_agent"})
 GIT_KEY_PREFIX = "git:"
 GIT_PROTECTED_FILES = ("config", "config.worktree")
+GIT_IGNORED_REMOTE_KEYS = frozenset({"url", "pushurl", "fetch"})
+GIT_IGNORED_SUBMODULE_KEYS = frozenset({"url", "active"})
+GIT_SECTION_CHARS = re.compile(r"[A-Za-z0-9-]+")
+GIT_LEGACY_SUB_CHARS = re.compile(r"[A-Za-z0-9.-]+")
+GIT_KEY_NAME = re.compile(r"[A-Za-z][A-Za-z0-9-]*")
+GIT_VALUE_ESCAPES = {"n": "\n", "t": "\t", "b": "\b", '"': '"', "\\": "\\"}
 SNAPSHOT_VERSION = 3
 SNAPSHOT_TYPES = frozenset({"file", "symlink", "other"})
 HEX_SHA256 = re.compile(r"[0-9a-f]{64}\Z")
@@ -43,6 +49,10 @@ HEX_SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 
 class SurfaceError(ValueError):
     """A spec file or declaration could not be validated."""
+
+
+class GitConfigParseError(ValueError):
+    """A Git config file could not be parsed."""
 
 
 def is_writer(spec):
@@ -139,6 +149,179 @@ def check(spec):
     return entries
 
 
+def _parse_git_section(text, pos):
+    """Parse a Git config [section] or [section \"subsection\"] header starting at '['."""
+    n = len(text)
+    pos += 1
+    match = GIT_SECTION_CHARS.match(text, pos)
+    if match is None:
+        raise GitConfigParseError("expected section name")
+    section = match[0].lower()
+    pos = match.end()
+    subsection = None
+    if pos < n and text[pos] == ".":
+        pos += 1
+        sub_match = GIT_LEGACY_SUB_CHARS.match(text, pos)
+        if sub_match is None:
+            raise GitConfigParseError("expected legacy subsection name")
+        subsection = sub_match[0].lower()
+        pos = sub_match.end()
+        if pos >= n or text[pos] != "]":
+            raise GitConfigParseError("expected closing ']' after legacy subsection")
+        return section, subsection, pos + 1
+    if pos < n and text[pos] in " \t":
+        while pos < n and text[pos] in " \t":
+            pos += 1
+        if pos >= n or text[pos] != '"':
+            raise GitConfigParseError("expected quoted subsection")
+        pos += 1
+        sub = []
+        while pos < n and text[pos] != '"':
+            ch = text[pos]
+            if ch in "\r\n":
+                raise GitConfigParseError("newline inside subsection")
+            if ch == "\\":
+                pos += 1
+                if pos >= n or text[pos] in "\r\n":
+                    raise GitConfigParseError("invalid escape in subsection")
+            sub.append(text[pos])
+            pos += 1
+        if pos >= n:
+            raise GitConfigParseError("unclosed subsection quote")
+        pos += 1
+        if pos >= n or text[pos] != "]":
+            raise GitConfigParseError("expected closing ']' after subsection")
+        return section, "".join(sub), pos + 1
+    if pos >= n or text[pos] != "]":
+        raise GitConfigParseError("expected closing ']' after section")
+    return section, subsection, pos + 1
+
+
+def _parse_git_value(text, pos):
+    """Parse a Git config value after '=' through the end of the logical line."""
+    n = len(text)
+    while pos < n and text[pos] in " \t":
+        pos += 1
+    buf = []
+    in_quotes = False
+    last_non_ws_len = 0
+    while pos < n:
+        if text[pos] == "\n" or text[pos:pos + 2] == "\r\n":
+            if in_quotes:
+                raise GitConfigParseError("unclosed quote before newline")
+            pos += 2 if text[pos] == "\r" else 1
+            break
+        ch = text[pos]
+        if ch == "\\":
+            pos += 1
+            if pos >= n:
+                raise GitConfigParseError("trailing backslash")
+            if text[pos] == "\n":
+                pos += 1
+                continue
+            if text[pos:pos + 2] == "\r\n":
+                pos += 2
+                continue
+            escaped = GIT_VALUE_ESCAPES.get(text[pos])
+            if escaped is None:
+                raise GitConfigParseError(f"invalid escape \\{text[pos]}")
+            pos += 1
+            buf.append(escaped)
+            last_non_ws_len = len(buf)
+        elif ch == '"':
+            in_quotes = not in_quotes
+            pos += 1
+            last_non_ws_len = len(buf)
+        elif not in_quotes and ch in "#;":
+            while pos < n and text[pos] != "\n":
+                pos += 1
+            if pos < n:
+                pos += 1
+            break
+        else:
+            pos += 1
+            buf.append(ch)
+            if in_quotes or ch not in " \t":
+                last_non_ws_len = len(buf)
+    if in_quotes:
+        raise GitConfigParseError("unclosed quote at end of file")
+    return "".join(buf[:last_non_ws_len]), pos
+
+
+def parse_git_config(text):
+    """Parse Git config text into (section, subsection, key, value) tuples."""
+    n = len(text)
+    pos = 0
+    section = ""
+    subsection = None
+    entries = []
+    while pos < n:
+        ch = text[pos]
+        if ch in " \t\n" or text[pos:pos + 2] == "\r\n":
+            pos += 2 if ch == "\r" else 1
+            continue
+        if ch in "#;":
+            while pos < n and text[pos] != "\n":
+                pos += 1
+            continue
+        if ch == "[":
+            section, subsection, pos = _parse_git_section(text, pos)
+            continue
+        key_match = GIT_KEY_NAME.match(text, pos)
+        if key_match is None:
+            raise GitConfigParseError("expected variable name")
+        key = key_match[0].lower()
+        pos = key_match.end()
+        while pos < n and text[pos] in " \t":
+            pos += 1
+        if pos >= n or text[pos] == "\n" or text[pos:pos + 2] == "\r\n":
+            entries.append((section, subsection, key, None))
+            if pos < n:
+                pos += 2 if text[pos] == "\r" else 1
+        elif text[pos] in "#;":
+            entries.append((section, subsection, key, None))
+            while pos < n and text[pos] != "\n":
+                pos += 1
+        elif text[pos] == "=":
+            value, pos = _parse_git_value(text, pos + 1)
+            entries.append((section, subsection, key, value))
+        else:
+            raise GitConfigParseError("expected '=' or end of line after variable name")
+    return entries
+
+
+def is_ignored_git_config_entry(section, subsection, key):
+    """Return True for ordinary branch/remote/submodule tracking entries ignored in config snapshots."""
+    if subsection is None:
+        return False
+    if section == "branch":
+        return True
+    if section == "remote":
+        return key in GIT_IGNORED_REMOTE_KEYS
+    if section == "submodule":
+        return key in GIT_IGNORED_SUBMODULE_KEYS
+    return False
+
+
+def sha256_git_config(path):
+    """Return the filtered sha256 digest of a Git config file, or whole-file digest if unparseable."""
+    try:
+        raw = Path(path).read_bytes()
+    except OSError as exc:
+        raise SurfaceError(f"cannot read protected path {str(path)!r}: {exc}") from exc
+    try:
+        entries = parse_git_config(raw.decode("utf-8"))
+    except (UnicodeDecodeError, GitConfigParseError):
+        return hashlib.sha256(raw).hexdigest()
+    kept = [
+        [section, subsection, key, value]
+        for section, subsection, key, value in entries
+        if not is_ignored_git_config_entry(section, subsection, key)
+    ]
+    payload = json.dumps(kept, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
 def sha256_file(path):
     """Return the hex sha256 digest of a regular file without following symlinks."""
     digest = hashlib.sha256()
@@ -151,7 +334,7 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
-def _record_non_dir(path, key, is_link, mode, records):
+def _record_non_dir(path, key, is_link, mode, records, file_hash=sha256_file):
     """Hash and store a symlink, regular file, or special file under key."""
     if is_link:
         try:
@@ -161,7 +344,7 @@ def _record_non_dir(path, key, is_link, mode, records):
         digest = hashlib.sha256(target.encode("utf-8", errors="surrogateescape")).hexdigest()
         records[key] = ("symlink", digest)
     elif stat.S_ISREG(mode):
-        records[key] = ("file", sha256_file(path))
+        records[key] = ("file", file_hash(path))
     else:
         records[key] = ("other", hashlib.sha256(b"").hexdigest())
 
@@ -301,7 +484,7 @@ def scan_git_config(root):
                 continue
             except OSError as exc:
                 raise SurfaceError(f"cannot inspect {key!r}: {exc}") from exc
-            _record_non_dir(item, key, stat.S_ISLNK(st.st_mode), st.st_mode, records)
+            _record_non_dir(item, key, stat.S_ISLNK(st.st_mode), st.st_mode, records, file_hash=sha256_git_config)
         _scan_git_hooks(dir_path / "hooks", f"{prefix}hooks", records)
     return records
 

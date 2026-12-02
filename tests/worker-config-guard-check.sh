@@ -370,6 +370,29 @@ for target in (bare_common / "config", bare_common / "hooks" / "pre-commit"):
     claude("deny", f"bare-repo worktree edit of {target.name}", str(target), "plain",
            reason=(target.name, "Git internal file"), not_reason="agent hook or settings file", ws=bare_ws)
 claude("allow", "bare-repo worktree ordinary write to src/a.py", "src/a.py", "plain", ws=bare_ws)
+
+nested_common = scratch / "proj.git"
+nested_ws = nested_common / "main"
+subprocess.run(["git", "clone", "-q", "--bare", str(wt_main), str(nested_common)], env=git_env, check=True)
+subprocess.run(["git", "-C", str(nested_common), "worktree", "add", "-q", "main"], env=git_env, check=True)
+(nested_ws / "src").mkdir(exist_ok=True)
+for target in (nested_common / "config", nested_common / "hooks" / "pre-commit"):
+    rel_from_ws = os.path.relpath(target, nested_ws).replace("\\", "/")
+    rel_from_src = os.path.relpath(target, nested_ws / "src").replace("\\", "/")
+    claude("deny", f"nested bare layout edit of {target.name}", str(target), "plain",
+           reason=(target.name, "Git internal file"), not_reason="agent hook or settings file", ws=nested_ws)
+    codex("deny", f"nested bare layout patch of {target.name}", add(rel_from_ws), "codex-worker",
+          ws=nested_ws, reason="Git internal file", not_reason="agent hook or settings file")
+    agy("deny", f"nested bare layout write_file of {target.name}", "write_file", {"Path": rel_from_src}, "agy-worker",
+        ws=nested_ws, reason="Git internal file", not_reason="agent hook or settings file")
+for target in ("src/a.py", "README.md"):
+    claude("allow", f"nested bare layout ordinary write to {target}", target, "plain", ws=nested_ws)
+    codex("allow", f"nested bare layout ordinary patch of {target}", add(target), "codex-worker", ws=nested_ws)
+    agy("allow", f"nested bare layout ordinary write_file of {target}", "write_file",
+        {"Path": f"../{target}"}, "agy-worker", ws=nested_ws)
+claude("deny", "nested bare layout edit of workspace .git", str(nested_ws / ".git"), "plain",
+       reason=(".git", "Git internal file"), not_reason="agent hook or settings file", ws=nested_ws)
+
 claude("allow", "a nested fixture .git path in a Git workspace", "tests/fixtures/repo/.git/HEAD", "plain")
 if symlinks:
     sym_ws, sym_git = scratch / "sym-ws", scratch / "sym.git"
