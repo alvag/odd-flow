@@ -413,12 +413,12 @@ check("S6 system temp outside the workspace is allowed", edit(str(temp / "scratc
 outside = "/odd-flow-parent-guard-external.md"
 check("S6/S7 non-temp external path asks for exact-diff confirmation",
       edit(outside), "ask", (outside, "named", "confirmed", "exact diff"))
-check("S6 missing path denies", edit(None), "deny")
-check("S6 non-string path denies", edit(7), "deny")
+check("S6 missing path allows", edit(None))
+check("S6 non-string path allows", edit(7))
 check("S6 non-Git workspace uses project directory",
       edit("../code", cwd=folder / "src", CLAUDE_PROJECT_DIR=str(folder)), "deny")
 check("S6 non-Git workspace falls back to payload cwd", edit("code", cwd=folder / "src"), "deny")
-check("S7 internal resolution error denies once mode is known", edit("bad\0path"), "deny")
+check("S7 internal resolution error allows", edit("bad\0path"))
 
 hooks = json.loads((root / "hooks/hooks.json").read_text())["hooks"]
 matched = {tool for entry in hooks["PreToolUse"] for tool in entry["matcher"].split("|")}

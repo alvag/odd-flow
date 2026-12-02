@@ -142,9 +142,29 @@ class CodexPreToolUseCheck(unittest.TestCase):
             "command": "*** Begin Patch\n*** Add File: ../odd/tasks/new.md\ninvalid\n*** End Patch",
         }):
             with self.subTest(args=args):
-                self.check("apply_patch", args, "Could not verify")
-        self.patch("*** Environment ID: remote\n*** Add File: ../odd/tasks/new.md\n+x",
-                   "Could not verify")
+                self.check("apply_patch", args)
+        self.patch("*** Environment ID: remote\n*** Add File: ../odd/tasks/new.md\n+x")
+
+    def test_unresolved_mode_allows(self):
+        self.patch("*** Add File: code.py\n+x", session="unresolved",
+                   cwd=workspace / "src")
+        broken_profiles = scratch / "broken-profiles"
+        broken_profiles.mkdir(exist_ok=True)
+        (broken_profiles / "profiles.json").write_text("not JSON")
+        entry, = hooks["PreToolUse"]
+        hook, = entry["hooks"]
+        argv = [arg.replace("${PLUGIN_ROOT}", env["PLUGIN_ROOT"]) for arg in shlex.split(hook["command"])]
+        result = subprocess.run(
+            argv,
+            input=json.dumps({
+                "hook_event_name": "PreToolUse", "tool_name": "apply_patch",
+                "tool_input": {"command": "*** Begin Patch\n*** Add File: code.py\n+x\n*** End Patch\n"},
+                "session_id": "unresolved", "cwd": str(workspace / "src"),
+            }),
+            cwd=scratch, env=dict(env, ODD_FLOW_HOME=str(broken_profiles)),
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual((result.returncode, result.stderr, result.stdout), (0, "", ""))
 
     def test_recognized_worker_and_organic_exemptions(self):
         body = "*** Add File: code.py\n+x"
@@ -155,11 +175,6 @@ class CodexPreToolUseCheck(unittest.TestCase):
 
     def test_literal_orca_writer_launches_in_both_modes(self):
         inline_launch = f"orca orchestration worker-start --spec={shlex.quote(valid)}"
-        valid_launch = inline_launch
-        if sys.platform == "win32":
-            valid_launch = "orca orchestration worker-start --spec-file 'valid spec.md'"
-            self.check("Bash", {"command": inline_launch}, "--spec-file")
-
         for session in ("parent", "organic"):
             with self.subTest(session=session):
                 self.check("Bash", {"command": "orca orchestration task-create --spec-file invalid.md"},
@@ -167,8 +182,8 @@ class CodexPreToolUseCheck(unittest.TestCase):
                 self.check("Bash", {"command": "orca orchestration task-create --spec-file 'valid spec.md'"},
                            session=session)
                 self.check("Bash", {"command": f"orca orchestration worker-start --spec {shlex.quote(writer)}"},
-                           "Allowed edit surfaces", session=session)
-                self.check("Bash", {"command": valid_launch}, session=session)
+                           session=session)
+                self.check("Bash", {"command": inline_launch}, session=session)
         self.check("Bash", {"command": "orca orchestration worker-start --task existing"})
         self.check("Bash", {"command": "printf x > code.py"})
 

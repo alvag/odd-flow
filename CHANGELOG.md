@@ -157,6 +157,10 @@ separately; see the [compatibility table](docs/compatibility.md).
 - `tests/install-check.sh` builds the expected checkout path with symlinks resolved, so checkouts under `/tmp`, `/var` or `$TMPDIR` on macOS pass (#144). The new `tests/run-skip-check.sh` tests `tests/run.sh`. The Windows-only suites `tests/win-cp1252-output-check.sh` and `tests/win-state-dir-check.sh`, and `tests/version-check-paths-check.sh` without Python, exit 77 so `tests/run.sh` reports them as skipped (#146).
 - `tests/surface-check.sh` and `tests/antigravity-windows-guard-check.sh` unset `CLAUDE_PLUGIN_DATA` and `PLUGIN_DATA`, so a direct run no longer passes them to `python3`, and the new `tests/direct-entrypoint-env-check.sh` runs both suites and `tests/launch-guard-check.sh` directly with both variables set and fails if either reaches `python3` (#168, #180). `tests/plugin-data-env-check.sh` fails unless its fake suite passes (#168). `tests/profile-check.sh` falls back to `sha256sum` and fails when neither `shasum` nor `sha256sum` exists (#156).
 
+### Removed
+
+- Guard diet: removed the worker action guard (and the Bash and PowerShell readers behind it), launch guard shell parsing and "cannot parse, deny" paths (keeping only a literal format check on agent prompts and plain single-command `--spec-file` launches), the worker agent-config and Git-dir guard, the seam-check commit counter, all fail-closed hook paths (including unreadable payloads, unresolved modes, missing paths, unclassifiable patches, and unavailable Git conflict checks), the Codex `onFailure: "block"` setting, and their state files, snapshots, and tests. odd-flow is a personal tool whose workers are cooperating agents; the hooks keep only what full delegation needs, and the agents' own permission systems and sandboxes stay as the safety net.
+
 ## [0.5.0] - 2026-11-26
 
 ### Added

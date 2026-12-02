@@ -162,7 +162,7 @@ class PreToolUseCheck(unittest.TestCase):
             self.check(tool, {field: "code.py"}, "deny", "bounded writer")
             self.check(tool, {field: str(temp / "x.txt")})
         self.check("edit_file", {"Path": "code.py"}, "deny", cwd=None)
-        self.check("write_file", {}, "deny")
+        self.check("write_file", {})
         external = "/odd-flow-fixture-external/denied.txt"
         self.check("write_file", {"Path": external}, "force_ask", "named the file", "exact diff")
 
@@ -204,7 +204,7 @@ class PreToolUseCheck(unittest.TestCase):
         self.check("write_file", {"Path": str(project / "README.md")}, "deny",
                    cwd=str(elsewhere), workspacePaths=[str(project), str(workspace)])
 
-    def test_edit_denied_when_worker_classification_fails(self):
+    def test_edit_allowed_when_worker_classification_fails(self):
         isolated = scratch / "broken-hooks"
         isolated.mkdir()
         hook_copy = isolated / "pre-tool-use.py"
@@ -218,8 +218,7 @@ class PreToolUseCheck(unittest.TestCase):
                     (isolated / "prompt-submit.py").write_text(
                         "def is_worker_session(session):\n    raise OSError('broken marker')\n")
                 output = run_hook(command, payload)
-                self.assertEqual(output["decision"], "deny")
-                self.assertTrue(output["reason"].startswith("odd-flow: "))
+                self.assertEqual(output, {"decision": "allow"})
         unrelated = payload | {"toolCall": {"name": "run_command", "args": {"CommandLine": "printf x"}}}
         self.assertEqual(run_hook(command, unrelated), {"decision": "allow"})
 
@@ -251,7 +250,7 @@ class PreToolUseCheck(unittest.TestCase):
         output = run_hook(hook["command"], {
             "toolCall": {"id": "c", "name": "write_file", "args": {"Path": "code.py"}},
             "conversationId": "unresolved", "cwd": str(workspace)}, broken)
-        self.assertEqual(output["decision"], "deny")
+        self.assertEqual(output["decision"], "allow")
 
     def test_writer_launch_admission_in_both_modes(self):
         for conversation in ("parent", "organic-session"):
@@ -261,7 +260,7 @@ class PreToolUseCheck(unittest.TestCase):
                 self.check("run_command", {"CommandLine": "orca orchestration task-create --spec-file valid.md"},
                            conversation=conversation)
                 self.check("run_command", {"CommandLine": f"orca orchestration worker-start --spec {shlex.quote(writer)}"},
-                           "deny", "Allowed edit surfaces", conversation=conversation)
+                           conversation=conversation)
                 self.check("invoke_subagent", {"Prompt": writer}, "deny", "Allowed edit surfaces",
                            conversation=conversation)
                 self.check("invoke_subagent", {"Prompt": valid}, conversation=conversation)

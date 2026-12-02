@@ -123,27 +123,28 @@ class Utf8IoCheck(unittest.TestCase):
                 })
                 self.assertEqual(self.permission(done), expected)
 
-    def test_codex_rejects_invalid_utf8(self):
+    def test_codex_allows_invalid_utf8(self):
         payload = utf8({
             "cwd": str(workspace), "session_id": session, "tool_name": "apply_patch",
             "tool_input": {"command": f"*** Begin Patch\n*** Add File: odd/tasks/{clock}.md\n+test\n*** End Patch"},
         }).replace(clock.encode("utf-8"), b"\xff")
         done = self.hook("pre-tool-use.py", "codex", payload)
-        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(done.stdout, b"")
+        self.assertEqual(done.stderr, b"")
 
-    def test_claude_rejects_invalid_utf8(self):
+    def test_claude_allows_invalid_utf8(self):
         path = f"odd/tasks/{clock}.md"
         payload = utf8({
             "cwd": str(workspace), "session_id": session, "tool_name": "Write",
             "tool_input": {"file_path": path},
         }).replace(path.encode("utf-8"), b"odd/tasks/\xff.md")
         done = self.hook("pre-tool-use.py", "", payload)
-        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(done.stdout, b"")
-        self.assertIn(b"not valid UTF-8", done.stderr)
+        self.assertEqual(done.stderr, b"")
 
-    def test_antigravity_rejects_invalid_utf8(self):
+    def test_antigravity_allows_invalid_utf8(self):
         path = f"odd/tasks/{clock}.md"
         payload = utf8({
             "cwd": str(workspace), "conversationId": session,
@@ -151,9 +152,9 @@ class Utf8IoCheck(unittest.TestCase):
         }).replace(path.encode("utf-8"), b"odd/tasks/\xff.md")
         done = self.hook("pre-tool-use.py", "antigravity", payload)
         self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stderr, b"")
         output = json.loads(done.stdout)
-        self.assertEqual(output["decision"], "deny")
-        self.assertIn("not valid UTF-8", output["reason"])
+        self.assertEqual(output, {"decision": "allow"})
 
     def test_subdirectory_edit_uses_utf8_workspace_root(self):
         cwd = workspace / "sub"

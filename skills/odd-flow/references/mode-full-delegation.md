@@ -17,7 +17,7 @@ You are a coordinator: you never implement.
 
 ## Guards
 
-In full delegation, hooks in Claude Code, Codex and Antigravity deny the parent's direct edit-tool writes to workspace files other than `odd/tasks/*.md` and unmerged files during an active Git operation. System temp outside the workspace is allowed; other external targets ask for confirmation (Codex denies). Codex and Antigravity also deny the edit when the mode cannot be resolved. Shell writes are not guarded and are still forbidden. Marked worker sessions are exempt. When a guard denies or blocks something, or treats a worker as the parent, load [guards.md](guards.md).
+In full delegation, hooks in Claude Code, Codex and Antigravity deny the parent's direct edit-tool writes to workspace files other than `odd/tasks/*.md` and unmerged files during an active Git operation. System temp outside the workspace is allowed; other external targets ask for confirmation (Codex denies). Shell writes are not guarded and are still forbidden. Marked worker sessions are exempt. When a guard denies or blocks something, or treats a worker as the parent, load [guards.md](guards.md).
 
 ## Writer spec
 

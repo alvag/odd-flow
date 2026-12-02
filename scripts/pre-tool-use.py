@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Check writer launches and parent edits in Claude Code, Codex and Antigravity."""
 
-import glob
 import importlib.util
 import json
 import os
@@ -17,95 +16,13 @@ ROOT_VAR = "PLUGIN_ROOT" if CODEX else "CLAUDE_PLUGIN_ROOT"
 PLUGIN_ROOT = Path((None if ANTIGRAVITY else os.environ.get(ROOT_VAR)) or Path(__file__).resolve().parents[1])
 SURFACE_SCRIPT = PLUGIN_ROOT / "skills" / "odd-flow" / "scripts" / "surface.py"
 EDIT_PATH_FIELDS = {"Edit": "file_path", "Write": "file_path", "NotebookEdit": "notebook_path"}
-LAUNCHES = {"task-create", "worker-start"}
-EVAL_COMMANDS = {"eval", "invoke-expression", "iex"}
-POSIX_SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
-POWERSHELLS = {"powershell", "pwsh"}
-NESTED_SHELLS = POWERSHELLS | {"cmd"} | POSIX_SHELLS | EVAL_COMMANDS
-SHELL_COMMAND_OPTIONS = {"-c", "-command", "/c"}
-POWERSHELL_COMMAND_OPTION = re.compile(
-    r"-(?:cwa|c(?:o(?:m(?:m(?:a(?:n(?:d(?:w(?:i(?:t(?:h(?:a(?:r(?:g(?:s)?)?)?)?)?)?)?)?)?)?)?)?)?)?)"
-    r"(?:[:=].*)?", re.IGNORECASE | re.DOTALL,
+LAUNCH_COMMAND = re.compile(r"(?<![\w-])orca[ \t]+orchestration[ \t]+(?:worker-start|task-create)(?![\w-])")
+LITERAL_SPEC_FILE = re.compile(
+    r"(?:^|[ \t])--spec-file(?:[ \t]+|=)"
+    r"(?:'([^'$`*?~%\r\n]+)'|\"([^\"$`*?~%\r\n]+)\"|([^\s'\"$`*?~%\r\n]+))"
+    r"(?=[ \t]|\Z)"
 )
-POWERSHELL_FILE_OPTION = re.compile(r"-f(?:i(?:l(?:e)?)?)?(?:[:=].*)?", re.IGNORECASE | re.DOTALL)
-ORCA_BATCH_PROGRAMS = {"orca.cmd", "orca.bat"}
-# A batch suffix that an expansion or quote separates from the rest of its name, as in ${p%/}.cmd.
-SPLIT_BATCH_SUFFIX = re.compile(r"""(?:\$\w+|[})'"`])\.(?:cmd|bat)\b""")
-CMD_METACHARACTERS = '^%!"&|<>\r\n'
-POWERSHELL_UNICODE_DASHES = ("\u2013", "\u2014", "\u2015")
-POWERSHELL_VALUE_OPTIONS = {
-    "-executionpolicy", "-workingdirectory", "-windowstyle", "-inputformat", "-outputformat",
-    "-configurationname", "-settingsfile", "-custompipename",
-}
-DIRECTORY_CHANGES = {"cd", "set-location", "push-location", "pop-location", "pushd", "popd", "sl", "chdir"}
-POSIX_PREFIXES = {"{", "!", "if", "then", "do", "else", "elif", "while", "until", "time", "function", "coproc"}
-COMMAND_WRAPPERS = {"env", "command", "exec", "builtin", "nohup", "nice", "timeout"}
-WRAPPER_VALUE_OPTIONS = {
-    "env": {"-u", "--unset", "-C", "--chdir", "-P", "-S", "--split-string"},
-    "exec": {"-a"},
-    "nice": {"-n", "--adjustment"},
-    "timeout": {"-k", "--kill-after", "-s", "--signal"},
-}
-RAW_LAUNCH = re.compile(r"(?<![\w-])orchestration(?:\s|\\\n)+(?:task-create|worker-start)(?![\w-])")
-ORCHESTRATION_ARG = re.compile(r"(?<![\w-])orchestration(?![\w-])", re.IGNORECASE)
-# Spellings of the launch words that start no launch: a directory segment that starts with them, or
-# the whole statement that prints the skill. A segment holds only the listed ASCII characters, so no
-# expansion, escape or shell delimiter (cmd.exe also splits words on , and =) is masked. Nothing may
-# precede the word, because an escape such as \n or \040 would pass as a segment prefix. Only / bounds
-# a segment: shells drop or expand a backslash, as in \orca or \orchestration\040, and a segment
-# without a closing / can name the program.
-PATH_SEGMENT_CHAR = r"[A-Za-z0-9._-]"
-# The skill statement may carry redirections but must not feed another command. Their targets are
-# limited so that no quote, escape or expansion can hide a pipe behind a false statement end.
-# PowerShell continues a pipeline when a later line starts with |, even after comment lines.
-REDIRECT_CHAR = r"(?:[A-Za-z0-9._/:~$-]|\\(?=[A-Za-z0-9._$-]))"
-REDIRECT_TARGET = rf"""(?:{REDIRECT_CHAR}+|"(?:{REDIRECT_CHAR}| )+"|'(?:{REDIRECT_CHAR}| )+')"""
-REDIRECTION = rf"(?:(?:[ \t]+[0-9*](?=>))?[ \t]*(?:>&[0-9]|(?:>>?|<)[ \t]*{REDIRECT_TARGET}))"
-LEADING_PIPE = r"(?:\s|#[^\r\n]*(?![^\r\n])|<#(?:[^#]|#(?!>))*#>)*\|(?!\|)"
-ORCHESTRATION_DECOY = re.compile(
-    # The a flag keeps case folding from matching non-ASCII lookalikes such as the long s.
-    rf"(?<=/)(?ai:orca|orchestration){PATH_SEGMENT_CHAR}*(?=/)|"
-    r"(?:\A|(?<=[;\n])|(?<=&&)|(?<=\|\|))[ \t]*orca skills get orchestration"
-    rf"(?={REDIRECTION}*[ \t]*(?:\Z|;|&&|\|\||\r?\n(?!{LEADING_PIPE})))"
-)
-SHELL_QUOTING = str.maketrans("", "", "'\"`\\^$")
-NESTED_LAUNCH_ARG = re.compile(r"(?<![\w-])(?:orca|task-create|worker-start|--spec(?:-file)?)(?![\w-])",
-                               re.IGNORECASE)
-SPEC_FLAGS = {"--spec", "--spec-file", "--task"}
-VALUE_FLAGS = {
-    "--agent", "--base-branch", "--comment", "--deps", "--display-name", "--effort",
-    "--environment", "--for", "--from", "--item", "--model", "--name", "--on", "--on-client",
-    "--pairing-code", "--parent", "--repo", "--retry-of", "--retry-request", "--run",
-    "--setup", "--task-title", "--terminal", "--timeout-ms", "--worktree",
-}
-
-# Tokenize the literal launch forms, not the evaluated shell program. Keep quoted
-# operators and newlines inside their words, and never run a command to find a spec.
-ANSI_C_QUOTE = r"\$'(?:\\[\s\S]|[^'\\])*'"
-WORD_FRAGMENT = re.compile(rf"""(?:\$\$|{ANSI_C_QUOTE}|'[^']*'|\\[\s\S]|\$(?!\()|[^\s;&|()<>'"`\\$])+|\$\(|""" r'["`]')
-SHELL_TOKEN = re.compile(
-    r"""(?P<space>[ \t]+|\\\n)|(?P<comment>\#[^\n]*)|"""
-    r"""(?P<redirect>[0-9]*(?:<<<|<<-?|<>|>>|>&|<&|>\||[<>]))|"""
-    r"""(?P<operator>;;&|;;|;&|&&|\|\||\|&|[\n;&|()])|"""
-    rf"(?P<word>{WORD_FRAGMENT.pattern})"
-)
-WORD_PART = re.compile(rf"""\$\$|{ANSI_C_QUOTE}|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[\s\S]|(?:[^'"\\$]|\$(?!['$]))+""")
-DOUBLE_QUOTE_PART = re.compile(r"\\[$`\"\\\n]|(?P<expansion>[$`])")
-QUOTED_FRAGMENT = re.compile(r'\\[\s\S]|\$\(|["`]|[^"`\\$]+|\$')
-BACKTICK_BODY = re.compile(r'((?:\\[\s\S]|[^\\`])*)`')
-POWERSHELL_TOKEN = re.compile(
-    r"(?P<space>[ \t]+)|(?P<separator>\r?\n|&&|\|\||[;|])|"
-    r"""(?:(?P<single>'(?:[^'"&|<>\r\n]|'')+')|(?P<double>"[^"$`&|<>\r\n]+")|"""
-    r"""(?P<bare>[^\s;|&'"$`@{}()#<>,]+))(?=[ \t\r\n;|&]|\Z)"""
-)
-POWERSHELL_UNSUPPORTED = re.compile(r"[%^!\x00\u2018-\u201e]|[^\S \t\r\n]|\r(?!\n)")
-LAUNCH_ARGUMENTS_ERROR = "cannot parse the orchestration launch arguments"
-PARSE_HINT = 'Write the launch as a plain command or in an unquoted $() substitution.'
-FILE_TOOL_HINT = ("write files with the file tool instead of a heredoc or Set-Content, "
-                  "and run the orca command on its own")
-NESTED_SHELL_ERROR = ("cannot parse the orchestration launch inside a nested shell; "
-                      f"run orca orchestration directly without a nested shell; {FILE_TOOL_HINT}")
-DYNAMIC_VERB_HINT = "write the literal orchestration verb instead of an expansion or substitution"
+UNSUPPORTED_LAUNCH_SYNTAX = ("\n", "\r", ";", "&", "|", "<<", "$(", "`")
 PATCH_HEADER = re.compile(r"\*\*\* (Add|Delete|Update) File: (.+)", re.DOTALL)
 # Match Rust str::trim, not Python's extra ASCII record separators.
 PATCH_WHITESPACE = " \t\n\r\v\f\x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
@@ -114,779 +31,6 @@ GIT_OPERATION_FILES = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD")
 GIT_OPERATION_DIRS = ("rebase-merge", "rebase-apply")
 CONFLICT_CHECK_BUDGET_SECONDS = 3.0
 UNMERGED_RECORD_HEADER = re.compile(r"[0-7]+ [0-9a-fA-F]+ [123]\Z")
-
-
-class LaunchError(ValueError):
-    """A literal Orca launch could not be checked."""
-
-
-class LaunchScan:
-    # Shared by substitutions and their enclosing scan so hazards also apply
-    # when the direct launch appears earlier or in a different segment.
-    def __init__(self, *, mentions_orca_batch=False):
-        self.nested_script = False
-        self.literal_nonlaunches = 0
-        self.mentions_orca_batch = mentions_orca_batch
-
-
-def shell_word(raw):
-    """Return the literal spelling and whether shell expansion may change it."""
-    parts = []
-    dynamic = False
-    for part in WORD_PART.findall(raw):
-        if part.startswith("$'"):
-            inner = part[2:-1]
-            dynamic |= any(char not in "'\\" for char in re.findall(r"\\([\s\S])", inner))
-            parts.append(re.sub(r"\\(['\\])", r"\1", inner))
-        elif part.startswith("'"):
-            parts.append(part[1:-1])
-        elif part.startswith('"'):
-            inner = part[1:-1]
-            dynamic |= any(m.lastgroup == "expansion" for m in DOUBLE_QUOTE_PART.finditer(inner))
-            parts.append(re.sub(r'\\([$\`"\\\n])', lambda m: m[1].replace("\n", ""), inner))
-        elif part.startswith("\\"):
-            parts.append(part[1:].replace("\n", ""))
-        else:
-            dynamic |= any(char in part for char in "$`*?[{~")
-            parts.append(part)
-    return "".join(parts), dynamic
-
-
-def launch(words, *, posix=False, start=0):
-    normalize = (lambda word: word) if posix else str.casefold
-
-    def operand(index):
-        uncertain = False
-        while index < len(words):
-            word, dynamic = words[index]
-            if word == "--" or not word.startswith("-") or dynamic:
-                break
-            key, equal, _ = normalize(word).partition("=")
-            index += 1
-            if key in VALUE_FLAGS | SPEC_FLAGS and not equal:
-                if index < len(words) and not words[index][0].startswith("-"):
-                    index += 1
-            elif not equal and key != "--json":
-                uncertain = True
-        return index, uncertain
-
-    orca = start < len(words) and (program_name(words[start][0]) == "orca" or words[start][1])
-    scope_index = operand(start + 1)[0] if orca else -1
-    for i in range(len(words) - 1):
-        scope = words[i][0]
-        if i == scope_index and normalize(scope) == "orchestration":
-            index, uncertain = operand(i + 1)
-            if index < len(words):
-                verb, dynamic = words[index]
-                if posix and i == start + 1 and dynamic:
-                    raise LaunchError(DYNAMIC_VERB_HINT)
-                if normalize(verb) in LAUNCHES:
-                    return normalize(verb), words[i + 1:index] + words[index + 1:]
-            for index in range(i + 1, len(words)):
-                verb = normalize(words[index][0])
-                if verb == "--":
-                    break
-                if verb in LAUNCHES:
-                    if uncertain:
-                        return verb, words[i + 1:index] + words[index + 1:]
-                    raise LaunchError("do not put the bare verb task-create or worker-start in an argument")
-        elif scope == "orchestration" and words[i + 1][0] in LAUNCHES:
-            return words[i + 1][0], words[i + 2:]
-    return None
-
-
-def program_basename(word):
-    return re.split(r"[/\\]", word)[-1].casefold()
-
-
-def program_name(word):
-    return program_basename(word).removesuffix(".exe").removesuffix(".cmd").removesuffix(".bat")
-
-
-def normalize_powershell_dash(word):
-    return "-" + word[1:] if word.startswith(POWERSHELL_UNICODE_DASHES) else word
-
-
-def uncontinued_word(raw_word):
-    """Drop unquoted line continuations without dequoting shell syntax."""
-    if "\\\n" not in raw_word:
-        return raw_word
-    return WORD_PART.sub(lambda part: "" if part[0] == "\\\n" else part[0], raw_word)
-
-
-def posix_prefix_end(raw_words, start=0):
-    """Skip shell syntax prefixes, not assignments or executable wrappers."""
-    while start < len(raw_words) and (word := uncontinued_word(raw_words[start])) in POSIX_PREFIXES:
-        start += 1
-        if word == "time":
-            if start < len(raw_words) and uncontinued_word(raw_words[start]) == "-p":
-                start += 1
-            if start < len(raw_words) and uncontinued_word(raw_words[start]) == "--":
-                start += 1
-        elif word == "function":
-            start += 1  # Skip the function name, not the body.
-        elif (word == "coproc" and start + 1 < len(raw_words)
-              and re.fullmatch(r"[a-zA-Z_]\w*", uncontinued_word(raw_words[start]))
-              and uncontinued_word(raw_words[start + 1]) in {"{", "if", "while", "until", "for", "case"}):
-            start += 1
-    return start
-
-
-def command_start(words, *, posix, raw_words=None):
-    """Locate the invoked program and collect wrapper cwd and re-parsing effects."""
-    start = 0
-    changes_cwd = reparses = False
-    shell_assignment, env_assignment = posix, False
-    if posix and raw_words is None:
-        raw_words = [word for word, _ in words]
-    while start < len(words):
-        if posix:
-            start = posix_prefix_end(raw_words, start)
-            if start >= len(words):
-                break
-        word = words[start][0]
-        # A shell assignment needs a bare name and equals sign, but its value may be quoted.
-        # env instead interprets the dequoted arguments it receives.
-        if ((shell_assignment and re.match(r"[a-zA-Z_]\w*=", raw_words[start]))
-                or (env_assignment and re.match(r"[a-zA-Z_]\w*=", word))):
-            start += 1
-            continue
-        wrapper = program_name(word)
-        if wrapper not in COMMAND_WRAPPERS:
-            break
-        start += 1
-        while start < len(words) and words[start][0].startswith("-"):
-            option = words[start][0]
-            start += 1
-            if option == "--":
-                break
-            takes_value = WRAPPER_VALUE_OPTIONS.get(wrapper, ())
-            if option.startswith("--"):
-                option, attached, _ = option.partition("=")
-            else:
-                # The first value-taking flag owns the rest of a short bundle.
-                for i, flag in enumerate(option[1:], 2):
-                    if "-" + flag in takes_value:
-                        option, attached = "-" + flag, option[i:]
-                        break
-                else:
-                    continue
-            if wrapper == "env":
-                changes_cwd |= option in {"-C", "--chdir"}
-                reparses |= option in {"-S", "--split-string"}
-            if option in takes_value and not attached:
-                start += 1
-        if wrapper == "timeout":
-            start += 1  # Skip the duration before unwrapping the command.
-        shell_assignment, env_assignment = False, wrapper == "env"
-    return start, changes_cwd, reparses
-
-
-def mentions_orchestration(raw, words):
-    return bool(ORCHESTRATION_ARG.search(raw)) or any(ORCHESTRATION_ARG.search(word) for word, _ in words)
-
-
-def command_locations(words, *, posix, raw_words):
-    location = command_start(words, posix=posix, raw_words=raw_words)
-    yield location
-    if posix and raw_words != (dequoted := [word for word, _ in words]):
-        # Keep the conservative scan of dequoted prefixes as a denial backstop.
-        conservative = command_start(words, posix=True, raw_words=dequoted)
-        if conservative != location:
-            yield conservative
-
-
-def command_launch(words, raw, directory_changed, scan, *, posix=False,
-                   stdin_script=False, pipeline_mentions_orchestration=False, scope_positions=(), raw_words=None):
-    """Classify a literal command without evaluating shell input."""
-
-    def classify(where, state, scopes):
-        return resolved_command_launch(
-            words, raw, directory_changed, state, where, posix=posix, stdin_script=stdin_script,
-            pipeline_mentions_orchestration=pipeline_mentions_orchestration, scope_positions=scopes,
-        )
-
-    locations = command_locations(words, posix=posix, raw_words=raw_words)
-    current, changed = classify(next(locations), scan, scope_positions)
-    for conservative in locations:
-        # Do not use speculative commands to account for non-launches.
-        hazards = LaunchScan(mentions_orca_batch=scan.mentions_orca_batch)
-        alternate, alternate_changed = classify(conservative, hazards, ())
-        scan.nested_script |= hazards.nested_script
-        if alternate and (not current or alternate[2]):
-            current = alternate
-        changed |= alternate_changed
-    return current, changed
-
-
-def resolved_command_launch(words, raw, directory_changed, scan, location, *,
-                            posix, stdin_script, pipeline_mentions_orchestration, scope_positions):
-    start, wrapper_cwd, reparses = location
-    program = program_name(words[start][0]) if start < len(words) else ""
-    windows_git_bash = posix and sys.platform == "win32" and not (CODEX or ANTIGRAVITY)
-    if windows_git_bash and start < len(words):
-        executable, dynamic = words[start]
-        # A nested shell can receive the batch name and its metacharacters as arguments.
-        wrapped = (scan.mentions_orca_batch and program in NESTED_SHELLS
-                   and any(char in word for word, _ in words[start + 1:] for char in CMD_METACHARACTERS))
-        if (program_basename(executable) in ORCA_BATCH_PROGRAMS or (dynamic and scan.mentions_orca_batch)
-                or wrapped):
-            if any(char in raw for char in CMD_METACHARACTERS):
-                raise LaunchError('invoke orca directly instead of orca.cmd or orca.bat, or '
-                                  'run the launch without cmd.exe metacharacters (^ % ! " & | < > or newlines)')
-    nested_script = (reparses or program in EVAL_COMMANDS
-                     or (start < len(words) and words[start][0] == ".")
-                     or (posix and start < len(words) and words[start][0] == "source"))
-    nested_launch = False
-    if program in NESTED_SHELLS:
-        args = [word for word, _ in words[start + 1:]]
-        command_line = " ".join(args)
-        nested_script |= stdin_script
-        if program in POSIX_SHELLS:
-            options = iter(words[start + 1:])
-            for arg, dynamic in options:
-                if dynamic:
-                    nested_script = True
-                    break
-                if arg == "--":
-                    nested_script |= next(options, None) is not None
-                    break
-                if arg in {"-", "+"} or not arg.startswith(("-", "+")):
-                    nested_script = True
-                    break
-                if arg.startswith("--"):
-                    if program == "bash" and arg.partition("=")[0] in {"--rcfile", "--init-file"}:
-                        nested_script = True
-                        break
-                    continue
-                for index, flag in enumerate(arg[1:], 2):
-                    if flag == "o" or (program == "bash" and flag == "O"):
-                        # An attached option name must not consume the script operand.
-                        if program in {"zsh", "ksh", "dash", "sh"} and index < len(arg):
-                            break
-                        opt_value = next(options, None)
-                        if opt_value and opt_value[1]:
-                            nested_script = True
-                            break
-                    if arg[0] == "-" and flag == "c":
-                        nested_script = True
-                        break
-                if nested_script:
-                    break
-        elif program in POWERSHELLS:
-            options = iter(args)
-            for arg in options:
-                option = normalize_powershell_dash(arg).casefold()
-                if (POWERSHELL_COMMAND_OPTION.fullmatch(option) or POWERSHELL_FILE_OPTION.fullmatch(option)
-                        or not option.startswith("-")):
-                    nested_script = True
-                    break
-                if option in POWERSHELL_VALUE_OPTIONS:
-                    next(options, None)
-        else:
-            nested_script |= any(arg.casefold() in SHELL_COMMAND_OPTIONS for arg in args)
-        nested_launch = bool(ORCHESTRATION_ARG.search(command_line) and NESTED_LAUNCH_ARG.search(command_line))
-    if nested_script:
-        scan.nested_script = True
-        nested_launch |= pipeline_mentions_orchestration or mentions_orchestration(raw, words)
-    current = None if nested_launch else launch(words, posix=posix, start=start)
-    if (windows_git_bash and len(words) > start + 2 and (program == "orca" or words[start][1])
-            and words[start + 1][0] == "orchestration"):
-        verb = words[start + 2][0]
-        if any(char in verb for char in "^%!") or (
-                verb in LAUNCHES and any(char in raw for char in "^%!")):
-            raise LaunchError("Windows Git Bash may reinterpret ^, %, or ! through cmd.exe; "
-                              "run the launch without those characters")
-    if nested_launch or ((current or RAW_LAUNCH.search(raw)) and any(
-        words[i][0] == "orchestration" and program_name(words[i - 1][0]) in NESTED_SHELLS
-        for i in range(1, len(words))
-    )):
-        raise LaunchError(NESTED_SHELL_ERROR)
-    if (not current and program == "orca" and len(words) > start + 2
-            and (not posix or start + 1 in scope_positions)):
-        (_, executable_dynamic), (scope, scope_dynamic), (verb, verb_dynamic) = words[start:start + 3]
-        if not posix:
-            scope, verb = scope.casefold(), verb.casefold()
-        if (not (executable_dynamic or scope_dynamic or verb_dynamic) and scope == "orchestration"
-                and verb and verb not in LAUNCHES):
-            scan.literal_nonlaunches += 1
-    directory_changed |= program in DIRECTORY_CHANGES
-    if not posix and start < len(words):
-        directory_changed |= words[start][0].casefold() in {"cd..", "cd\\"}
-    return ((*current, directory_changed or wrapper_cwd) if current else None), directory_changed
-
-
-def backtick_launches(command, pos, directory_changed, scan, *, quoted=False):
-    """Check a legacy substitution and return the offset after its closing backtick."""
-    body = BACKTICK_BODY.match(command, pos)
-    if body is None:
-        return None
-    # The outer shell removes only escapes special to backtick substitution.
-    escapes = r'\\([$`"\\\n])' if quoted else r'\\([$`\\\n])'
-    inner = re.sub(escapes, lambda m: m[1].replace("\n", ""), body[1])
-    for current in bash_launches(inner, directory_changed=directory_changed, scan=scan):
-        if quoted:
-            # Quoted legacy launch substitutions are not a supported literal form.
-            raise LaunchError("cannot parse the orchestration launch inside double-quoted backticks")
-        yield current
-    return body.end()
-
-
-def launch_word(command, pos, directory_changed, scan):
-    """Read one shell word and yield launches inside its substitutions."""
-    parts = []
-    # Keep the substitution dynamic without letting a following quote form $'...'.
-    substitution_part = '"$"'
-    while fragment := WORD_FRAGMENT.match(command, pos):
-        pos = fragment.end()
-        if fragment[0] == "$(":
-            pos = yield from bash_launches(command, pos, substitution=True,
-                                           directory_changed=directory_changed, scan=scan)
-            parts.append(substitution_part)
-            continue
-        if fragment[0] == "`":
-            end = yield from backtick_launches(command, pos, directory_changed, scan)
-            if end is None:
-                return None, pos
-            pos = end
-            parts.append(substitution_part)
-            continue
-        if fragment[0] != '"':
-            parts.append(fragment[0])
-            continue
-        parts.append('"')
-        while quoted := QUOTED_FRAGMENT.match(command, pos):
-            pos = quoted.end()
-            if quoted[0] == "$(":
-                pos = yield from bash_launches(command, pos, substitution=True,
-                                               directory_changed=directory_changed, scan=scan)
-                parts.append("$")  # Keep the resulting word dynamic without evaluating it.
-            elif quoted[0] == "`":
-                end = yield from backtick_launches(command, pos, directory_changed, scan, quoted=True)
-                if end is None:
-                    return None, pos
-                pos = end
-                parts.append("$")
-            else:
-                parts.append(quoted[0])
-                if quoted[0] == '"':
-                    break
-        else:
-            return None, pos
-    return shell_word("".join(parts)), pos
-
-
-def bash_launches(command, pos=0, *, scan, substitution=False, directory_changed=False):
-    """Yield direct launches, including each command in a parallel batch."""
-    words = []
-    raw_words = []
-    scope_positions = set()
-    depth = int(substitution)
-    redirected = False
-    seen_redirection = False
-    stdin_redirect = stdin_pipe = False
-    pipe_orchestration = False
-    cases = []
-    start = pos
-
-    def has_launch():
-        return any(launch(words, posix=True, start=location[0])
-                   for location in command_locations(words, posix=True, raw_words=raw_words))
-
-    def append_word(word, raw_word):
-        # Only a scope spelt contiguously can account for a counted occurrence.
-        if word[0] == "orchestration" and "orchestration" in raw_word:
-            scope_positions.add(len(words))
-        words.append(word)
-        raw_words.append(raw_word)
-
-    while pos < len(command):
-        token = SHELL_TOKEN.match(command, pos)
-        if token is None:
-            if has_launch() or substitution:
-                raise LaunchError("cannot parse the orchestration launch arguments")
-            # An unrelated malformed shell command is for Bash to handle.
-            return
-        pos = token.end()
-        kind, value = token.lastgroup, token[0]
-        # Pattern delimiters are not subshell parentheses or pipelines.
-        if cases and cases[-1] == "pattern_word":
-            if kind == "operator" and value == "|":
-                cases[-1] = "pattern_alt"
-                continue
-            if kind == "operator" and value == ")":
-                cases[-1] = "body"
-                start = pos
-                seen_redirection = False
-                continue
-            if kind in {"word", "operator", "redirect"}:
-                # An alternative is one word; recover the command on invalid syntax.
-                cases.pop()
-                saved_word, saved_raw_word, start = pattern_word
-                append_word(saved_word, saved_raw_word)
-        if kind == "redirect":
-            if cases and cases[-1] in {"subject", "in", "pattern", "pattern_alt"}:
-                if cases.pop() in {"subject", "in"} and substitution:
-                    raise LaunchError("cannot parse the orchestration launch after a redirection in a case header")
-            redirected = True
-            seen_redirection = True
-            stdin_redirect |= value.startswith(("<", "0<"))
-        elif kind == "word":
-            word, pos = yield from launch_word(command, token.start(), directory_changed, scan)
-            if word is None:
-                if has_launch() or substitution:
-                    raise LaunchError("cannot parse the orchestration launch arguments")
-                return
-            raw_word = command[token.start():pos]
-            keyword = uncontinued_word(raw_word)
-            if not redirected and cases and cases[-1] == "in" and keyword != "in":
-                # An invalid case header must not consume later commands.
-                cases.pop()
-            if redirected:
-                redirected = False
-            elif cases and cases[-1] == "subject":
-                cases[-1] = "in"
-            elif cases and cases[-1] == "in":
-                cases[-1] = "pattern"
-                words = []
-                raw_words.clear()
-                scope_positions.clear()
-                seen_redirection = False
-            elif (keyword == "esac" and not words and not seen_redirection
-                  and cases and cases[-1] in {"pattern", "body"}):
-                cases.pop()
-            elif cases and cases[-1] in {"pattern", "pattern_alt"}:
-                cases[-1] = "pattern_word"
-                pattern_word = word, raw_word, token.start()
-            else:
-                if keyword == "case" and not seen_redirection:
-                    prefixes = [uncontinued_word(w) for w in raw_words]
-                    if all(w in POSIX_PREFIXES for w in prefixes):
-                        cases.append("subject")
-                    elif substitution:
-                        end = 0
-                        time_with_options = False
-                        while end < len(prefixes) and (prefix := prefixes[end]) in POSIX_PREFIXES:
-                            end += 1
-                            if prefix == "time":
-                                while end < len(prefixes) and prefixes[end].startswith("-"):
-                                    time_with_options = True
-                                    end += 1
-                            elif (prefix == "coproc" and end == len(prefixes) - 1
-                                  and re.fullmatch(r"[a-zA-Z_]\w*", prefixes[end])):
-                                raise LaunchError("cannot parse the orchestration launch inside a named coproc case substitution")
-                        if end == len(prefixes) and time_with_options:
-                            raise LaunchError("cannot parse the orchestration launch inside a time case substitution with options")
-                append_word(word, raw_word)
-        elif kind == "operator":
-            if cases and cases[-1] in {"subject", "in"} and value != "\n":
-                cases.pop()
-            if cases and cases[-1] in {"pattern", "pattern_alt"}:
-                if value == "(":
-                    cases[-1] = "pattern_alt"
-                    continue
-                if value == "\n":
-                    continue
-                cases.pop()
-            if value == "\n" and stdin_pipe and not words and not stdin_redirect:
-                continue  # A newline after a pipe continues the pipeline.
-            segment = command[start:token.start()]
-            current, directory_changed = command_launch(
-                words, segment, directory_changed, scan,
-                posix=True, stdin_script=stdin_redirect or stdin_pipe,
-                pipeline_mentions_orchestration=pipe_orchestration, scope_positions=scope_positions,
-                raw_words=raw_words,
-            )
-            if current:
-                if redirected:
-                    raise LaunchError("cannot parse the orchestration launch redirection")
-                yield current
-            # An output process substitution, >( ), feeds its commands like a pipe.
-            stdin_pipe = value in {"|", "|&"} or (
-                value == "(" and redirected and command[token.start() - 1] == ">")
-            pipe_orchestration = bool(stdin_pipe and (pipe_orchestration or mentions_orchestration(segment, words)))
-            words = []
-            raw_words.clear()
-            scope_positions.clear()
-            start = pos
-            redirected = False
-            seen_redirection = False
-            stdin_redirect = False
-            if cases and value in {";;", ";&", ";;&"}:
-                cases[-1] = "pattern"
-            if substitution:
-                if value == "(":
-                    depth += 1
-                elif value == ")":
-                    depth -= 1
-                    if depth == 0:
-                        return pos
-    if substitution:
-        raise LaunchError("cannot parse the orchestration launch substitution")
-    current, _ = command_launch(
-        words, command[start:], directory_changed, scan, posix=True, stdin_script=stdin_redirect or stdin_pipe,
-        pipeline_mentions_orchestration=pipe_orchestration, scope_positions=scope_positions, raw_words=raw_words,
-    )
-    if current:
-        if redirected:
-            raise LaunchError("cannot parse the orchestration launch redirection")
-        yield current
-
-
-class PowerShellParseError(LaunchError):
-    """The strict reader could not tokenize the command."""
-
-
-def powershell_parse_denial(command):
-    """Allow only non-launch wording when the strict reader cannot tokenize it."""
-    carriers = NESTED_SHELLS | {
-        "invoke-command", "start-job", "start-threadjob", "start-process", "start", "saps",
-        "set-alias", "new-alias", "sal", "nal", "invokescript",
-    }
-    if (carriers.intersection(re.findall(r"[\w-]+", command.casefold()))
-            or re.search(r"\[scriptblock\]|scriptblock\]::create\b|\.invoke\(|"
-                         r"(?:^|[;\r\n|&])[ \t]*(?:&|\.(?=\s|['\"]))|{",
-                         command, re.IGNORECASE)):
-        return ("run the orca orchestration command on its own line "
-                "without a nested shell, alias, script block or Invoke-Expression")
-    if any(verb in command.casefold() for verb in LAUNCHES):
-        return "keep launch verbs out of the line, or run the launch as its own plain command with the spec path inline"
-    plain = ("put the orca orchestration command on its own line with literal arguments and the spec path inline; "
-             f"{FILE_TOOL_HINT}")
-
-    # Accept only whole literal tokens, so PowerShell cannot build a command name or verb
-    # from escapes, glued quotes, operators or expressions that the checks below cannot see.
-    # Like the strict reader, refuse % (which also covers a quoted --% stop-parsing token) and ^,
-    # which cmd.exe expands when orca resolves to orca.cmd.
-    if "`" in command or POWERSHELL_UNSUPPORTED.search(command):
-        return plain
-    name = r"(?!_(?![A-Za-z0-9_]))[A-Za-z_][A-Za-z0-9_]*"
-    token = rf"""[A-Za-z0-9_.:/\\=-]+|'(?:[^'"\u2018-\u201e]|'')*'|"[^"$\u2018-\u201e]*"|\$(?:[Ee][Nn][Vv]:)?{name}"""
-    items = re.compile(
-        rf"[ \t]+|(?P<separator>\r?\n|[;|])|(?P<merge>2>&1)|(?P<redirect>>>|[2*]?>)|"
-        rf"(?P<token>{token})(?=[ \t\r\n;|]|\Z)"
-    )
-    statements = [[]]
-    pos = 0
-    while pos < len(command):
-        item = items.match(command, pos)
-        if item is None:
-            return plain
-        pos = item.end()
-        if item.lastgroup == "separator":
-            statements.append([])
-        elif item.lastgroup:
-            # As in the strict reader: native binding can drop an empty quoted argument, and
-            # Windows PowerShell 5.1 merges the next ones into a spaced value that ends in \.
-            value = item[0][1:-1]
-            if item[0][0] in "'\"" and (not value or value.endswith("\\") and any(c.isspace() for c in value)):
-                return plain
-            statements[-1].append(item)
-    orca_word = re.compile(r"\borca\b", re.IGNORECASE)
-    scope_word = re.compile(r"\borchestration\b", re.IGNORECASE)
-    literal_word = re.compile(r"""[a-zA-Z0-9_.:/\\=-]+|'[^'"$`(){}@\[\],;|&<>\u2013-\u2015\u2018-\u201e]*'""")
-    piece = re.compile(r"""'[^']*'(?=\s|$)|\S+""")
-    for statement in filter(None, statements):
-        words = [item[0] for item in statement]
-        kinds = "".join(item.lastgroup[0] for item in statement)
-        assignment = kinds == "ttt" and words[1] == "=" and re.fullmatch(rf"\${name}", words[0])
-        # The argument passing mode changes which quoted arguments reach a native program.
-        if assignment and words[0].casefold() == "$psnativecommandargumentpassing":
-            return plain
-        command_word = re.fullmatch(r"[A-Za-z0-9_:/\\=-][A-Za-z0-9_.:/\\=-]*", words[0])
-        if not (assignment or command_word and re.fullmatch(r"t(?:t|rt|m)*", kinds)):
-            return plain
-        # A $name or double-quoted token can carry the orca scope or verb, so everything up to
-        # the verb must be literal (None marks a token that is not). Multi-word quoted text
-        # naming orca is left to the scope check below.
-        values = [None if item[0].startswith(("$", '"')) else item[0].strip("'").casefold()
-                  for item in statement if item.lastgroup == "token"]
-        if any(orca_word.search(item[0]) for item in statement
-               if not (item[0][0] in "'\"" and re.search(r"\s", item[0]))):
-            end = len(values)
-            if "orchestration" in values:
-                scope = end = values.index("orchestration") + 1
-                if values[scope - 4:scope - 1] != ["orca", "skills", "get"]:
-                    need_value = False
-                    for end, value in enumerate(values[scope:], scope + 1):
-                        if value is None or not (need_value or value.startswith("-")):
-                            break
-                        key, equal, _ = value.partition("=")
-                        need_value = not need_value and key in VALUE_FLAGS and not equal
-            if None in values[:end]:
-                return plain
-
-    if not orca_word.search(command):
-        # An alias or function can stand in for orca, so the words after orchestration must be literal.
-        for statement in statements:
-            words = [item[0] for item in statement if item.lastgroup == "token"]
-            for index, word in enumerate(words):
-                for occurrence in scope_word.finditer(word):
-                    if word[0] in "'\"" and word[1:-1].casefold() != "orchestration":
-                        tail = piece.findall(word[occurrence.end():-1])
-                    else:
-                        tail = words[index + 1:]
-                    if not all(literal_word.fullmatch(token) for token in tail):
-                        return plain
-        return None
-
-    boundaries = re.compile(r"""'(?:[^']|'')*'|"(?:[^"`]|`[\s\S]|"")*"|`[\s\S]|[;\r\n|&]""")
-    skill_lookup = re.compile(
-        r"(?:^|[ \t;\r\n|&])(?:orca|'orca')[ \t]+(?:skills|'skills')[ \t]+(?:get|'get')[ \t]+$",
-        re.IGNORECASE,
-    )
-    verb_word = re.compile(r"[a-z][a-z0-9-]*", re.IGNORECASE | re.ASCII)
-
-    def has_literal_verb(tail):
-        if not tail or not tail[0].isspace():
-            return False
-        need_value = False
-        for token in piece.findall(tail):
-            if not literal_word.fullmatch(token):
-                return False
-            word = token.strip("'").casefold()
-            if need_value:
-                need_value = False
-            elif not word.startswith("-"):
-                return bool(verb_word.fullmatch(word))
-            else:
-                key, equal, _ = word.partition("=")
-                if key in VALUE_FLAGS:
-                    need_value = not equal
-                elif key != "--json":
-                    return False
-        return False
-
-    # Keep separators inside quotes from ending a statement.
-    separators = []
-    quotes = []
-    for boundary in boundaries.finditer(command):
-        if boundary[0][0] in "'\"":
-            quotes.append(boundary)
-        elif not boundary[0].startswith("`"):
-            separators.append(boundary.start())
-    for occurrence in scope_word.finditer(command):
-        start, end = occurrence.span()
-        quote = next((match for match in quotes if match.start() < start < match.end()), None)
-        if quote is None:
-            statement_end = next((pos for pos in separators if pos >= end), len(command))
-            tail = command[end:statement_end]
-            before, after = command[:start], command[end:end + 1]
-        else:
-            tail = command[end:quote.end() - 1]
-            before = (command[:quote.start()] if quote[0] == f"'{occurrence[0]}'" else "")
-            after = command[quote.end():quote.end() + 1]
-        if skill_lookup.search(before) and (not after or after in " \t\r\n;|&><"):
-            continue
-        if not has_literal_verb(tail):
-            return plain
-    return None
-
-
-def powershell_launches(command, *, scan):
-    """Read the literal PowerShell subset before checking any launch in the command."""
-    error = LAUNCH_ARGUMENTS_ERROR
-    if unsupported := POWERSHELL_UNSUPPORTED.search(command):
-        if unsupported[0] == "!":
-            raise LaunchError(f"{error}: run the launch without ! to avoid cmd.exe delayed expansion")
-        raise PowerShellParseError(error)
-    launches = []
-    words = []
-    pos = 0
-    start = 0
-    directory_changed = False
-    stdin_script = False
-    pipe_orchestration = False
-    while pos < len(command):
-        token = POWERSHELL_TOKEN.match(command, pos)
-        if token is None:
-            raise PowerShellParseError(error)
-        pos = token.end()
-        kind, raw = token.lastgroup, token[0]
-        if kind == "space":
-            continue
-        if kind == "separator":
-            if raw.endswith("\n") and stdin_script and not words:
-                continue
-            segment = command[start:token.start()]
-            current, directory_changed = command_launch(
-                words, segment, directory_changed, scan, stdin_script=stdin_script,
-                pipeline_mentions_orchestration=pipe_orchestration,
-            )
-            if current:
-                launches.append(current)
-            stdin_script = raw == "|"
-            pipe_orchestration = bool(stdin_script and (pipe_orchestration or mentions_orchestration(segment, words)))
-            words = []
-            start = pos
-            continue
-        value = raw if kind == "bare" else raw[1:-1]
-        if kind == "single":
-            value = value.replace("''", "'")
-        # Native binding honors even a quoted stop-parsing token.
-        if value == "--%" or (kind == "bare" and value.startswith("~")):
-            raise PowerShellParseError(error)
-        if kind == "bare" and "." in value:
-            option = normalize_powershell_dash(value)
-            if option.startswith("-") and not value.startswith("--"):
-                program, _, _ = command_start(words, posix=False)
-                if (program >= len(words) or program_name(words[program][0]) not in POWERSHELLS
-                        or not POWERSHELL_FILE_OPTION.fullmatch(option)):
-                    raise LaunchError(f"{error}: quote dotted arguments that start with a dash")
-        if value.endswith("\\") and any(char.isspace() for char in value):
-            raise PowerShellParseError(error)
-        words.append((value, False))
-    current, _ = command_launch(
-        words, command[start:], directory_changed, scan, stdin_script=stdin_script,
-        pipeline_mentions_orchestration=pipe_orchestration,
-    )
-    if current:
-        launches.append(current)
-    return launches
-
-
-def launch_spec(verb, args):
-    """Find the spec-or-task option, or return None for a help request."""
-    selected = None
-    has_retry_of = False
-    retry_empty = False
-    i = 0
-    while i < len(args):
-        word, dynamic = args[i]
-        key, equal, value = word.partition("=")
-        i += 1
-        if key == "--":
-            break
-        if word in {"--help", "-h"}:
-            return None
-        if key not in SPEC_FLAGS | VALUE_FLAGS:
-            continue
-        if not equal:
-            if i == len(args) or args[i][0].startswith("--"):
-                raise LaunchError(f"cannot parse {verb} arguments: {key} needs a value")
-            value, dynamic = args[i]
-            i += 1
-        if key == "--retry-of":
-            has_retry_of = True
-            retry_empty |= not value
-        if key in SPEC_FLAGS:
-            if selected is not None or not value:
-                raise LaunchError(f"cannot parse {verb} arguments: expected exactly one non-empty spec or task option")
-            selected = key, value, dynamic
-    if has_retry_of:
-        if verb != "worker-start":
-            raise LaunchError(f"cannot parse {verb} arguments: --retry-of is only valid on worker-start")
-        if selected is None:
-            raise LaunchError(
-                f"cannot parse {verb} arguments: --retry-of requires --task; add --task <task_id> naming the failed Task"
-            )
-        if selected[0] != "--task":
-            raise LaunchError(f"cannot parse {verb} arguments: --retry-of cannot be combined with {selected[0]}")
-        if retry_empty:
-            raise LaunchError(f"cannot parse {verb} arguments: --retry-of needs a non-empty value")
-    if selected is None or (selected[0] == "--task" and verb != "worker-start"):
-        raise LaunchError(f"cannot parse {verb} arguments: expected a spec file or inline spec")
-    return selected
 
 
 def load_surface():
@@ -953,8 +97,11 @@ def run_git(args, *, cwd, env, timeout):
 
 
 def workspace_root(cwd, workspace_paths=()):
-    git = run_git(["rev-parse", "--show-toplevel"], cwd=cwd, env=stripped_git_env(), timeout=2)
-    if git.returncode == 0:
+    try:
+        git = run_git(["rev-parse", "--show-toplevel"], cwd=cwd, env=stripped_git_env(), timeout=2)
+    except FileNotFoundError:
+        git = None
+    if git is not None and git.returncode == 0:
         toplevel = git.stdout.decode("utf-8").rstrip("\r\n")
         if toplevel:
             return Path(toplevel).resolve()
@@ -1058,10 +205,8 @@ def lexical_spelling(path, root):
     return path
 
 
-def parent_edit_reason(target, unavailable=False):
-    delegate = "Full delegation sends workspace changes to a bounded writer."
-    suffix = " (conflict check unavailable)" if unavailable else ""
-    return f"Parent edit denied for {target!r}. {delegate}{suffix}"
+def parent_edit_reason(target):
+    return f"Parent edit denied for {target!r}. Full delegation sends workspace changes to a bounded writer."
 
 
 def conflict_check_state(budget=CONFLICT_CHECK_BUDGET_SECONDS):
@@ -1148,6 +293,10 @@ def conflict_resolution_allowed(path, *, state=None):
             return False
         git_env = stripped_git_env()
         parent = resolved.parent
+        while not parent.is_dir() and parent != parent.parent:
+            parent = parent.parent
+        if not parent.is_dir():
+            return False
         if parent in state["rev"]:
             repo = state["rev"][parent]
             if repo is None:
@@ -1162,13 +311,17 @@ def conflict_resolution_allowed(path, *, state=None):
             else:
                 rev = run_conflict_git(
                     ["rev-parse", "--show-toplevel", "--absolute-git-dir"],
-                    cwd=parent, env=git_env, state=state,
+                    cwd=parent, env={**git_env, "LC_ALL": "C"}, state=state,
                 )
                 if rev is None:
                     state["rev"][parent] = False
                     return False
                 if rev.returncode != 0:
-                    state["rev"][parent] = None
+                    if rev.returncode == 128 and b"not a git repository" in rev.stderr.lower():
+                        state["rev"][parent] = None
+                        return False
+                    state["rev"][parent] = False
+                    state["unavailable"] = True
                     return False
                 try:
                     lines = rev.stdout.decode("utf-8").splitlines()
@@ -1216,25 +369,24 @@ def conflict_resolution_allowed(path, *, state=None):
         canonical = workspace_spelling(resolved, toplevel)
         return lexical == canonical and canonical in unmerged
     except Exception:
+        state["unavailable"] = True
         return False
 
 
 def parent_edit_decision(payload, field):
-    agent_id = payload.get("agent_id")
-    session_id = payload.get("session_id")
-    prompt_hook = load_prompt_hook()
-    if agent_id or prompt_hook.is_worker_session(session_id):
-        return None, None
-    if prompt_hook.mode_state(session_id).get("mode") != "full-delegation":
-        return None, None
-
-    target = None
-    delegate = "Full delegation sends workspace changes to a bounded writer."
     try:
+        agent_id = payload.get("agent_id")
+        session_id = payload.get("session_id")
+        prompt_hook = load_prompt_hook()
+        if agent_id or prompt_hook.is_worker_session(session_id):
+            return None, None
+        if prompt_hook.mode_state(session_id).get("mode") != "full-delegation":
+            return None, None
+
         tool_input = payload.get("tool_input")
         target = tool_input.get(field) if isinstance(tool_input, dict) else None
         if not isinstance(target, str) or not target:
-            return "deny", f"Missing or invalid {field}: {target!r}. {delegate}"
+            return None, None
         cwd = Path(payload.get("cwd") or os.getcwd())
         target_path = edit_target(cwd, target)
         resolved = target_path.resolve()
@@ -1242,12 +394,12 @@ def parent_edit_decision(payload, field):
         env_root = env_workspace_root(cwd)
         decision = target_decision(resolved, root, system_temp_roots(), env_root)
     except Exception:
-        return "deny", f"Could not verify the edit target {target!r}. {delegate}"
+        return None, None
     if decision == "deny":
         conflict_state = conflict_check_state()
-        if conflict_resolution_allowed(target_path, state=conflict_state):
+        if conflict_resolution_allowed(target_path, state=conflict_state) or conflict_state["unavailable"]:
             return None, None
-        return decision, parent_edit_reason(target, conflict_state["unavailable"])
+        return decision, parent_edit_reason(target)
     if decision == "ask":
         return decision, external_edit_reason(target)
     return None, None
@@ -1306,7 +458,6 @@ def patch_targets(command):
 
 
 def codex_patch_denial(payload):
-    delegate = "Full delegation sends workspace changes to a bounded writer."
     try:
         # The tagged runtime sets agent_id for ThreadSpawn children only.
         agent_id = payload.get("agent_id")
@@ -1315,16 +466,13 @@ def codex_patch_denial(payload):
         prompt_hook = load_prompt_hook()
         if native or prompt_hook.is_worker_session(session_id):
             return None
-        mode = prompt_hook.mode_state(session_id).get("mode")
-        if mode == "organic":
+        if prompt_hook.mode_state(session_id).get("mode") != "full-delegation":
             return None
-        if mode != "full-delegation":
-            raise ValueError("unresolved mode")
 
         targets = patch_targets(payload["tool_input"]["command"])
         cwd = Path(payload["cwd"])
         if not cwd.is_absolute() or not cwd.is_dir():
-            raise ValueError("missing local working directory")
+            return None
         root = workspace_root(cwd)
         env_root = env_workspace_root(cwd)
         temp_roots = system_temp_roots()
@@ -1334,13 +482,13 @@ def codex_patch_denial(payload):
             for path in edit_paths(target_path):
                 decision = target_decision(path, root, temp_roots, env_root)
                 if decision == "deny":
-                    if conflict_resolution_allowed(target_path, state=conflict_state):
+                    if conflict_resolution_allowed(target_path, state=conflict_state) or conflict_state["unavailable"]:
                         continue
-                    return parent_edit_reason(target, conflict_state["unavailable"])
+                    return parent_edit_reason(target)
                 if decision == "ask":
                     return external_edit_reason(target)
     except Exception:
-        return f"Could not verify the direct apply_patch targets or delegation mode. {delegate}"
+        return None
     return None
 
 
@@ -1361,113 +509,51 @@ def codex_spawn_prompt(tool_input):
     return None
 
 
-def join_split_words(text):
-    # Quotes, escapes and line continuations can split a word that the shell still joins, as in or\ca.
-    return text.replace("\\\n", "").translate(SHELL_QUOTING)
-
-
-def names_only_decoys(command):
-    """Whether the line shows no launch verb, and no scope word or evaluator outside the decoys."""
-    unmasked = command.casefold()
-    masked = ORCHESTRATION_DECOY.sub("", command).casefold()
-    unmasked_joined, masked_joined = (join_split_words(text) for text in (unmasked, masked))
-    # A launch verb counts even inside a masked segment.
-    return not any(verb in text for text in (unmasked, unmasked_joined) for verb in LAUNCHES) and not any(
-        any(word in text for word in ("orchestration", "orca", *LAUNCHES))
-        or EVAL_COMMANDS.intersection(re.findall(r"[\w-]+", text))
-        for text in (masked, masked_joined)
-    )
-
-
-def denial_reason(payload, *, read_launches=bash_launches):
-    tool = payload.get("tool_name")
-    tool_input = payload.get("tool_input") or {}
-    if (CODEX and tool == "spawn_agent") or (not CODEX and tool in {"Agent", "Task"}):
-        prompt = codex_spawn_prompt(tool_input) if CODEX else tool_input.get("prompt")
-        # Mirror surface.is_writer without loading the parser on the fast path.
-        if not isinstance(prompt, str) or next(
-            (line.strip().casefold() for line in prompt.lstrip("\ufeff").splitlines() if line.strip()), ""
-        ) != "# role: write":
+def check_writer_brief(surface, text, source=None):
+    try:
+        if not surface.is_writer(text):
             return None
         try:
-            surface = load_surface()
-            try:
-                surface.check(prompt)
-            except surface.SurfaceError as exc:
-                return str(exc)
-        except Exception:
-            return "internal error while checking the writer launch; verify the edit-surface guard before retrying."
+            surface.check(text)
+        except surface.SurfaceError as exc:
+            return f"{source}: {exc}" if source else str(exc)
+    except Exception:
         return None
-    elif tool == "Bash" or (tool == "PowerShell" and not (CODEX or ANTIGRAVITY)):
+    return None
+
+
+def denial_reason(payload):
+    tool = payload.get("tool_name")
+    tool_input = payload.get("tool_input")
+    if not isinstance(tool_input, dict):
+        return None
+    if (CODEX and tool == "spawn_agent") or (not CODEX and tool in {"Agent", "Task"}):
+        prompt = codex_spawn_prompt(tool_input) if CODEX else tool_input.get("prompt")
+        if not isinstance(prompt, str):
+            return None
+        try:
+            return check_writer_brief(load_surface(), prompt)
+        except Exception:
+            return None
+    if tool == "Bash" or (tool == "PowerShell" and not (CODEX or ANTIGRAVITY)):
         command = tool_input.get("command")
         if not isinstance(command, str):
             return None
-        if tool == "PowerShell" or (CODEX and sys.platform == "win32"):
-            read_launches = powershell_launches
-        git_bash = tool == "Bash" and sys.platform == "win32" and not (CODEX or ANTIGRAVITY)
-        if git_bash:
-            # Git Bash reads CR LF as LF, so a backslash before it continues the line.
-            command = command.replace("\r\n", "\n")
-        powershell = read_launches is powershell_launches
-        command_text = command.casefold() if powershell else command
-        orchestration_count = join_split_words(command_text).count("orchestration")
-        lowered = command.casefold()
-        mentions_orca_batch = git_bash and (
-            any(name in lowered for name in ORCA_BATCH_PROGRAMS)
-            or ("orca" in lowered and bool(SPLIT_BATCH_SUFFIX.search(lowered))))
-        if mentions_orca_batch or (orchestration_count and not names_only_decoys(command)):
-            surface = None
-            launches = []
-            try:
-                scan = LaunchScan(mentions_orca_batch=mentions_orca_batch)
-                try:
-                    launches.extend(read_launches(command, scan=scan))
-                except PowerShellParseError:
-                    if reason := powershell_parse_denial(command):
-                        raise LaunchError(f"{LAUNCH_ARGUMENTS_ERROR}: {reason}") from None
-                if scan.nested_script and (launches or orchestration_count > scan.literal_nonlaunches):
-                    raise LaunchError(NESTED_SHELL_ERROR)
-                for verb, args, directory_changed in launches:
-                    selected = launch_spec(verb, args)
-                    if selected is None:
-                        continue
-                    key, value, dynamic = selected
-                    if key == "--task":
-                        continue
-                    source = "inline spec"
-                    if surface is None:
-                        surface = load_surface()
-                    try:
-                        if key == "--spec-file":
-                            if dynamic or any(c in value for c in "$`") or glob.has_magic(value) or value == "-":
-                                raise LaunchError(f"{value!r} is not a literal spec path")
-                            path_type = PureWindowsPath if powershell else Path
-                            if directory_changed and not path_type(value).is_absolute():
-                                raise LaunchError("pass an absolute --spec-file path or run the launch "
-                                                  "without changing directory")
-                            source = f"spec file {value!r}"
-                            cwd = payload.get("cwd") or os.getcwd()
-                            spec = surface.read_spec(Path(cwd) / value)
-                        else:
-                            if dynamic:
-                                raise LaunchError("cannot parse the expanded inline spec")
-                            spec = value
-                        if surface.is_writer(spec):
-                            surface.check(spec)
-                    except surface.SurfaceError as exc:
-                        raise LaunchError(f"{source}: {exc}") from exc
-                if len(RAW_LAUNCH.findall(command)) > len(launches):
-                    raise LaunchError(f"{LAUNCH_ARGUMENTS_ERROR}: keep launch verbs out of quoted text "
-                                      "in the same command, or run the launch as its own plain command")
-            except LaunchError as exc:
-                msg = str(exc)
-                if "--retry-of" in msg:
-                    return f"{msg}."
-                hint = f" {PARSE_HINT}" if msg.startswith("cannot parse the orchestration launch") else ""
-                return f"{msg}.{hint} Pass a readable file with a literal spec path to --spec-file, and fix the spec before launching."
-            except Exception:
-                if launches or RAW_LAUNCH.search(command):
-                    return "internal error while checking the orchestration launch; verify the edit-surface guard before retrying."
+        if any(sep in command for sep in UNSUPPORTED_LAUNCH_SYNTAX):
+            return None
+        if not LAUNCH_COMMAND.search(command) or command.count("--spec-file") != 1:
+            return None
+        matches = LITERAL_SPEC_FILE.findall(command)
+        if len(matches) != 1:
+            return None
+        raw_path = next(group for group in matches[0] if group)
+        try:
+            surface = load_surface()
+            cwd = payload.get("cwd") or os.getcwd()
+            spec = surface.read_spec(Path(cwd) / raw_path)
+        except Exception:
+            return None
+        return check_writer_brief(surface, spec, f"spec file {raw_path!r}")
     return None
 
 
@@ -1488,22 +574,17 @@ def antigravity_native_subagent(payload):
 
 def antigravity_edit_decision(payload, args):
     """Classify a parent edit; returns (decision, reason) with decision None to allow."""
-    conversation = payload.get("conversationId")
-    delegate = "Full delegation sends workspace changes to a bounded writer."
-    target = None
     try:
+        conversation = payload.get("conversationId")
         native = antigravity_native_subagent(payload)
         prompt_hook = load_prompt_hook()
         if native or prompt_hook.is_worker_session(conversation):
             return None, None
-        mode = prompt_hook.mode_state(conversation).get("mode")
-        if mode == "organic":
+        if prompt_hook.mode_state(conversation).get("mode") != "full-delegation":
             return None, None
-        if mode != "full-delegation":
-            raise ValueError("unresolved mode")
         target = next((args[f] for f in ("Path", "TargetFile") if isinstance(args.get(f), str) and args[f]), None)
         if target is None:
-            return "deny", f"Missing or invalid edit target. {delegate}"
+            return None, None
         cwd, workspaces = edit_location(payload)
         target_path = edit_target(cwd, target)
         paths = edit_paths(target_path)
@@ -1512,11 +593,11 @@ def antigravity_edit_decision(payload, args):
         temp_roots = system_temp_roots()
         decisions = [target_decision(path, root, temp_roots, env_root) for path in paths]
     except Exception:
-        return "deny", f"Could not verify the edit target {target!r} or delegation mode. {delegate}"
+        return None, None
     if "deny" in decisions:
         conflict_state = conflict_check_state()
-        if not conflict_resolution_allowed(target_path, state=conflict_state):
-            return "deny", parent_edit_reason(target, conflict_state["unavailable"])
+        if not conflict_resolution_allowed(target_path, state=conflict_state) and not conflict_state["unavailable"]:
+            return "deny", parent_edit_reason(target)
     if "ask" in decisions:
         return "force_ask", external_edit_reason(target)
     return None, None
@@ -1548,14 +629,9 @@ def antigravity_main():
                 }
             else:
                 normalized |= {"tool_name": "Agent", "tool_input": {"prompt": args.get("Prompt")}}
-            if name == "run_command" and sys.platform == "win32":
-                reason = denial_reason(normalized, read_launches=powershell_launches)
-            else:
-                reason = denial_reason(normalized)
+            reason = denial_reason(normalized)
             decision = "deny" if reason else None
-    except UnicodeDecodeError:
-        decision, reason = "deny", "Hook input is not valid UTF-8."
-    except Exception:  # Internal errors must not block an unrelated tool call.
+    except Exception:  # Internal errors and unreadable payloads must not block a tool call.
         decision, reason = None, None
     output = {"decision": decision or "allow"}
     if reason:
@@ -1567,6 +643,8 @@ def main():
     if ANTIGRAVITY:
         return antigravity_main()
     payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+    if not isinstance(payload, dict):
+        return 0
     field = EDIT_PATH_FIELDS.get(payload.get("tool_name"))
     if CODEX and payload.get("tool_name") == "apply_patch":
         decision, reason = "deny", codex_patch_denial(payload)
@@ -1584,11 +662,8 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
-    except UnicodeDecodeError:
-        print("odd-flow: hook input is not valid UTF-8.", file=sys.stderr)
-        sys.exit(2)
-    except Exception:  # Internal errors must not block an unrelated tool call.
+        sys.exit(main())
+    except Exception:  # Internal errors and unreadable payloads must not block a tool call.
         if ANTIGRAVITY:
             print(json.dumps({"decision": "allow"}))
         sys.exit(0)

@@ -288,13 +288,17 @@ def mode_state(session_id):
             env["CODEX_THREAD_ID"] = session_id
     elif session_id and not env.get("CLAUDE_CODE_SESSION_ID"):
         env["CLAUDE_CODE_SESSION_ID"] = session_id
-    done = subprocess.run(
-        [sys.executable, "-I", PROFILE_SCRIPT, "mode", "--json"],
-        env=env, capture_output=True, text=True, encoding="utf-8", timeout=5, check=False,
-    )
-    if done.returncode != 0:
+    try:
+        done = subprocess.run(
+            [sys.executable, "-I", PROFILE_SCRIPT, "mode", "--json"],
+            env=env, capture_output=True, text=True, encoding="utf-8", timeout=5, check=False,
+        )
+        if done.returncode != 0:
+            return {}
+        data = json.loads(done.stdout)
+        return data if isinstance(data, dict) else {}
+    except (OSError, subprocess.SubprocessError, ValueError):
         return {}
-    return json.loads(done.stdout)
 
 
 def emit_context(context):

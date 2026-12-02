@@ -1014,7 +1014,7 @@ else:
             tool,
             "conflict.txt",
             merge_repo,
-            "deny",
+            None,
             extra_env={"PATH": shim_path(fail_bin)},
         )
         check_claude(
@@ -1022,98 +1022,84 @@ else:
             tool,
             "conflict.txt",
             merge_repo,
-            "deny",
+            None,
             extra_env={"PATH": shim_path(fail_ls_files_bin)},
-            suffix=UNAVAILABLE_SUFFIX,
         )
     check_codex(
         "codex apply_patch: git exits non-zero",
         "*** Update File: conflict.txt\n@@\n-ours\n+resolved",
         merge_repo,
-        denied_target="conflict.txt",
         extra_env={"PATH": shim_path(fail_bin)},
     )
     check_antigravity(
         "antigravity write_file: git exits non-zero",
         "conflict.txt",
         merge_repo,
-        denied=True,
+        denied=False,
         extra_env={"PATH": shim_path(fail_bin)},
     )
     check_codex(
         "codex apply_patch: git ls-files exits non-zero",
         "*** Update File: conflict.txt\n@@\n-ours\n+resolved",
         merge_repo,
-        denied_target="conflict.txt",
         extra_env={"PATH": shim_path(fail_ls_files_bin)},
-        suffix=UNAVAILABLE_SUFFIX,
     )
     check_antigravity(
         "antigravity write_file: git ls-files exits non-zero",
         "conflict.txt",
         merge_repo,
-        denied=True,
+        denied=False,
         extra_env={"PATH": shim_path(fail_ls_files_bin)},
-        suffix=UNAVAILABLE_SUFFIX,
     )
     check_claude(
         "claude Edit: git ls-files unexpected output",
         "Edit",
         "conflict.txt",
         merge_repo,
-        "deny",
+        None,
         extra_env={"PATH": shim_path(bad_ls_files_bin)},
-        suffix=UNAVAILABLE_SUFFIX,
     )
     check_claude(
         "claude Edit: git times out",
         "Edit",
         "conflict.txt",
         merge_repo,
-        "deny",
+        None,
         extra_env={"PATH": shim_path(slow_bin)},
-        suffix=UNAVAILABLE_SUFFIX,
     )
     check_codex(
         "codex apply_patch: git times out",
         "*** Update File: conflict.txt\n@@\n-ours\n+resolved",
         merge_repo,
-        denied_target="conflict.txt",
         extra_env={"PATH": shim_path(slow_bin)},
-        suffix=UNAVAILABLE_SUFFIX,
     )
     check_antigravity(
         "antigravity write_file: git times out",
         "conflict.txt",
         merge_repo,
-        denied=True,
+        denied=False,
         extra_env={"PATH": shim_path(slow_bin)},
-        suffix=UNAVAILABLE_SUFFIX,
     )
     check_claude(
         "claude Edit: git ls-files times out",
         "Edit",
         "conflict.txt",
         merge_repo,
-        "deny",
+        None,
         extra_env={"PATH": shim_path(slow_diff_bin)},
-        suffix=UNAVAILABLE_SUFFIX,
     )
     check_codex(
         "codex apply_patch: git ls-files times out",
         "*** Update File: conflict.txt\n@@\n-ours\n+resolved",
         merge_repo,
-        denied_target="conflict.txt",
         extra_env={"PATH": shim_path(slow_diff_bin)},
-        suffix=UNAVAILABLE_SUFFIX,
     )
     check_antigravity(
         "antigravity write_file: git ls-files times out",
         "conflict.txt",
         merge_repo,
-        denied=True,
+        denied=False,
         extra_env={"PATH": shim_path(slow_diff_bin)},
-        suffix=UNAVAILABLE_SUFFIX,
     )
 
     # A launcher-style git whose child keeps the pipes open must not stretch the hook past the 3 s deadline
@@ -1139,14 +1125,10 @@ else:
         for line in holder_pid_log.read_text(encoding="utf-8").splitlines() if holder_pid_log.exists() else []:
             for pid in line.split():
                 subprocess.run(["taskkill", "/F", "/T", "/PID", pid], capture_output=True)
-        expected_reason = f"odd-flow: Parent edit denied for 'conflict.txt'. {DELEGATE}{UNAVAILABLE_SUFFIX}"
         try:
             assert held is not None, "hook still running after 12 s"
             assert elapsed < 10, f"hook took {elapsed:.1f}s"
-            assert held.returncode == 0 and not held.stderr
-            output = json.loads(held.stdout)["hookSpecificOutput"]
-            assert output["permissionDecision"] == "deny"
-            assert output["permissionDecisionReason"] == expected_reason, output["permissionDecisionReason"]
+            assert held.returncode == 0 and not held.stderr and not held.stdout
         except (AssertionError, ValueError, KeyError) as exc:
             failed += 1
             print(f"FAIL {label}: {exc} after {elapsed:.1f}s")
@@ -1224,7 +1206,7 @@ else:
     else:
         print(f"PASS memoization git calls ({len(calls)} calls)")
 
-    # Shared deadline: two slow repos in one Codex patch hit the single hook deadline
+    # Shared deadline: two slow repos in one Codex patch hit the single hook deadline and allow
     check_codex(
         "codex apply_patch: multi-repo patch enforces shared deadline",
         "\n".join([
@@ -1232,9 +1214,7 @@ else:
             "*** Update File: merge_repo_2/conflict.txt\n@@\n-ours\n+resolved",
         ]),
         scratch,
-        denied_target="merge_repo_2/conflict.txt",
         extra_env={"PATH": shim_path(deadline_bin)},
-        suffix=UNAVAILABLE_SUFFIX,
     )
 
     # core.fsmonitor=false blocks fsmonitor on both stripped and env-derived rev-parse calls
@@ -1302,31 +1282,28 @@ else:
         denied=True,
         extra_env={"PATH": shim_path(fail_env_toplevel_bin), "GIT_WORK_TREE": str(other_repo)},
     )
-    # Timeout on env-derived rev-parse fails closed ("Could not verify"), never weakening dotfiles denial
+    # Timeout on env-derived rev-parse fails open (allows)
     slow_dotfiles_env = {**dotfiles_env, "PATH": shim_path(slow_env_bin)}
     check_claude(
-        "claude Edit: slow env rev-parse fails closed on dotfiles",
+        "claude Edit: slow env rev-parse allows",
         "Edit",
         "../.bashrc",
         dotfiles_sub,
-        "deny",
+        None,
         extra_env=slow_dotfiles_env,
-        expected_reason=f"odd-flow: Could not verify the edit target '../.bashrc'. {DELEGATE}",
     )
     check_codex(
-        "codex apply_patch: slow env rev-parse fails closed on dotfiles",
+        "codex apply_patch: slow env rev-parse allows",
         "*** Update File: ../.bashrc\n@@\n-export PATH=/usr/bin\n+export PATH=/bin",
         dotfiles_sub,
         extra_env=slow_dotfiles_env,
-        expected_reason=f"odd-flow: Could not verify the direct apply_patch targets or delegation mode. {DELEGATE}",
     )
     check_antigravity(
-        "antigravity write_file: slow env rev-parse fails closed on dotfiles",
+        "antigravity write_file: slow env rev-parse allows",
         "../.bashrc",
         dotfiles_sub,
-        denied=True,
+        denied=False,
         extra_env=slow_dotfiles_env,
-        expected_reason=f"odd-flow: Could not verify the edit target '../.bashrc' or delegation mode. {DELEGATE}",
     )
 
 # Everyday edits stay denied (for base vs candidate table)
