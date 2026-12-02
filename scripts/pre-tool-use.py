@@ -928,9 +928,41 @@ def stripped_git_env():
     return {key: value for key, value in os.environ.items() if key not in GIT_ENV_OVERRIDES}
 
 
+def run_git_windows(argv, *, env, timeout):
+    """Bound the whole Git process tree on Windows.
+
+    subprocess.run kills only the direct child on timeout and then waits for its pipes without a
+    limit, and Git for Windows' cmd\\git.exe launcher can leave a mingw64 child holding them.
+    """
+    import subprocess
+
+    proc = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        proc.kill()
+        try:
+            proc.communicate(timeout=1)
+        except subprocess.TimeoutExpired:
+            pass
+        raise
+    return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
+
+
 def run_git(args, *, cwd, env, timeout):
     import subprocess
 
+    if sys.platform == "win32":
+        return run_git_windows(
+            ["git", "-C", str(cwd), "-c", "core.fsmonitor=false", *args], env=env, timeout=timeout,
+        )
     return subprocess.run(
         ["git", "-C", str(cwd), "-c", "core.fsmonitor=false", *args],
         env=env, capture_output=True, timeout=timeout, check=False,

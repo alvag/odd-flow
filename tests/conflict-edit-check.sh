@@ -291,65 +291,170 @@ if not symlink_skip:
     alias_merge_repo = scratch / "alias_merge_repo"
     alias_merge_repo.symlink_to(merge_repo, target_is_directory=True)
 
-# 6. Failing, slow, and diagnostic git shims (POSIX-only; skipped on Windows)
+# 6. Failing, slow, and diagnostic git shims. POSIX uses #!/bin/sh scripts; Windows cannot run
+# those through CreateProcess, so a compiled git.exe launcher runs the Python shim body next to it.
 import shutil
 
 real_git = shutil.which("git")
 assert real_git, "git not found on PATH"
 
-shim_skip = "POSIX #!/bin/sh git shims do not run natively on Windows" if os.name == "nt" else None
+GIT_SHIM_CS = r"""
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Text;
+
+class GitShim {
+    static string Quote(string arg) {
+        if (arg.Length > 0 && arg.IndexOfAny(new char[] { ' ', '\t', '\n', '\v', '"' }) < 0) return arg;
+        var sb = new StringBuilder("\"");
+        int backslashes = 0;
+        foreach (char c in arg) {
+            if (c == '\\') { backslashes++; continue; }
+            if (c == '"') { sb.Append('\\', backslashes * 2 + 1).Append('"'); }
+            else { sb.Append('\\', backslashes).Append(c); }
+            backslashes = 0;
+        }
+        return sb.Append('\\', backslashes * 2).Append('"').ToString();
+    }
+
+    static int Main(string[] args) {
+        string dir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+        var line = new StringBuilder("-I ").Append(Quote(Path.Combine(dir, "git.py")));
+        foreach (string arg in args) line.Append(' ').Append(Quote(arg));
+        var psi = new ProcessStartInfo(@"PYTHON_EXE", line.ToString());
+        psi.UseShellExecute = false;
+        using (Process p = Process.Start(psi)) {
+            p.WaitForExit();
+            return p.ExitCode;
+        }
+    }
+}
+"""
+
+shim_skip = None
+shim_exe = None
+if os.name == "nt":
+    windir = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or ""
+    csc = next(
+        (
+            candidate
+            for candidate in (
+                Path(windir) / "Microsoft.NET" / framework / "v4.0.30319" / "csc.exe"
+                for framework in ("Framework64", "Framework")
+            )
+            if candidate.is_file()
+        ),
+        None,
+    )
+    if csc is None:
+        shim_skip = "csc.exe (.NET Framework 4) not found to build the git.exe shim launcher"
+    else:
+        build_dir = scratch / "git_shim_build"
+        build_dir.mkdir()
+        (build_dir / "GitShim.cs").write_text(GIT_SHIM_CS.replace("PYTHON_EXE", sys.executable), encoding="utf-8")
+        shim_exe = build_dir / "git.exe"
+        build = subprocess.run(
+            [str(csc), "/nologo", "/target:exe", f"/out:{shim_exe}", str(build_dir / "GitShim.cs")],
+            env={**env, "TEMP": str(temp), "TMP": str(temp)},
+            capture_output=True,
+            text=True,
+        )
+        assert build.returncode == 0 and shim_exe.is_file(), f"csc failed: {build.stdout}{build.stderr}"
+
 if not shim_skip:
-    def make_shim(name, script_body):
+    PY_SHIM_PRELUDE = (
+        "import os, subprocess, sys, time\n"
+        f"REAL_GIT = {real_git!r}\n"
+        "args = sys.argv[1:]\n"
+        'joined = " " + " ".join(args) + " "\n'
+        "def run_real_git():\n"
+        "    sys.exit(subprocess.run([REAL_GIT, *args], stdout=sys.stdout, stderr=sys.stderr).returncode)\n"
+    )
+
+    def make_shim(name, posix_body, py_body):
         shim_dir = scratch / name
         shim_dir.mkdir()
-        shim = shim_dir / "git"
-        shim.write_text(script_body, encoding="utf-8")
-        shim.chmod(0o755)
+        if os.name == "nt":
+            shutil.copy2(shim_exe, shim_dir / "git.exe")
+            (shim_dir / "git.py").write_text(PY_SHIM_PRELUDE + py_body, encoding="utf-8")
+        else:
+            shim = shim_dir / "git"
+            shim.write_text(posix_body, encoding="utf-8")
+            shim.chmod(0o755)
         return shim_dir
 
-    fail_bin = make_shim("fail_bin", "#!/bin/sh\nexit 1\n")
+    def shim_path(shim_dir):
+        return f"{shim_dir}{os.pathsep}{env['PATH']}"
+
+    fail_bin = make_shim("fail_bin", "#!/bin/sh\nexit 1\n", "sys.exit(1)\n")
     fail_ls_files_bin = make_shim(
         "fail_ls_files_bin",
         f'#!/bin/sh\ncase " $* " in\n  *" diff "*|*" ls-files "*) exit 1 ;;\nesac\nexec "{real_git}" "$@"\n',
+        'if " diff " in joined or " ls-files " in joined:\n    sys.exit(1)\nrun_real_git()\n',
     )
     bad_ls_files_bin = make_shim(
         "bad_ls_files_bin",
         f'#!/bin/sh\ncase " $* " in\n  *" ls-files "*) printf "malformed\\0"; exit 0 ;;\nesac\nexec "{real_git}" "$@"\n',
+        'if " ls-files " in joined:\n    sys.stdout.buffer.write(b"malformed\\0")\n    sys.stdout.flush()\n    sys.exit(0)\nrun_real_git()\n',
     )
     no_diff_bin = make_shim(
         "no_diff_bin",
         f'#!/bin/sh\ncase " $* " in\n  *" diff "*) exit 99 ;;\nesac\nexec "{real_git}" "$@"\n',
+        'if " diff " in joined:\n    sys.exit(99)\nrun_real_git()\n',
     )
     slow_bin = make_shim(
         "slow_bin",
         f'#!/bin/sh\ncase " $* " in\n  *" --absolute-git-dir "*|*" diff "*|*" ls-files "*) exec sleep 3.5 ;;\nesac\nexec "{real_git}" "$@"\n',
+        'if any(token in joined for token in (" --absolute-git-dir ", " diff ", " ls-files ")):\n    time.sleep(3.5)\n    sys.exit(0)\nrun_real_git()\n',
     )
     slow_diff_bin = make_shim(
         "slow_diff_bin",
         f'#!/bin/sh\ncase " $* " in\n  *" diff "*|*" ls-files "*) exec sleep 3.5 ;;\nesac\nexec "{real_git}" "$@"\n',
+        'if " diff " in joined or " ls-files " in joined:\n    time.sleep(3.5)\n    sys.exit(0)\nrun_real_git()\n',
     )
     deadline_bin = make_shim(
         "deadline_bin",
         f'#!/bin/sh\ncase " $* " in\n  *" --absolute-git-dir "*|*" diff "*|*" ls-files "*) sleep 1.1 ;;\nesac\nexec "{real_git}" "$@"\n',
+        'if any(token in joined for token in (" --absolute-git-dir ", " diff ", " ls-files ")):\n    time.sleep(1.1)\nrun_real_git()\n',
     )
     count_log = scratch / "git_calls.log"
     count_bin = make_shim(
         "count_bin",
         f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{count_log}"\nexec "{real_git}" "$@"\n',
+        f'with open({str(count_log)!r}, "a", encoding="utf-8") as log:\n    log.write(" ".join(args) + "\\n")\nrun_real_git()\n',
     )
     fail_env_toplevel_bin = make_shim(
         "fail_env_toplevel_bin",
         f'#!/bin/sh\nif [ -n "${{GIT_WORK_TREE:-}}" ]; then\n  case " $* " in\n    *" --show-toplevel "*) exit 1 ;;\n  esac\nfi\nexec "{real_git}" "$@"\n',
+        'if os.environ.get("GIT_WORK_TREE") and " --show-toplevel " in joined:\n    sys.exit(1)\nrun_real_git()\n',
     )
     slow_env_bin = make_shim(
         "slow_env_bin",
         f'#!/bin/sh\nif [ -n "${{GIT_DIR:-}}${{GIT_WORK_TREE:-}}" ]; then\n  case " $* " in\n    *" rev-parse --show-toplevel "*)\n      case " $* " in\n        *--absolute-git-dir*) ;;\n        *) exec sleep 3 ;;\n      esac\n      ;;\n  esac\nfi\nexec "{real_git}" "$@"\n',
+        'if (os.environ.get("GIT_DIR") or os.environ.get("GIT_WORK_TREE")) and " rev-parse --show-toplevel " in joined and "--absolute-git-dir" not in joined:\n    time.sleep(3)\n    sys.exit(0)\nrun_real_git()\n',
     )
+    if os.name == "nt":
+        holder_pid_log = scratch / "holder_pids.log"
+        holder_bin = make_shim(
+            "holder_bin",
+            "",
+            'if any(token in joined for token in (" --absolute-git-dir ", " diff ", " ls-files ")):\n'
+            '    child = subprocess.Popen(\n'
+            '        [sys.executable, "-c", "import time; time.sleep(30)"], stdout=sys.stdout, stderr=sys.stderr\n'
+            '    )\n'
+            f'    with open({str(holder_pid_log)!r}, "a", encoding="utf-8") as log:\n'
+            '        log.write(f"{os.getpid()} {child.pid}\\n")\n'
+            '    child.wait()\n'
+            '    sys.exit(0)\n'
+            'run_real_git()\n',
+        )
     fsmon_marker = scratch / "fsmon_ran.txt"
     fsmon_hook = scratch / "fsmon_hook.sh"
-    fsmon_hook.write_text(f'#!/bin/sh\nprintf "ran\\n" >> "{fsmon_marker}"\n', encoding="utf-8")
+    fsmon_hook.write_text(f'#!/bin/sh\nprintf "ran\\n" >> "{fsmon_marker.as_posix()}"\n', encoding="utf-8")
     fsmon_hook.chmod(0o755)
-    git(fsmon_repo, "config", "core.fsmonitor", str(fsmon_hook))
+    git(fsmon_repo, "config", "core.fsmonitor", fsmon_hook.as_posix())
 
 failed = 0
 DELEGATE = "Full delegation sends workspace changes to a bounded writer."
@@ -1052,7 +1157,7 @@ else:
     failed += 1
     print(f"FAIL claude Edit: dotfiles marked worker granted stripped-root agent-config allowed: {granted_claude!r}")
 
-# POSIX-only git shim cases (skipped on Windows)
+# Git shim cases (skipped only when the Windows shim launcher cannot be built)
 shim_cases = (
     "claude Edit: git exits non-zero",
     "claude Write: git exits non-zero",
@@ -1069,6 +1174,7 @@ shim_cases = (
     "claude Edit: git ls-files times out",
     "codex apply_patch: git ls-files times out",
     "antigravity write_file: git ls-files times out",
+    "claude Edit: git child holding the pipes times out within the bound",
     "claude Edit: index-only lookup avoids git diff",
     "codex apply_patch: index-only lookup avoids git diff",
     "antigravity write_file: index-only lookup avoids git diff",
@@ -1099,7 +1205,7 @@ else:
             "conflict.txt",
             merge_repo,
             "deny",
-            extra_env={"PATH": f"{fail_bin}:{env['PATH']}"},
+            extra_env={"PATH": shim_path(fail_bin)},
         )
         check_claude(
             f"claude {tool}: git ls-files exits non-zero",
@@ -1107,7 +1213,7 @@ else:
             "conflict.txt",
             merge_repo,
             "deny",
-            extra_env={"PATH": f"{fail_ls_files_bin}:{env['PATH']}"},
+            extra_env={"PATH": shim_path(fail_ls_files_bin)},
             suffix=UNAVAILABLE_SUFFIX,
         )
     check_codex(
@@ -1115,21 +1221,21 @@ else:
         "*** Update File: conflict.txt\n@@\n-ours\n+resolved",
         merge_repo,
         denied_target="conflict.txt",
-        extra_env={"PATH": f"{fail_bin}:{env['PATH']}"},
+        extra_env={"PATH": shim_path(fail_bin)},
     )
     check_antigravity(
         "antigravity write_file: git exits non-zero",
         "conflict.txt",
         merge_repo,
         denied=True,
-        extra_env={"PATH": f"{fail_bin}:{env['PATH']}"},
+        extra_env={"PATH": shim_path(fail_bin)},
     )
     check_codex(
         "codex apply_patch: git ls-files exits non-zero",
         "*** Update File: conflict.txt\n@@\n-ours\n+resolved",
         merge_repo,
         denied_target="conflict.txt",
-        extra_env={"PATH": f"{fail_ls_files_bin}:{env['PATH']}"},
+        extra_env={"PATH": shim_path(fail_ls_files_bin)},
         suffix=UNAVAILABLE_SUFFIX,
     )
     check_antigravity(
@@ -1137,7 +1243,7 @@ else:
         "conflict.txt",
         merge_repo,
         denied=True,
-        extra_env={"PATH": f"{fail_ls_files_bin}:{env['PATH']}"},
+        extra_env={"PATH": shim_path(fail_ls_files_bin)},
         suffix=UNAVAILABLE_SUFFIX,
     )
     check_claude(
@@ -1146,7 +1252,7 @@ else:
         "conflict.txt",
         merge_repo,
         "deny",
-        extra_env={"PATH": f"{bad_ls_files_bin}:{env['PATH']}"},
+        extra_env={"PATH": shim_path(bad_ls_files_bin)},
         suffix=UNAVAILABLE_SUFFIX,
     )
     check_claude(
@@ -1155,7 +1261,7 @@ else:
         "conflict.txt",
         merge_repo,
         "deny",
-        extra_env={"PATH": f"{slow_bin}:{env['PATH']}"},
+        extra_env={"PATH": shim_path(slow_bin)},
         suffix=UNAVAILABLE_SUFFIX,
     )
     check_codex(
@@ -1163,7 +1269,7 @@ else:
         "*** Update File: conflict.txt\n@@\n-ours\n+resolved",
         merge_repo,
         denied_target="conflict.txt",
-        extra_env={"PATH": f"{slow_bin}:{env['PATH']}"},
+        extra_env={"PATH": shim_path(slow_bin)},
         suffix=UNAVAILABLE_SUFFIX,
     )
     check_antigravity(
@@ -1171,7 +1277,7 @@ else:
         "conflict.txt",
         merge_repo,
         denied=True,
-        extra_env={"PATH": f"{slow_bin}:{env['PATH']}"},
+        extra_env={"PATH": shim_path(slow_bin)},
         suffix=UNAVAILABLE_SUFFIX,
     )
     check_claude(
@@ -1180,7 +1286,7 @@ else:
         "conflict.txt",
         merge_repo,
         "deny",
-        extra_env={"PATH": f"{slow_diff_bin}:{env['PATH']}"},
+        extra_env={"PATH": shim_path(slow_diff_bin)},
         suffix=UNAVAILABLE_SUFFIX,
     )
     check_codex(
@@ -1188,7 +1294,7 @@ else:
         "*** Update File: conflict.txt\n@@\n-ours\n+resolved",
         merge_repo,
         denied_target="conflict.txt",
-        extra_env={"PATH": f"{slow_diff_bin}:{env['PATH']}"},
+        extra_env={"PATH": shim_path(slow_diff_bin)},
         suffix=UNAVAILABLE_SUFFIX,
     )
     check_antigravity(
@@ -1196,9 +1302,46 @@ else:
         "conflict.txt",
         merge_repo,
         denied=True,
-        extra_env={"PATH": f"{slow_diff_bin}:{env['PATH']}"},
+        extra_env={"PATH": shim_path(slow_diff_bin)},
         suffix=UNAVAILABLE_SUFFIX,
     )
+
+    # A launcher-style git whose child keeps the pipes open must not stretch the hook past the 3 s deadline
+    if os.name == "nt":
+        import time
+
+        label = "claude Edit: git child holding the pipes times out within the bound"
+        started = time.monotonic()
+        try:
+            held = run_hook(
+                {
+                    "tool_name": "Edit",
+                    "tool_input": {"file_path": "conflict.txt"},
+                    "session_id": "parent",
+                    "cwd": str(merge_repo),
+                    "agent_id": "",
+                },
+                extra_env={"PATH": shim_path(holder_bin)},
+            )
+        except subprocess.TimeoutExpired:
+            held = None
+        elapsed = time.monotonic() - started
+        for line in holder_pid_log.read_text(encoding="utf-8").splitlines() if holder_pid_log.exists() else []:
+            for pid in line.split():
+                subprocess.run(["taskkill", "/F", "/T", "/PID", pid], capture_output=True)
+        expected_reason = f"odd-flow: Parent edit denied for 'conflict.txt'. {DELEGATE}{UNAVAILABLE_SUFFIX}"
+        try:
+            assert held is not None, "hook still running after 12 s"
+            assert elapsed < 10, f"hook took {elapsed:.1f}s"
+            assert held.returncode == 0 and not held.stderr
+            output = json.loads(held.stdout)["hookSpecificOutput"]
+            assert output["permissionDecision"] == "deny"
+            assert output["permissionDecisionReason"] == expected_reason, output["permissionDecisionReason"]
+        except (AssertionError, ValueError, KeyError) as exc:
+            failed += 1
+            print(f"FAIL {label}: {exc} after {elapsed:.1f}s")
+        else:
+            print(f"PASS {label} ({elapsed:.1f}s)")
 
     # Index-only lookup uses ls-files and never invokes git diff
     check_claude(
@@ -1207,20 +1350,20 @@ else:
         "conflict.txt",
         merge_repo,
         None,
-        extra_env={"PATH": f"{no_diff_bin}:{env['PATH']}"},
+        extra_env={"PATH": shim_path(no_diff_bin)},
     )
     check_codex(
         "codex apply_patch: index-only lookup avoids git diff",
         "*** Update File: conflict.txt\n@@\n-ours\n+resolved",
         merge_repo,
-        extra_env={"PATH": f"{no_diff_bin}:{env['PATH']}"},
+        extra_env={"PATH": shim_path(no_diff_bin)},
     )
     check_antigravity(
         "antigravity write_file: index-only lookup avoids git diff",
         "conflict.txt",
         merge_repo,
         denied=False,
-        extra_env={"PATH": f"{no_diff_bin}:{env['PATH']}"},
+        extra_env={"PATH": shim_path(no_diff_bin)},
     )
 
     # core.fsmonitor=false stops repository config and env injection from running commands
@@ -1262,7 +1405,7 @@ else:
             "*** Update File: d2/deep/space file.txt\n@@\n-ours\n+resolved",
         ]),
         multi_repo,
-        extra_env={"PATH": f"{count_bin}:{env['PATH']}"},
+        extra_env={"PATH": shim_path(count_bin)},
     )
     calls = count_log.read_text(encoding="utf-8").splitlines() if count_log.exists() else []
     if len(calls) > 3 or not any(" ls-files " in f" {line} " for line in calls) or any(" diff " in f" {line} " for line in calls):
@@ -1280,7 +1423,7 @@ else:
         ]),
         scratch,
         denied_target="merge_repo_2/conflict.txt",
-        extra_env={"PATH": f"{deadline_bin}:{env['PATH']}"},
+        extra_env={"PATH": shim_path(deadline_bin)},
         suffix=UNAVAILABLE_SUFFIX,
     )
 
@@ -1308,7 +1451,7 @@ else:
         "src/app.py",
         markers_repo,
         "deny",
-        extra_env={"PATH": f"{count_bin}:{env['PATH']}", "GIT_WORK_TREE": ""},
+        extra_env={"PATH": shim_path(count_bin), "GIT_WORK_TREE": ""},
     )
     empty_calls = count_log.read_text(encoding="utf-8").splitlines() if count_log.exists() else []
     toplevel_calls = [line for line in empty_calls if line.endswith(" rev-parse --show-toplevel")]
@@ -1325,7 +1468,7 @@ else:
         "../README.md",
         markers_repo / "src",
         "deny",
-        extra_env={"PATH": f"{fail_env_toplevel_bin}:{env['PATH']}", "GIT_WORK_TREE": str(other_repo)},
+        extra_env={"PATH": shim_path(fail_env_toplevel_bin), "GIT_WORK_TREE": str(other_repo)},
     )
     check_claude(
         "claude Write: failing env rev-parse preserves stripped-root odd/tasks allow",
@@ -1333,24 +1476,24 @@ else:
         "../odd/tasks/x.md",
         markers_repo / "src",
         None,
-        extra_env={"PATH": f"{fail_env_toplevel_bin}:{env['PATH']}", "GIT_WORK_TREE": str(other_repo)},
+        extra_env={"PATH": shim_path(fail_env_toplevel_bin), "GIT_WORK_TREE": str(other_repo)},
     )
     check_codex(
         "codex apply_patch: failing env rev-parse preserves stripped-root deny",
         "*** Update File: ../README.md\n@@\n-# readme\n+# edited",
         markers_repo / "src",
         denied_target="../README.md",
-        extra_env={"PATH": f"{fail_env_toplevel_bin}:{env['PATH']}", "GIT_WORK_TREE": str(other_repo)},
+        extra_env={"PATH": shim_path(fail_env_toplevel_bin), "GIT_WORK_TREE": str(other_repo)},
     )
     check_antigravity(
         "antigravity write_file: failing env rev-parse preserves stripped-root deny",
         "../README.md",
         markers_repo / "src",
         denied=True,
-        extra_env={"PATH": f"{fail_env_toplevel_bin}:{env['PATH']}", "GIT_WORK_TREE": str(other_repo)},
+        extra_env={"PATH": shim_path(fail_env_toplevel_bin), "GIT_WORK_TREE": str(other_repo)},
     )
     # Timeout on env-derived rev-parse fails closed ("Could not verify"), never weakening dotfiles denial
-    slow_dotfiles_env = {**dotfiles_env, "PATH": f"{slow_env_bin}:{env['PATH']}"}
+    slow_dotfiles_env = {**dotfiles_env, "PATH": shim_path(slow_env_bin)}
     check_claude(
         "claude Edit: slow env rev-parse fails closed on dotfiles",
         "Edit",
