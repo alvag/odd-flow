@@ -47,6 +47,8 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Fixed
 
+- Workers and native subagents can no longer edit inside Git directories (`.git`, per-worktree git dir, and common dir, resolved without a subprocess, with `.git`-path spelling fallback) across Claude Code, Codex, and Antigravity (`scripts/pre-tool-use.py`), and `skills/odd-flow/scripts/surface.py` (`SNAPSHOT_VERSION = 3`) now snapshots and flags ungrantable changes to `hooks/`, `config`, and `config.worktree` under `git:` in `snapshot` and `agent-config` (#205).
+
 - The launch guard (`scripts/pre-tool-use.py`) now accepts `orca orchestration worker-start --task <id> --retry-of <ctx>` across Claude Code (Bash and PowerShell), Codex, and Antigravity, while denying bare `--retry-of` (with the hint `add --task <task_id> naming the failed Task`), `--retry-of` combined with `--spec` or `--spec-file`, and `task-create --retry-of` (#206).
 
 - The writer action guard (`scripts/pre-tool-use.py`) allows narrowed non-reading secret-name mentions (top-level unpiped `echo`/`printf` with stdout redirected to a file, `--exclude`-style option values on tools that take them, unpiped workspace-relative `git check-ignore` without `--stdin`) and literal `/Users/Shared` paths without `..` or directory-change targets, allows non-destructive `git checkout -b`, `git switch -c`, and `git restore --staged` without `--worktree`/`-W`, extracts `## Verification` commands inside closed code fences, single `-`/`*` bullets, or single backtick pairs, and documents the fail-closed parse rule in `skills/odd-flow/references/guards.md` (item 1, heredoc bodies, is not addressed) (#208).

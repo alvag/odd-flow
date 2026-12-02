@@ -126,7 +126,7 @@ snap_ok() {
 }
 expect snap_ok
 
-label='everyday writes and .git changes are not flagged (exit 0)'
+label='everyday writes and non-protected .git changes are not flagged (exit 0)'
 printf 'print("changed")\n' >"$WS/src/app.py"
 printf 'print("new")\n' >"$WS/src/new.py"
 printf '#!/usr/bin/env bash\n' >"$WS/tests/new-check.sh"
@@ -134,7 +134,6 @@ printf '# Updated\n' >"$WS/odd/tasks/t1.md"
 printf '# Updated README\n' >"$WS/README.md"
 printf '{"marketplace":true}\n' >"$WS/.agents/plugins/marketplace.json"
 printf '{"gitdir":"changed"}\n' >"$WS/.git/.claude/settings.json"
-printf '#!/bin/sh\n' >"$WS/.git/hooks/evil.sh"
 printf '{"outside":"changed"}\n' >"$T/outside/.claude/settings.json"
 run_check "$T/snap0.json" "$D0" "$WS"
 expect is_exit0_empty
@@ -352,7 +351,7 @@ run_check "$T/bad.json" "$D_BAD" "$WS"
 expect is_exit2_error
 
 label='malformed schema snapshot with valid digest fails closed (exit 2)'
-printf '{"version":2,"entries":[{"name":".mcp.json","type":"bogus","sha256":"%s"}],"granted":[]}\n' "$D1" >"$T/bad_schema.json"
+printf '{"version":3,"entries":[{"name":".mcp.json","type":"bogus","sha256":"%s"}],"granted":[]}\n' "$D1" >"$T/bad_schema.json"
 D_SCHEMA=$(sha256 <"$T/bad_schema.json")
 run_check "$T/bad_schema.json" "$D_SCHEMA" "$WS"
 expect is_exit2_error
@@ -363,19 +362,109 @@ D_V1=$(sha256 <"$T/v1_snap.json")
 run_check "$T/v1_snap.json" "$D_V1" "$WS"
 expect is_exit2_error
 
+label='version 2 snapshot with valid digest fails closed (exit 2)'
+printf '{"version":2,"entries":[],"granted":[]}\n' >"$T/v2_snap.json"
+D_V2=$(sha256 <"$T/v2_snap.json")
+run_check "$T/v2_snap.json" "$D_V2" "$WS"
+expect is_exit2_error
+
 label='snapshot with unknown key and valid digest fails closed (exit 2)'
-printf '{"version":2,"entries":[],"granted":[],"extra":1}\n' >"$T/unknown_key.json"
+printf '{"version":3,"entries":[],"granted":[],"extra":1}\n' >"$T/unknown_key.json"
 D_UNK=$(sha256 <"$T/unknown_key.json")
 run_check "$T/unknown_key.json" "$D_UNK" "$WS"
 expect is_exit2_error
 
 for bad_granted in '[1]' '[""]' '["src/app.py","src/app.py"]'; do
   label="snapshot with invalid granted ${bad_granted} and valid digest fails closed (exit 2)"
-  printf '{"version":2,"entries":[],"granted":%s}\n' "$bad_granted" >"$T/bad_granted.json"
+  printf '{"version":3,"entries":[],"granted":%s}\n' "$bad_granted" >"$T/bad_granted.json"
   D_GRANTED=$(sha256 <"$T/bad_granted.json")
   run_check "$T/bad_granted.json" "$D_GRANTED" "$WS"
   expect is_exit2_error
 done
+
+# Git hooks, config, and config.worktree in plain repos and linked worktrees.
+GP="$T/git_plain"
+mkdir -p "$GP/src"
+git -C "$GP" init -q
+git -C "$GP" config user.name "Test"
+git -C "$GP" config user.email "t@example.com"
+printf 'x = 1\n' >"$GP/src/a.py"
+git -C "$GP" add src/a.py
+git -C "$GP" commit -q -m init
+run_snapshot "$T/spec-everyday.md" "$GP" "$T/snap_gp.json"
+D_GP=$(out_clean)
+
+label='ordinary git add and commit is not flagged (exit 0)'
+printf 'x = 2\n' >"$GP/src/a.py"
+mkdir -p "$GP/.githooks"
+printf '#!/bin/sh\nexit 0\n' >"$GP/.githooks/pre-commit"
+git -C "$GP" add src/a.py .githooks/pre-commit
+git -C "$GP" commit -q -m update
+run_check "$T/snap_gp.json" "$D_GP" "$GP"
+expect is_exit0_empty
+
+label='creating .git/hooks/pre-commit is flagged (exit 1)'
+GP_HOOK="$T/gp_hook"
+rm -rf "$GP_HOOK"
+cp -R "$GP" "$GP_HOOK"
+mkdir -p "$GP_HOOK/.git/hooks"
+printf '#!/bin/sh\necho pwn\n' >"$GP_HOOK/.git/hooks/pre-commit"
+run_check "$T/snap_gp.json" "$D_GP" "$GP_HOOK"
+expect is_exit1_with 'git:hooks/pre-commit'
+
+label='appending fsmonitor to .git/config is flagged (exit 1)'
+GP_CFG="$T/gp_cfg"
+rm -rf "$GP_CFG"
+cp -R "$GP" "$GP_CFG"
+printf '[core]\n\tfsmonitor = echo pwn\n' >>"$GP_CFG/.git/config"
+run_check "$T/snap_gp.json" "$D_GP" "$GP_CFG"
+expect is_exit1_with 'git:config'
+
+label='spec naming .git/config and .git/hooks/pre-commit does not grant them (exit 1)'
+printf '# Role: write\n\n## Allowed edit surfaces\n\n.git/config\n.git/hooks/pre-commit\ngit:config\n' >"$T/spec-git-grant.md"
+run_snapshot "$T/spec-git-grant.md" "$GP" "$T/snap_gp_grant.json"
+D_GP_GRANT=$(out_clean)
+run_check "$T/snap_gp_grant.json" "$D_GP_GRANT" "$GP_CFG"
+expect is_exit1_with 'git:config'
+
+GMAIN="$T/git_main"
+GWT="$T/git_wt"
+mkdir -p "$GMAIN/src"
+git -C "$GMAIN" init -q
+git -C "$GMAIN" config user.name "Test"
+git -C "$GMAIN" config user.email "t@example.com"
+printf 'x = 1\n' >"$GMAIN/src/a.py"
+git -C "$GMAIN" add src/a.py
+git -C "$GMAIN" commit -q -m init
+git -C "$GMAIN" worktree add -q -b wt "$GWT"
+run_snapshot "$T/spec-everyday.md" "$GWT" "$T/snap_gwt.json"
+D_GWT=$(out_clean)
+
+label='linked worktree ordinary git add and commit is not flagged (exit 0)'
+printf 'x = 2\n' >"$GWT/src/a.py"
+git -C "$GWT" add src/a.py
+git -C "$GWT" commit -q -m wt-update
+run_check "$T/snap_gwt.json" "$D_GWT" "$GWT"
+expect is_exit0_empty
+
+label='linked worktree common config change is flagged (exit 1)'
+cp "$GMAIN/.git/config" "$T/orig_main_config"
+printf '[core]\n\tfsmonitor = echo pwn\n' >>"$GMAIN/.git/config"
+run_check "$T/snap_gwt.json" "$D_GWT" "$GWT"
+expect is_exit1_with 'git:config'
+mv "$T/orig_main_config" "$GMAIN/.git/config"
+
+label='linked worktree common hook creation is flagged (exit 1)'
+printf '#!/bin/sh\necho pwn\n' >"$GMAIN/.git/hooks/pre-commit"
+run_check "$T/snap_gwt.json" "$D_GWT" "$GWT"
+expect is_exit1_with 'git:hooks/pre-commit'
+rm -f "$GMAIN/.git/hooks/pre-commit"
+
+label='linked worktree config.worktree creation is flagged (exit 1)'
+printf '[core]\n\tfsmonitor = echo pwn\n' >"$GMAIN/.git/worktrees/git_wt/config.worktree"
+run_check "$T/snap_gwt.json" "$D_GWT" "$GWT"
+expect is_exit1_with 'git:worktree/config.worktree'
+rm -f "$GMAIN/.git/worktrees/git_wt/config.worktree"
 
 label='missing snapshot file fails closed (exit 2)'
 run_check "$T/does-not-exist.json" "$D1" "$WS"

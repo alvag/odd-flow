@@ -34,7 +34,9 @@ AGENT_CONFIG_PATTERNS = (
 AGENT_CONFIG = re.compile(rf"(?:\A|/)(?:{'|'.join(AGENT_CONFIG_PATTERNS)})")
 # Customization root folder names matched by AGENT_CONFIG_PATTERNS; keep both in sync.
 AGENT_CONFIG_ROOTS = frozenset({".claude", ".codex", ".agents", ".agent", "_agents", "_agent"})
-SNAPSHOT_VERSION = 2
+GIT_KEY_PREFIX = "git:"
+GIT_PROTECTED_FILES = ("config", "config.worktree")
+SNAPSHOT_VERSION = 3
 SNAPSHOT_TYPES = frozenset({"file", "symlink", "other"})
 HEX_SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 
@@ -149,6 +151,153 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
+def _record_non_dir(path, key, is_link, mode, records):
+    """Hash and store a symlink, regular file, or special file under key."""
+    if is_link:
+        try:
+            target = os.readlink(path)
+        except OSError as exc:
+            raise SurfaceError(f"cannot read symlink {key!r}: {exc}") from exc
+        digest = hashlib.sha256(target.encode("utf-8", errors="surrogateescape")).hexdigest()
+        records[key] = ("symlink", digest)
+    elif stat.S_ISREG(mode):
+        records[key] = ("file", sha256_file(path))
+    else:
+        records[key] = ("other", hashlib.sha256(b"").hexdigest())
+
+
+def resolve_git_dirs(root):
+    """Return resolved (git_dir, common_dir) Paths for root without a subprocess, or (None, None)."""
+    root_path = Path(root)
+    dot_git = root_path / ".git"
+    try:
+        st = os.lstat(dot_git)
+    except FileNotFoundError:
+        return None, None
+    except OSError as exc:
+        raise SurfaceError(f"cannot inspect {str(dot_git)!r}: {exc}") from exc
+
+    if stat.S_ISDIR(st.st_mode):
+        git_dir = dot_git
+    elif stat.S_ISREG(st.st_mode):
+        try:
+            raw = dot_git.read_text(encoding="utf-8")
+        except (OSError, ValueError) as exc:
+            raise SurfaceError(f"cannot read {str(dot_git)!r}: {exc}") from exc
+        line = raw.rstrip("\r\n")
+        if "\n" in line or not line.startswith("gitdir:"):
+            raise SurfaceError(f"invalid .git file {str(dot_git)!r}")
+        target = line[len("gitdir:"):].strip()
+        if not target:
+            raise SurfaceError(f"empty gitdir in {str(dot_git)!r}")
+        target_path = Path(target)
+        git_dir = Path(os.path.normpath(target_path if target_path.is_absolute() else root_path / target_path))
+        try:
+            gd_st = os.lstat(git_dir)
+        except OSError as exc:
+            raise SurfaceError(f"cannot inspect gitdir {str(git_dir)!r}: {exc}") from exc
+        if not stat.S_ISDIR(gd_st.st_mode):
+            raise SurfaceError(f"gitdir {str(git_dir)!r} is not a directory")
+    else:
+        raise SurfaceError(f"unsupported .git entry {str(dot_git)!r}")
+
+    git_dir = git_dir.resolve()
+    commondir_file = git_dir / "commondir"
+    try:
+        cd_st = os.lstat(commondir_file)
+    except FileNotFoundError:
+        common_dir = git_dir
+    except OSError as exc:
+        raise SurfaceError(f"cannot inspect {str(commondir_file)!r}: {exc}") from exc
+    else:
+        if not stat.S_ISREG(cd_st.st_mode):
+            raise SurfaceError(f"unsupported commondir entry {str(commondir_file)!r}")
+        try:
+            raw_common = commondir_file.read_text(encoding="utf-8").rstrip("\r\n")
+        except (OSError, ValueError) as exc:
+            raise SurfaceError(f"cannot read {str(commondir_file)!r}: {exc}") from exc
+        common_text = raw_common.strip()
+        if "\n" in raw_common or not common_text:
+            raise SurfaceError(f"invalid commondir file {str(commondir_file)!r}")
+        common_target = Path(common_text)
+        common_dir = Path(os.path.normpath(common_target if common_target.is_absolute() else git_dir / common_target))
+        try:
+            c_st = os.lstat(common_dir)
+        except OSError as exc:
+            raise SurfaceError(f"cannot inspect commondir {str(common_dir)!r}: {exc}") from exc
+        if not stat.S_ISDIR(c_st.st_mode):
+            raise SurfaceError(f"commondir {str(common_dir)!r} is not a directory")
+        common_dir = common_dir.resolve()
+
+    return git_dir, common_dir
+
+
+def _scan_git_hooks(hooks_path, prefix, records):
+    """Record hooks_path and any entries beneath it without following directory symlinks."""
+    try:
+        st = os.lstat(hooks_path)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise SurfaceError(f"cannot inspect {prefix!r}: {exc}") from exc
+    if not stat.S_ISDIR(st.st_mode):
+        _record_non_dir(hooks_path, prefix, stat.S_ISLNK(st.st_mode), st.st_mode, records)
+        return
+    stack = [(hooks_path, prefix)]
+    while stack:
+        dir_path, dir_prefix = stack.pop()
+        try:
+            with os.scandir(dir_path) as entries:
+                children = sorted(entries, key=lambda entry: entry.name)
+        except OSError as exc:
+            raise SurfaceError(f"cannot scan directory {str(dir_path)!r}: {exc}") from exc
+        for entry in children:
+            key = f"{dir_prefix}/{entry.name}"
+            try:
+                is_link = entry.is_symlink()
+            except OSError as exc:
+                raise SurfaceError(f"cannot inspect {key!r}: {exc}") from exc
+            if is_link:
+                _record_non_dir(entry.path, key, True, 0, records)
+                continue
+            try:
+                is_dir = entry.is_dir(follow_symlinks=False)
+            except OSError as exc:
+                raise SurfaceError(f"cannot inspect {key!r}: {exc}") from exc
+            if is_dir:
+                stack.append((Path(entry.path), key))
+                continue
+            try:
+                mode = entry.stat(follow_symlinks=False).st_mode
+            except OSError as exc:
+                raise SurfaceError(f"cannot inspect {key!r}: {exc}") from exc
+            _record_non_dir(entry.path, key, False, mode, records)
+
+
+def scan_git_config(root):
+    """Scan hooks, config, and config.worktree in common and per-worktree Git dirs."""
+    git_dir, common_dir = resolve_git_dirs(root)
+    if git_dir is None:
+        return {}
+    targets = [(GIT_KEY_PREFIX, common_dir)]
+    if git_dir != common_dir:
+        targets.append((f"{GIT_KEY_PREFIX}worktree/", git_dir))
+    records = {}
+    for prefix, dir_path in targets:
+        for name in GIT_PROTECTED_FILES:
+            item = dir_path / name
+            key = f"{prefix}{name}"
+            try:
+                st = os.lstat(item)
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                raise SurfaceError(f"cannot inspect {key!r}: {exc}") from exc
+            _record_non_dir(item, key, stat.S_ISLNK(st.st_mode), st.st_mode, records)
+        _scan_git_hooks(dir_path / "hooks", f"{prefix}hooks", records)
+    return records
+
+
 def scan_agent_config(root):
     """Walk root without following directory symlinks or .git, returning protected entries."""
     root_path = Path(root)
@@ -173,12 +322,7 @@ def scan_agent_config(root):
             if is_link:
                 folded = rel_posix.casefold()
                 if AGENT_CONFIG.search(folded) or any(part in AGENT_CONFIG_ROOTS for part in folded.split("/")):
-                    try:
-                        target = os.readlink(entry.path)
-                    except OSError as exc:
-                        raise SurfaceError(f"cannot read symlink {rel_posix!r}: {exc}") from exc
-                    digest = hashlib.sha256(target.encode("utf-8", errors="surrogateescape")).hexdigest()
-                    records[rel_posix] = ("symlink", digest)
+                    _record_non_dir(entry.path, rel_posix, True, 0, records)
                 continue
             try:
                 is_dir = entry.is_dir(follow_symlinks=False)
@@ -193,10 +337,8 @@ def scan_agent_config(root):
                     mode = entry.stat(follow_symlinks=False).st_mode
                 except OSError as exc:
                     raise SurfaceError(f"cannot inspect {rel_posix!r}: {exc}") from exc
-                if stat.S_ISREG(mode):
-                    records[rel_posix] = ("file", sha256_file(entry.path))
-                else:
-                    records[rel_posix] = ("other", hashlib.sha256(b"").hexdigest())
+                _record_non_dir(entry.path, rel_posix, False, mode, records)
+    records.update(scan_git_config(root))
     return records
 
 
@@ -304,7 +446,8 @@ def agent_config_changes(snapshot_file, digest, root):
     return [
         name
         for name in sorted(set(before) | set(after))
-        if before.get(name) != after.get(name) and name.casefold() not in granted
+        if before.get(name) != after.get(name)
+        and (name.casefold().startswith(GIT_KEY_PREFIX) or name.casefold() not in granted)
     ]
 
 

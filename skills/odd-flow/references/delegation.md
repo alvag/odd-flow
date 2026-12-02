@@ -32,7 +32,7 @@ A writer that needs another path returns it with a reason. Add it yourself when 
 
 A hook checks the surface at [supported writer launches](guards.md#writer-launch-admission) in either mode, not what the writer later edits. Where no supported hook runs, the rule is prompt-only; check a spec with `python3 -I skills/odd-flow/scripts/surface.py check <spec-file>` from the plugin root. Before each writer launches, run `surface.py snapshot <spec-file> <root> <scratch-file>` keeping its digest; after it returns, run `surface.py agent-config <scratch-file> <digest> <root>` and compare `git diff --name-only` (or, without Git, the [shadow status](no-git-folders.md#shadow-snapshots)) against its surface; reject out-of-surface or flagged edits.
 
-The edit tools deny workers and native subagents the [agent hook and settings files](guards.md#worker-agent-config-guard), in either mode. A writer may write one only when its first prompt names that exact file under `## Allowed edit surfaces` (not a glob, directory or root); name it only when the person's request covers that change. Native subagents get no exception.
+Edit tools deny workers and native subagents Git dirs and [agent hook and settings files](guards.md#worker-agent-config-guard) in either mode. A writer may edit an agent-config file only when its first prompt names that exact file under `## Allowed edit surfaces` (no glob, directory or root) for the user's request; Git dirs and native subagents get no exception.
 
 ## Files outside the workspace
 

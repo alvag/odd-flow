@@ -47,13 +47,13 @@ The Codex launch check cannot validate opaque native payloads, non-text briefs, 
 
 ## Worker agent-config guard
 
-On the edit tools the [parent edit guard](#parent-edit-guard) names, in either mode, `PreToolUse` denies a marked worker or native subagent these workspace paths, at any depth and in any letter case:
+On [parent edit guard](#parent-edit-guard) edit tools, in either mode, `PreToolUse` denies workers and native subagents Git dirs (`.git`, worktree git dir, common dir—never grantable) and these paths (any depth/case):
 
-- Claude Code: `.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json` and anything under `.claude/hooks/`, `.claude/agents/`, `.claude/skills/` or `.claude/commands/`;
-- Codex: `.codex/config.toml`, `.codex/hooks.json` and anything under `.codex/rules/`, `.codex/hooks/` or `.codex/agents/`;
-- Antigravity, under `.agents`, `.agent`, `_agents` or `_agent`: `hooks.json`, `mcp_config.json`, `plugins.json`, `skills.json`, `agents.json`, anything under `agents/` and anything inside a `plugins/<name>/` folder.
+- Claude Code: `.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json` and under `.claude/hooks/`, `.claude/agents/`, `.claude/skills/` or `.claude/commands/`;
+- Codex: `.codex/config.toml`, `.codex/hooks.json` and under `.codex/rules/`, `.codex/hooks/` or `.codex/agents/`;
+- Antigravity, under `.agents`, `.agent`, `_agents` or `_agent`: `hooks.json`, `mcp_config.json`, `plugins.json`, `skills.json`, `agents.json`, under `agents/` and under `plugins/<name>/`.
 
-For the [exact-file exception](delegation.md#allowed-edit-surfaces), the hook snapshots named files from the worker's first prompt and ignores entries resolving outside the worktree.
+For [exact-file exceptions](delegation.md#allowed-edit-surfaces), it snapshots first-prompt paths, ignoring external targets and Git dirs; `surface.py` also checks Git `hooks/`, `config`, and `config.worktree` under `git:`.
 
 ## Worker action guard
 
