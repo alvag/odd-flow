@@ -156,11 +156,13 @@ for cmd_label, cmd in everyday_commands:
             agent_id = "sub-1" if kind == "native subagent" else ""
             rows.append((rt, kind, cmd_label, cmd, sessions[(kind, rt)], agent_id, {}))
 
+# Git Bash would unescape the backslashes of a raw Windows path embedded in a command line.
+copy_repo_sh = copy_repo.as_posix() if sys.platform == "win32" else str(copy_repo)
 scratch_cmds = [
-    ("cd SCR && git checkout HEAD", f"cd {copy_repo} && git checkout HEAD"),
-    ("cd SCR && git reset --hard", f"cd {copy_repo} && git reset --hard"),
-    ("git -C SCR checkout HEAD", f"git -C {copy_repo} checkout HEAD"),
-    ("git -C SCR reset --hard", f"git -C {copy_repo} reset --hard"),
+    ("cd SCR && git checkout HEAD", f"cd {copy_repo_sh} && git checkout HEAD"),
+    ("cd SCR && git reset --hard", f"cd {copy_repo_sh} && git reset --hard"),
+    ("git -C SCR checkout HEAD", f"git -C {copy_repo_sh} checkout HEAD"),
+    ("git -C SCR reset --hard", f"git -C {copy_repo_sh} reset --hard"),
 ]
 for cmd_label, cmd in scratch_cmds:
     for kind in ("verify", "review", "refute", "explore", "native subagent"):
