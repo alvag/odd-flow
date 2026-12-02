@@ -1,6 +1,6 @@
 # Guards
 
-Load when a hook guard denies or blocks a launch or edit, or treats a worker as the parent. The surface format rules and the exact-file exception for agent-config files are in [delegation.md](delegation.md#allowed-edit-surfaces).
+Load when a hook guard denies or blocks a launch or edit, or treats a worker as the parent. The surface format rules are in [delegation.md](delegation.md#allowed-edit-surfaces).
 
 ## Worker prompt context
 
@@ -23,9 +23,9 @@ The guard acts on the parent in full delegation only. No runtime's guard covers 
 
 ### Claude Code
 
-The guard checks the parent's `Edit`, `Write` and `NotebookEdit` targets. After resolving symlinks, it allows workspace Markdown files directly under `odd/tasks/` and denies other workspace targets. It also allows non-symlink targets, excluding the agent hook and settings files under [worker agent-config guard](#worker-agent-config-guard), whose lexical and resolved paths match an unmerged path (`git ls-files -u -z`) while `MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `rebase-merge/`, or `rebase-apply/` exists in the target's Git dir, failing closed on Git errors or timeouts; Codex and Antigravity use the same path rules. External system temp targets stay allowed; other external targets ask for confirmation; the [exact-diff confirmation](delegation.md#files-outside-the-workspace) still applies. It covers these tools with Code Mode on or off: Code Mode REPL `write()` and `edit()` reach the hook as `Write` and `Edit`.
+The guard checks the parent's `Edit`, `Write` and `NotebookEdit` targets. After resolving symlinks, it allows workspace Markdown files directly under `odd/tasks/` and denies other workspace targets. It also allows non-symlink targets whose lexical and resolved paths match an unmerged path (`git ls-files -u -z`) while `MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `rebase-merge/`, or `rebase-apply/` exists in the target's Git dir, failing closed on Git errors or timeouts; Codex and Antigravity use the same path rules. External system temp targets stay allowed; other external targets ask for confirmation; the [exact-diff confirmation](delegation.md#files-outside-the-workspace) still applies. It covers these tools with Code Mode on or off: Code Mode REPL `write()` and `edit()` reach the hook as `Write` and `Edit`.
 
-Native subagent calls and marked worker sessions are exempt from the parent guard but subject to the [worker agent-config guard](#worker-agent-config-guard). The prompt hook records the [first-prompt decision](#worker-prompt-context) under `CLAUDE_PLUGIN_DATA`. A valid token appended by the ODD Flow Orca plugin can identify a worker even when the Orca preamble changes. Without a valid token, including when the plugin is not installed, a worker whose first prompt has neither a recognized Orca preamble nor a first-line role header is treated as the parent.
+Native subagent calls and marked worker sessions are exempt from the parent guard. The prompt hook records the [first-prompt decision](#worker-prompt-context) under `CLAUDE_PLUGIN_DATA`. A valid token appended by the ODD Flow Orca plugin can identify a worker even when the Orca preamble changes. Without a valid token, including when the plugin is not installed, a worker whose first prompt has neither a recognized Orca preamble nor a first-line role header is treated as the parent.
 
 ### Codex
 
@@ -35,7 +35,7 @@ Orca workers are exempt through the first-prompt decision recorded under `PLUGIN
 
 ### Antigravity
 
-In Antigravity, `PreToolUse` checks parent `write_file`, `edit_file`, `write_to_file`, `replace_file_content`, `multi_replace_file_content` (last three untested live) via `Path`/`TargetFile` using Claude Code rules (symlink and referent); external non-temp targets return `force_ask` (named-file, exact-diff). Marked workers (`PLUGIN_DATA`) and native subagents (`1.5.22+`: `rootConversationId != conversationId`, not `agent_id`) are exempt but hit [worker agent-config guard](#worker-agent-config-guard); unresolved mode denies.
+In Antigravity, `PreToolUse` checks parent `write_file`, `edit_file`, `write_to_file`, `replace_file_content`, `multi_replace_file_content` (last three untested live) via `Path`/`TargetFile` using Claude Code rules (symlink and referent); external non-temp targets return `force_ask` (named-file, exact-diff). Marked workers (`PLUGIN_DATA`) and native subagents (`1.5.22+`: `rootConversationId != conversationId`, not `agent_id`) are exempt; unresolved mode denies.
 
 Live checks: the parent guard and a first-line worker role on 2026-11-24 (`edcf3e0`, `agy` 1.5.16 in Orca); marking of an Orca-dispatched worker on 2026-11-25 (`agy` 1.5.17, Orca 1.4.274).
 
@@ -44,26 +44,3 @@ Live checks: the parent guard and a first-line worker role on 2026-11-24 (`edcf3
 In Claude Code, Codex and Antigravity, `PreToolUse` checks that the [edit surface](delegation.md#allowed-edit-surfaces) is present and well-formed for supported writer launches, in either mode. It recognizes a writer by the `# Role: write` brief, not by the selected model or native agent type. For Codex 0.171.0, it checks native `spawn_agent` plaintext `message` and v1 text in `items`, and literal local Orca `task-create` and `worker-start` specs in `Bash`. Relative literal `--spec-file` paths use the hook's reported cwd. A `worker-start --task` references an existing task and does not recheck its spec. In Antigravity 1.5.16, it checks literal local Orca specs in `run_command` (`CommandLine`) and the `invoke_subagent` `Prompt` the same way.
 
 The Codex launch check cannot validate opaque native payloads, non-text briefs, remote spec paths, or launches bypassing these hooks, and does not evaluate shell expressions to recover a spec.
-
-## Worker agent-config guard
-
-On [parent-guarded](#parent-edit-guard) edit tools, in either mode, `PreToolUse` denies a marked worker or native subagent Git dirs (workspace `.git`, and worktree git dir and common dir except paths inside workspace root; never grantable) and these workspace paths (any depth/case):
-
-- Claude Code: `.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json`, under `.claude/hooks/`, `.claude/agents/`, `.claude/skills/`, `.claude/commands/`;
-- Codex: `.codex/config.toml`, `.codex/hooks.json`, under `.codex/rules/`, `.codex/hooks/`, `.codex/agents/`;
-- Antigravity, under `.agents`/`.agent`/`_agents`/`_agent`: `hooks.json`, `mcp_config.json`, `plugins.json`, `skills.json`, `agents.json`, under `agents/`, `plugins/<name>/`.
-
-[Exact-file exceptions](delegation.md#allowed-edit-surfaces): first-prompt snapshots skip external targets, Git dirs; `surface.py` checks `git:` `hooks/`, `config`, `config.worktree` (ignoring `[branch "..."]`, `remote` `url`/`pushurl`/`fetch`, `submodule` `url`/`active`).
-
-## Worker action guard
-
-In Claude Code (`Bash`, `PowerShell`), Codex (`Bash`), and Antigravity (`run_command`), `PreToolUse` guards Orca-marked `write` workers (first-prompt role) and native subagents (`agent_id`, or Antigravity 1.5.22+ `rootConversationId != conversationId`), in either mode; parent, unmarked, and non-`write` workers (`explore`, `verify`, `review`, `refute`) stay exempt.
-
-- **Workspace-scoped actions** (effective directory after literal `cd`/`pushd`, `env -C`, `git -C`, `--git-dir`, `--work-tree`, or tool dir flags is inside the workspace; non-literal or external directories stay open): destructive git (`reset`, `clean`, `checkout`, `switch`, `restore`, `rebase`, `stash` except `list`/`show`, `cherry-pick`, `merge`, `pull`, `revert`, `am`, `branch` `-d`/`-D`/`-f`/`-m`/`-M`, `update-ref`), package installs (`npm`/`pnpm`/`yarn`/`bun` `install`/`i`/`add`/`ci`, `pip`/`pip3`/`python -m pip install`, `uv` `add`/`sync`/`pip install`, `poetry`/`cargo` `add`/`install`, `gem`/`bundle` `install`, `composer` `install`/`require`, `go` `get`/`install`, `brew install`), migrations (`manage.py migrate`, `rails`/`rake db:migrate`, `prisma migrate`, `alembic` `upgrade`/`downgrade`, `knex migrate:*`, `sequelize db:migrate`), and repo-wide formatters (`prettier --write`, `eslint --fix`, `black`, `ruff format`/`--fix`, `gofmt -w`, `cargo fmt` with no path, `.`, `./`, or workspace root).
-- **Secret reads** (any directory): arguments or input redirections naming `.env`/`.env.<suffix>` (except `.example`, `.sample`, `.template`), `~/.ssh`, `~/.aws/credentials`, `~/.netrc`/`.netrc`, `.npmrc`, `.pypirc`, `id_rsa`/`id_ed25519`, or another user's home (`/Users/<other>`, `/home/<other>`).
-- **Spec grants** (snapshotted write-once at first prompt; none for native subagents): a simple command whose whitespace-normalized text matches a whitespace-normalized line under `## Verification`, or an exact non-glob, non-directory secret file under `## Allowed edit surfaces`.
-- **Limits**: a command the guard cannot parse is denied; literal detection only—project scripts (`npm run ...`), `eval`, interpreter one-liners (`python -c`, `node -e`), and file-read tools (Claude Code `Read`/`Grep`/`Glob`, Antigravity `view_file`) are not covered; generators are out of scope.
-
-## Seam-check reminder
-
-In full delegation, `PreToolUse` counts admitted writer launches per parent session across Claude Code, Codex and Antigravity and denies a non-`--amend` `git commit` once when two or more writer launches ran since the last commit, resetting the counter so the retry passes.

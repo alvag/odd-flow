@@ -113,6 +113,13 @@ for session, first in (
     check(f"S4 recognized worker is exempt: {session}", edit("code", session=session, **full))
 check("S4 a role on a later line does not mark a session", prompt("not-role", "Hello\n# Role: write"))
 check("S4 non-worker remains guarded", edit("code", session="not-role", **full), "deny")
+check("S5 marked write worker Bash command is allowed without action guard",
+      hook("pre-tool-use.py", {
+          "tool_name": "Bash", "tool_input": {"command": "git reset --hard"},
+          "session_id": "../worker", "cwd": str(workspace / "src"), "agent_id": "",
+      }, **full))
+check("S5 marked write worker agent-config edit is allowed",
+      edit("../.claude/settings.json", session="../worker", **full))
 tokens = scratch / "worker-tokens"
 if os.name == "nt":
     tokens.mkdir()

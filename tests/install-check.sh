@@ -91,11 +91,10 @@ agy_data="$HOME/.gemini/antigravity-cli/plugin_data/odd-flow"
 export CLAUDE_PLUGIN_DATA="$HOME/foreign-data" PLUGIN_DATA="$HOME/foreign-data"
 record=$(printf '%064d' 1)
 mkdir -p "$ODD_FLOW_HOME/sessions" "$claude_data/prompt-sessions" \
-    "$claude_data/worker-roles" "$claude_default_data/session-modes" \
-    "$claude_default_data/worker-action-grants" "$codex_data/session-modes" \
-    "$codex_data/writer-launches" "$agy_data/session-modes" \
-    "$agy_data/worker-surfaces" "$PLUGIN_DATA/prompt-sessions" \
-    "$PLUGIN_DATA/worker-roles"
+    "$claude_default_data/session-modes" \
+    "$codex_data/session-modes" \
+    "$agy_data/session-modes" \
+    "$PLUGIN_DATA/prompt-sessions"
 printf '{}\n' > "$ODD_FLOW_HOME/sessions/recent.json"
 printf '{}\n' > "$ODD_FLOW_HOME/sessions/old.json"
 touch -t 200001010000 "$ODD_FLOW_HOME/sessions/old.json"
@@ -106,13 +105,6 @@ if ! link_fixture "$record" "$claude_data/prompt-sessions/$(printf '%064d' 2)"; 
     echo 'SKIP prompt session symlink: native symlinks are unavailable on Windows'
 fi
 printf 'foreign prompt\n' > "$PLUGIN_DATA/prompt-sessions/$record"
-printf 'foreign worker\n' > "$PLUGIN_DATA/worker-roles/$record"
-printf 'write\n' > "$claude_data/worker-roles/$record"
-touch -t 200001010000 "$claude_data/worker-roles/$record"
-printf 'not a worker record\n' > "$claude_data/worker-roles/notes"
-printf '[]\n' > "$claude_default_data/worker-action-grants/$record"
-printf '1\n' > "$codex_data/writer-launches/$record"
-printf '[]\n' > "$agy_data/worker-surfaces/$record"
 for data in "$claude_default_data" "$codex_data" "$agy_data"; do
     printf 'organic\n' > "$data/session-modes/$record"
     touch -t 200001010000 "$data/session-modes/$record"
@@ -233,11 +225,11 @@ elif case in ("sync", "antigravity-drift"):
         antigravity.update(status="files differ", files_differ=["hooks.json"])
     assert legacy_report == expected, legacy_report
     assert report.get("session_state") == {
-        "session_bindings": 2, "prompt_sessions": 1, "session_modes": 3, "worker_records": 4,
+        "session_bindings": 2, "prompt_sessions": 1, "session_modes": 3,
     }, report
 elif case == "unrelated-session-root":
     assert report.get("session_state") == {
-        "session_bindings": 2, "prompt_sessions": 0, "session_modes": 3, "worker_records": 3,
+        "session_bindings": 2, "prompt_sessions": 0, "session_modes": 3,
     }, report
 elif case == "unreadable-session-state":
     assert report.get("session_state") == {
@@ -301,7 +293,7 @@ elif case == "unreadable":
 else:
     assert all(row["status"] == "not installed" for row in rows.values()), rows
     assert report.get("session_state") == {
-        "session_bindings": 0, "prompt_sessions": 0, "session_modes": 0, "worker_records": 0,
+        "session_bindings": 0, "prompt_sessions": 0, "session_modes": 0,
     }, report
     assert [row["status"] for row in report["init_blocks"]["runtimes"]] == ["not installed"] * 3, report
 PY
@@ -498,7 +490,7 @@ grep -Fx "Antigravity: in sync [$shown_agy] (odd-flow $version)" out
 ! grep -F 'Hint:' out || exit 1
 grep -Fx "ODD Flow Orca plugin [local.odd-flow-profiles]: in sync (ODD Flow Orca plugin $ORCA_VERSION; Orca status: running; source: folder)" out
 grep -F 'ignored' out
-grep -Fx 'Session state: 2 session binding(s), 1 prompt-hook record(s), 3 mode-notice record(s), 4 worker record(s)' out
+grep -Fx 'Session state: 2 session binding(s), 1 prompt-hook record(s), 3 mode-notice record(s)' out
 diff -r "$scratch/before" "$HOME"
 
 printf '\n' >> "$agy/hooks.json"
