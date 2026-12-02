@@ -179,6 +179,14 @@ def resolve_git_dirs(root):
 
     if stat.S_ISDIR(st.st_mode):
         git_dir = dot_git
+    elif stat.S_ISLNK(st.st_mode):
+        try:
+            target_st = os.stat(dot_git)
+        except OSError as exc:
+            raise SurfaceError(f"cannot inspect {str(dot_git)!r}: {exc}") from exc
+        if not stat.S_ISDIR(target_st.st_mode):
+            raise SurfaceError(f"unsupported .git entry {str(dot_git)!r}")
+        git_dir = dot_git
     elif stat.S_ISREG(st.st_mode):
         try:
             raw = dot_git.read_text(encoding="utf-8")

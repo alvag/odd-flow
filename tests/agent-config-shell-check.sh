@@ -491,6 +491,29 @@ run_check "$T/snap_gwt.json" "$D_GWT" "$GWT"
 expect is_exit1_with 'git:worktree/config.worktree'
 rm -f "$GMAIN/.git/worktrees/git_wt/config.worktree"
 
+if [[ "$symlinks" == 1 ]]; then
+  GSYM="$T/git_sym"
+  GSYM_DIR="$T/git_sym_dir"
+  mkdir -p "$GSYM/src"
+  git -C "$GSYM" init -q
+  mv "$GSYM/.git" "$GSYM_DIR"
+  ln -s "$GSYM_DIR" "$GSYM/.git"
+  label='snapshot succeeds when .git is a symlink to a directory (exit 0)'
+  run_snapshot "$T/spec-everyday.md" "$GSYM" "$T/snap_gsym.json"
+  D_GSYM=$(out_clean)
+  gsym_snap_ok() {
+    [[ "$code" == 0 && ! -s "$T/err" ]] &&
+      [[ "$D_GSYM" == "$(sha256 <"$T/snap_gsym.json")" ]] &&
+      [[ ${#D_GSYM} -eq 64 ]]
+  }
+  expect gsym_snap_ok
+
+  label='config change when .git is a symlink to a directory is flagged (exit 1)'
+  printf '[core]\n\tfsmonitor = echo pwn\n' >>"$GSYM_DIR/config"
+  run_check "$T/snap_gsym.json" "$D_GSYM" "$GSYM"
+  expect is_exit1_with 'git:config'
+fi
+
 label='missing snapshot file fails closed (exit 2)'
 run_check "$T/does-not-exist.json" "$D1" "$WS"
 expect is_exit2_error

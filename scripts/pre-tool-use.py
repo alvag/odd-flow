@@ -1154,10 +1154,11 @@ def worker_edit_denial(targets, payload, granted):
             for check_root in roots:
                 dirs, resolved_ok = git_dirs[check_root]
                 paths = agent_config_paths(edit_target(cwd, target), check_root)
-                if resolved_ok and dirs:
-                    for path in paths:
-                        if git_name := git_internal_name(path, dirs, check_root):
-                            return git_internal_reason(git_name)
+                if resolved_ok:
+                    if dirs:
+                        for path in paths:
+                            if git_name := git_internal_name(path, dirs, check_root):
+                                return git_internal_reason(git_name)
                 elif is_git_path_spelling(target) or any(is_git_path_spelling(path.as_posix()) for path in paths):
                     return git_internal_reason(target)
                 for path in paths:

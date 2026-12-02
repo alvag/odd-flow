@@ -362,6 +362,55 @@ for target in ("src/a.py", "README.md", ".githooks/pre-commit"):
     agy("allow", f"linked worktree ordinary write_file of {target}", "write_file",
         {"Path": f"../{target}"}, "agy-worker", ws=wt_ws)
 
+bare_common, bare_ws = scratch / "bare-proj.git", scratch / "bare-ws"
+subprocess.run(["git", "init", "-q", "--bare", str(bare_common)], env=git_env, check=True)
+subprocess.run(["git", "-C", str(wt_main), "push", "-q", str(bare_common), "HEAD:main"], env=git_env, check=True)
+subprocess.run(["git", "-C", str(bare_common), "worktree", "add", "-q", str(bare_ws), "main"], env=git_env, check=True)
+for target in (bare_common / "config", bare_common / "hooks" / "pre-commit"):
+    claude("deny", f"bare-repo worktree edit of {target.name}", str(target), "plain",
+           reason=(target.name, "Git internal file"), not_reason="agent hook or settings file", ws=bare_ws)
+claude("allow", "bare-repo worktree ordinary write to src/a.py", "src/a.py", "plain", ws=bare_ws)
+claude("allow", "a nested fixture .git path in a Git workspace", "tests/fixtures/repo/.git/HEAD", "plain")
+if symlinks:
+    sym_ws, sym_git = scratch / "sym-ws", scratch / "sym.git"
+    subprocess.run(["git", "init", "-q", str(sym_ws)], env=git_env, check=True)
+    (sym_ws / ".git").rename(sym_git)
+    (sym_ws / ".git").symlink_to(sym_git, target_is_directory=True)
+    (sym_ws / "src").mkdir()
+    claude("deny", "a .git/config edit when .git is a symlink", ".git/config", "plain",
+           reason=("config", "Git internal file"), ws=sym_ws)
+    claude("deny", "a resolved sym.git/config edit when .git is a symlink", str(sym_git / "config"), "plain",
+           reason=("config", "Git internal file"), ws=sym_ws)
+    claude("allow", "src/a.py when .git is a symlink", "src/a.py", "plain", ws=sym_ws)
+
+broken_ws = scratch / "broken-git-ws"
+(broken_ws / "src").mkdir(parents=True)
+(broken_ws / ".git").write_text("not a gitdir\n")
+claude("deny", "real resolution failure denies .git/config by spelling", ".git/config", "plain",
+       reason=("config", "Git internal file"), not_reason="agent hook or settings file",
+       ws=broken_ws, CLAUDE_PROJECT_DIR=str(broken_ws))
+if symlinks:
+    (broken_ws / "src/alias.cfg").symlink_to(broken_ws / ".git/config")
+    claude("deny", "real resolution failure denies symlinked .git/config via resolved path",
+           "src/alias.cfg", "plain", reason=("Git internal file",),
+           not_reason="agent hook or settings file", ws=broken_ws, CLAUDE_PROJECT_DIR=str(broken_ws))
+claude("allow", "real resolution failure allows ordinary src/a.py", "src/a.py", "plain",
+       ws=broken_ws, CLAUDE_PROJECT_DIR=str(broken_ws))
+
+nongit_ws = scratch / "nongit-ws"
+(nongit_ws / "src").mkdir(parents=True)
+fixture_git = "tests/fixtures/repo/.git/HEAD"
+claude("allow", "non-Git folder allows .git/HEAD", ".git/HEAD", "plain",
+       ws=nongit_ws, CLAUDE_PROJECT_DIR=str(nongit_ws))
+claude("allow", "non-Git folder allows nested fixture .git path", fixture_git, "plain",
+       ws=nongit_ws, CLAUDE_PROJECT_DIR=str(nongit_ws))
+codex("allow", "non-Git folder allows nested fixture .git path", add(fixture_git), "codex-worker",
+      ws=nongit_ws)
+agy("allow", "non-Git folder allows nested fixture .git path", "write_file",
+    {"Path": f"../{fixture_git}"}, "agy-worker", ws=nongit_ws)
+claude("deny", "non-Git folder still denies .claude/settings.json", ".claude/settings.json", "plain",
+       ws=nongit_ws, CLAUDE_PROJECT_DIR=str(nongit_ws))
+
 for expected, (total, failed) in counts.items():
     print(f"{expected} cases: {total}, failed: {failed}")
 sys.exit(any(failed for _, failed in counts.values()))
