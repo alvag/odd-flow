@@ -1067,17 +1067,27 @@ def named_agent_config(prompt, payload):
     """Return keys of the agent hook and settings files that a worker spec names as exact edit surfaces."""
     cwd, workspaces = edit_location(payload)
     root = workspace_root(cwd, workspaces)
+    surface = load_surface()
     named = set()
-    for entry in load_surface().check(prompt):
-        if glob.has_magic(entry) or entry.endswith(("/", "\\")):
+    for entry in surface.check(prompt):
+        norm = surface.exact_agent_config_entry(entry)
+        if norm is None:
             continue
-        paths = agent_config_paths(edit_target(root, entry), root)
+        paths = agent_config_paths(edit_target(root, norm), root)
         lexical, resolved = paths[:2]
-        # The entry must be protected as written and resolve to a non-directory inside the worktree.
-        if (agent_config_name(lexical, root) and not resolved.is_dir()
+        # The entry must stay inside the worktree and resolve to a non-directory.
+        if (workspace_spelling(lexical, root).is_relative_to(root)
+                and not resolved.is_dir()
                 and workspace_spelling(resolved, root).is_relative_to(root)):
             named.update(agent_config_key(path, root) for path in paths)
     return sorted(named)
+
+
+def surface_load_failure_reason():
+    return (
+        "The odd-flow guard could not load surface.py; "
+        "this edit is denied until the odd-flow install is fixed."
+    )
 
 
 def agent_config_reason(target):
@@ -1131,6 +1141,8 @@ def is_git_path_spelling(target):
 
 def worker_edit_denial(targets, payload, granted):
     """Deny a worker edit of a Git internal path or ungranted agent hook/settings file."""
+    if _surface_mod is None:
+        return surface_load_failure_reason()
     targets = [target for target in targets if isinstance(target, str) and target]
     try:
         cwd, workspaces = edit_location(payload)

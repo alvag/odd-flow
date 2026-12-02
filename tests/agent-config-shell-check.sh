@@ -59,18 +59,15 @@ out_clean() {
   fi
 }
 
-has_exact_line() {
-  local target=$1
-  out_clean | grep -Fxq "$target"
-}
-
 is_exit0_empty() {
   [[ "$code" == 0 && ! -s "$T/out" && ! -s "$T/err" ]]
 }
 
 is_exit1_with() {
-  local expected=$1
-  [[ "$code" == 1 && ! -s "$T/err" ]] && has_exact_line "$expected"
+  local expected
+  expected=$(printf '%s\n' "$@")
+  [[ "$code" == 1 && ! -s "$T/err" ]] &&
+    [[ "$(out_clean; printf x)" == "${expected}"$'\nx' ]]
 }
 
 is_exit2_error() {
@@ -93,6 +90,8 @@ printf '# Role: write\n\n## Allowed edit surfaces\n\n.claude/*.json\n' >"$T/spec
 printf '# Role: write\n\n## Allowed edit surfaces\n\n.claude/\n' >"$T/spec-dir.md"
 printf '# Role: write\n\n## Allowed edit surfaces\n\n.claude/hooks/\n' >"$T/spec-hooks-dir.md"
 printf '# Role: write\n\n## Allowed edit surfaces\n\n.claude/settings.json/\n' >"$T/spec-trailing-dir.md"
+printf '# Role: write\n\n## Allowed edit surfaces\n\n.claude\n' >"$T/spec-bare-root.md"
+printf '# Role: write\n\n## Allowed edit surfaces\n\n.claude/settings.json/.\n' >"$T/spec-dot-suffix.md"
 
 # Outside directory with a protected file to ensure directory symlinks are not followed.
 mkdir -p "$T/outside/.claude"
@@ -309,6 +308,32 @@ D_TRAILING=$(out_clean)
 run_check "$T/snap_trailing_dir.json" "$D_TRAILING" "$W2"
 expect is_exit1_with '.claude/settings.json'
 
+label='dot-suffix file entry does not grant protected file (exit 1)'
+run_snapshot "$T/spec-dot-suffix.md" "$WS" "$T/snap_dot_suffix.json"
+D_DOT_SUFFIX=$(out_clean)
+run_check "$T/snap_dot_suffix.json" "$D_DOT_SUFFIX" "$W2"
+expect is_exit1_with '.claude/settings.json'
+
+if [[ "$symlinks" == 1 ]]; then
+  label='bare .claude entry in spec does not grant .claude symlink (exit 1)'
+  run_snapshot "$T/spec-bare-root.md" "$T/empty_base" "$T/snap_bare_root.json"
+  D_BARE_ROOT=$(out_clean)
+  run_check "$T/snap_bare_root.json" "$D_BARE_ROOT" "$W9"
+  expect is_exit1_with '.claude'
+
+  label='symlinked snapshot output path fails closed (exit 2)'
+  printf 'sentinel\n' >"$T/snap_target.json"
+  ln -s "$T/snap_target.json" "$T/snap_link.json"
+  run_snapshot "$T/spec-everyday.md" "$WS" "$T/snap_link.json"
+  snap_symlink_error() {
+    is_exit2_error &&
+      grep -Fq 'odd-flow: cannot write snapshot file' "$T/err" &&
+      grep -Fq 'not a regular file target' "$T/err" &&
+      [[ "$(cat "$T/snap_target.json")" == 'sentinel' ]]
+  }
+  expect snap_symlink_error
+fi
+
 label='non-git workspace works for everyday and protected writes'
 NG="$T/nongit"
 mkdir -p "$NG/src"
@@ -470,12 +495,47 @@ label='missing snapshot file fails closed (exit 2)'
 run_check "$T/does-not-exist.json" "$D1" "$WS"
 expect is_exit2_error
 
-label='hook without surface.py denies protected Write by native subagent'
+W_FIFO="$T/w_fifo"
+reset_ws "$W_FIFO"
+if mkfifo "$W_FIFO/.claude/hooks/pipe" 2>/dev/null &&
+  python3 -I -c 'import os, stat, sys; sys.exit(not stat.S_ISFIFO(os.lstat(sys.argv[1]).st_mode))' "$W_FIFO/.claude/hooks/pipe"; then
+  label='FIFO under a protected path is flagged without blocking (exit 1)'
+  run_check "$T/snap1.json" "$D1" "$W_FIFO"
+  expect is_exit1_with '.claude/hooks/pipe'
+elif [[ -n "$windows" ]]; then
+  echo "SKIP FIFO under a protected path: mkfifo is not supported on Windows"
+else
+  echo "FAIL FIFO under a protected path: could not create FIFO"
+  fail=$((fail + 1))
+fi
+
+label='unreadable directory fails closed (exit 2)'
+if [[ -z "$windows" && "$(id -u)" == 0 ]]; then
+  echo "SKIP $label: running as root"
+else
+  W_UNREAD="$T/w_unread"
+  mkdir -p "$W_UNREAD/.claude/hooks"
+  trap 'chmod 700 "$W_UNREAD/.claude/hooks" 2>/dev/null || true; rm -rf -- "$T"' EXIT
+  chmod 000 "$W_UNREAD/.claude/hooks"
+  if [[ -n "$windows" ]] && python3 -I -c 'import os, sys; os.listdir(sys.argv[1])' "$W_UNREAD/.claude/hooks" 2>/dev/null; then
+    echo "SKIP $label: POSIX chmod 000 does not restrict access on Windows"
+  else
+    run_check "$T/snap1.json" "$D1" "$W_UNREAD"
+    unread_error() {
+      is_exit2_error && grep -Fq 'odd-flow: cannot scan directory' "$T/err"
+    }
+    expect unread_error
+  fi
+  chmod 700 "$W_UNREAD/.claude/hooks"
+fi
+
 ALONE="$T/alone"
 mkdir -p "$ALONE"
 cp "$ROOT/scripts/pre-tool-use.py" "$ALONE/pre-tool-use.py" || exit 1
 cp "$ROOT/scripts/prompt-submit.py" "$ALONE/prompt-submit.py" || exit 1
-python3 -I -c '
+alone_probe() {
+  local target=$1
+  python3 -I -c '
 import json, sys
 print(json.dumps({
     "tool_name": "Write",
@@ -484,9 +544,10 @@ print(json.dumps({
     "session_id": "parent",
     "cwd": sys.argv[2],
 }))
-' "$(native_path "$WS/.claude/settings.json")" "$(native_path "$WS")" |
-  env -u CLAUDE_PLUGIN_ROOT python3 -I "$(native_path "$ALONE/pre-tool-use.py")" >"$T/out" 2>"$T/err"
-code=$?
+' "$(native_path "$target")" "$(native_path "$WS")" |
+    env -u CLAUDE_PLUGIN_ROOT python3 -I "$(native_path "$ALONE/pre-tool-use.py")" >"$T/out" 2>"$T/err"
+  code=$?
+}
 alone_deny() {
   [[ "$code" == 0 && ! -s "$T/err" && -s "$T/out" ]] &&
     python3 -I -c '
@@ -495,8 +556,17 @@ with open(sys.argv[1]) as f:
     d = json.load(f)["hookSpecificOutput"]
 assert d["hookEventName"] == "PreToolUse"
 assert d["permissionDecision"] == "deny"
+reason = d["permissionDecisionReason"]
+assert "could not load surface.py" in reason, reason
+assert "is an agent hook or settings file" not in reason, reason
 ' "$(native_path "$T/out")"
 }
+label='hook without surface.py denies protected Write with load-failure reason'
+alone_probe "$WS/.claude/settings.json"
+expect alone_deny
+
+label='hook without surface.py denies ordinary src/a.py Write with load-failure reason'
+alone_probe "$WS/src/a.py"
 expect alone_deny
 
 [ "$fail" -eq 0 ]

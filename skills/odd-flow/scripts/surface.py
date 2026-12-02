@@ -422,18 +422,26 @@ def read_snapshot(snapshot_file, digest):
     return records, {item.casefold() for item in granted}
 
 
+def exact_agent_config_entry(entry):
+    """Return the normalized repo-relative path when entry is an exact non-glob agent-config path, else None."""
+    raw = entry.replace("\\", "/")
+    if glob.has_magic(entry) or raw.endswith("/") or raw.endswith("/."):
+        return None
+    norm = posixpath.normpath(raw)
+    if norm in {"", ".", ".."} or norm.startswith(("../", "/")):
+        return None
+    if not AGENT_CONFIG.search(norm.casefold()):
+        return None
+    return norm
+
+
 def granted_agent_config_files(spec_file, root):
     """Return normalized casefolded exact file paths granted by the spec's edit surfaces."""
     root_path = Path(root)
     granted = set()
     for entry in check(read_spec(spec_file)):
-        raw = entry.replace("\\", "/")
-        if glob.has_magic(entry) or raw.endswith("/") or raw.endswith("/."):
-            continue
-        norm = posixpath.normpath(raw)
-        if norm in {"", ".", ".."} or norm.startswith(("../", "/")):
-            continue
-        if (root_path / norm).is_dir():
+        norm = exact_agent_config_entry(entry)
+        if norm is None or (root_path / norm).is_dir():
             continue
         granted.add(norm.casefold())
     return granted
