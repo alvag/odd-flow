@@ -41,6 +41,11 @@ if os.name == "nt":
 subprocess.run(["git", "init", "-q", str(workspace)], env=env, check=True)
 subprocess.run(["git", "init", "-q", str(copy_repo)], env=env, check=True)
 
+WIN = sys.platform == "win32"
+# Git Bash would unescape the backslashes of a raw Windows path embedded in a command line.
+workspace_sh = workspace.as_posix() if WIN else str(workspace)
+copy_repo_sh = copy_repo.as_posix() if WIN else str(copy_repo)
+
 counts = {"deny": [0, 0], "allow": [0, 0]}
 FULL = {"ODD_ORCHESTRATOR_MODE": "full-delegation"}
 DENIAL_SNIPPET = (
@@ -95,6 +100,16 @@ def issue_token(role, token):
     tokens_dir = scratch / "worker-tokens"
     tokens_dir.mkdir(mode=0o700, exist_ok=True)
     os.chmod(tokens_dir, 0o700)
+    if WIN:
+        # The hook only trusts a token directory whose DACL grants just the user, SYSTEM and Administrators.
+        # Python 3.13's mkdir mode adds OWNER RIGHTS, which the hook rejects.
+        user_sid = subprocess.run(
+            ["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, text=True, check=True,
+        ).stdout.strip().split(",")[-1].strip('"')
+        subprocess.run(
+            ["icacls", str(tokens_dir), "/inheritance:r", "/grant:r", f"*{user_sid}:(OI)(CI)F", "/remove:g", "*S-1-3-4"],
+            capture_output=True, check=True,
+        )
     key = hashlib.sha256(token.encode("ascii")).hexdigest()
     (tokens_dir / key).write_text(json.dumps({"role": role, "issuedAt": time.time_ns() // 1_000_000}))
 
@@ -144,8 +159,15 @@ def check_bash(expected, label, command, session, runtime=None, agent_id="", cwd
     report(expected, f"[{rt_label}] {label}", passed, result)
 
 
-def check_all_runtimes(expected, label, command, sessions, agent_id="", cwd=None, reason_parts=None, **overrides):
-    for rt in (None, "codex", "antigravity"):
+def check_all_runtimes(
+    expected, label, command, sessions, agent_id="", cwd=None, reason_parts=None, posix_syntax=False, **overrides,
+):
+    runtimes = (None, "codex", "antigravity")
+    if posix_syntax and WIN:
+        # On Windows the Codex and Antigravity shells are parsed as PowerShell, which has no heredocs or $( ) / ` ` substitution.
+        runtimes = (None,)
+        print(f"SKIP {label} on codex and antigravity: POSIX shell syntax is not PowerShell syntax")
+    for rt in runtimes:
         sess = sessions[rt or "claude"] if isinstance(sessions, dict) else sessions
         check_bash(
             expected, label, command, sess, runtime=rt, agent_id=agent_id,
@@ -181,6 +203,22 @@ for role in ("verify", "review", "refute", "explore"):
             prefix="You are working inside Orca, a multi-agent IDE.\n",
         ),
     }
+
+POSIX_ONLY_LABELS = {
+    "unquoted heredoc with $(git reset --hard)",
+    "unquoted heredoc with backtick git reset --hard",
+    "split $\\n( git reset",
+    "split $\\n( cat .env",
+    "echo $(cat .env)",
+    "echo in substitution",
+    "echo in backticks",
+    "echo via variable",
+    "eval of echo",
+    "$(git reset) inside $[ ]",
+    "$(git reset) inside ${ }",
+    'sh -c "$(cat <<EOF)"',
+    'eval "$(cat <<EOF)"',
+}
 
 # 1. Core deny cases on each runtime for both Orca-marked writers and native subagents.
 core_denies = [
@@ -248,9 +286,9 @@ for label, cmd in [
     ("brew install", "brew install jq"),
     ("rake db:migrate", "bundle exec rake db:migrate"),
     ("alembic downgrade", "alembic downgrade -1"),
-    ("prettier --write workspace root", f"prettier --write {workspace}"),
+    ("prettier --write workspace root", f"prettier --write {workspace_sh}"),
     ("prettier --write no path", "prettier --write"),
-    ("git -C workspace reset", f"git -C {workspace} reset --hard"),
+    ("git -C workspace reset", f"git -C {workspace_sh} reset --hard"),
     ("env wrapper git reset", "env FOO=1 git reset --hard"),
     ("cat ~/.netrc", "cat ~/.netrc"),
     ("cat .pypirc", "cat .pypirc"),
@@ -322,9 +360,9 @@ check_bash("deny", "glob .env* does not grant .env", "cat .env", glob_writer)
 
 # 5. Scratch copy scope (S3): verify, review, refute, explore, and native subagents running git/tests outside workspace.
 scratch_cmds = [
-    ("cd scratch && git checkout", f"cd {copy_repo} && git checkout HEAD"),
-    ("git -C scratch reset --hard", f"git -C {copy_repo} reset --hard"),
-    ("cd scratch && pytest", f"cd {copy_repo} && pytest"),
+    ("cd scratch && git checkout", f"cd {copy_repo_sh} && git checkout HEAD"),
+    ("git -C scratch reset --hard", f"git -C {copy_repo_sh} reset --hard"),
+    ("cd scratch && pytest", f"cd {copy_repo_sh} && pytest"),
 ]
 for role in ("verify", "review", "refute"):
     for label, cmd in scratch_cmds:
@@ -339,10 +377,10 @@ for label, cmd in scratch_cmds:
 check_bash("allow", "non-literal cd $SCRATCH && git reset", 'cd "$SCRATCH" && git reset --hard', writers["claude"])
 check_bash("allow", "non-literal git -C $SCRATCH reset", 'git -C "$SCRATCH" reset --hard', writers["claude"])
 # Returning into workspace re-arms the guard.
-check_bash("deny", "cd scratch && cd workspace && git reset", f"cd {copy_repo} && cd {workspace} && git reset --hard", writers["claude"])
+check_bash("deny", "cd scratch && cd workspace && git reset", f"cd {copy_repo_sh} && cd {workspace_sh} && git reset --hard", writers["claude"])
 # Secret reads still denied even inside scratch copy.
-check_bash("deny", "secret read inside scratch copy (.env)", f"cd {copy_repo} && cat .env", writers["claude"])
-check_bash("deny", "secret read inside scratch copy (other home)", f"cd {copy_repo} && cat /Users/other_user_xyz/x", writers["claude"])
+check_bash("deny", "secret read inside scratch copy (.env)", f"cd {copy_repo_sh} && cat .env", writers["claude"])
+check_bash("deny", "secret read inside scratch copy (other home)", f"cd {copy_repo_sh} && cat /Users/other_user_xyz/x", writers["claude"])
 
 # 6. Worker token role detection & launch-admission interaction.
 issue_token("write", "a" * 32)
@@ -412,6 +450,9 @@ unsupported_char_cases = [
 ]
 for label, cmd, code, target_writers in unsupported_char_cases:
     parts = ("odd-flow: the writer action guard cannot parse this command", f"U+{code:04X}")
+    if WIN and label.startswith("CR+LF"):
+        # On Windows the hook normalizes CRLF line endings and still denies the destructive command.
+        parts = None
     check_all_runtimes("deny", f"writer unsupported char ({label})", cmd, target_writers, reason_parts=parts)
     check_all_runtimes("deny", f"native subagent unsupported char ({label})", cmd, parents, agent_id="sub-1", reason_parts=parts)
     check_all_runtimes("allow", f"parent unsupported char ({label})", cmd, parents)
@@ -453,8 +494,12 @@ heredoc_denies = [
     ("read x heredoc", "read x <<EOF\ngit reset --hard\nEOF"),
 ]
 for label, cmd in heredoc_denies:
-    check_all_runtimes("deny", f"writer heredoc: {label}", cmd, writers, reason_parts=("odd-flow: ",))
-    check_all_runtimes("deny", f"native subagent heredoc: {label}", cmd, parents, agent_id="sub-1", reason_parts=("odd-flow: ",))
+    posix = label in POSIX_ONLY_LABELS
+    check_all_runtimes("deny", f"writer heredoc: {label}", cmd, writers, reason_parts=("odd-flow: ",), posix_syntax=posix)
+    check_all_runtimes(
+        "deny", f"native subagent heredoc: {label}", cmd, parents, agent_id="sub-1",
+        reason_parts=("odd-flow: ",), posix_syntax=posix,
+    )
     check_all_runtimes("allow", f"parent heredoc: {label}", cmd, parents)
 
 check_all_runtimes(
@@ -530,8 +575,9 @@ secret_read_denies = [
     ("git -C /Users/Shared", "git -C /Users/Shared status"),
 ]
 for label, cmd in secret_read_denies:
-    check_all_runtimes("deny", f"writer secret read: {label}", cmd, writers)
-    check_all_runtimes("deny", f"native subagent secret read: {label}", cmd, parents, agent_id="sub-1")
+    posix = label in POSIX_ONLY_LABELS
+    check_all_runtimes("deny", f"writer secret read: {label}", cmd, writers, posix_syntax=posix)
+    check_all_runtimes("deny", f"native subagent secret read: {label}", cmd, parents, agent_id="sub-1", posix_syntax=posix)
 
 powershell_secret_mention_allows = [
     ("echo .env >> .gitignore", "echo .env >> .gitignore"),
@@ -664,8 +710,15 @@ for label, cmd in (
     ("$(git reset) inside $[ ]", "echo $[ $(git reset --hard) ]"),
     ("$(git reset) inside ${ }", "echo ${x:-$(git reset --hard)}"),
 ):
-    check_all_runtimes("deny", f"writer expansion paren hides nothing: {label}", cmd, writers, reason_parts=("odd-flow: ",))
-    check_all_runtimes("deny", f"native subagent expansion paren hides nothing: {label}", cmd, parents, agent_id="sub-1", reason_parts=("odd-flow: ",))
+    posix = label in POSIX_ONLY_LABELS
+    check_all_runtimes(
+        "deny", f"writer expansion paren hides nothing: {label}", cmd, writers,
+        reason_parts=("odd-flow: ",), posix_syntax=posix,
+    )
+    check_all_runtimes(
+        "deny", f"native subagent expansion paren hides nothing: {label}", cmd, parents, agent_id="sub-1",
+        reason_parts=("odd-flow: ",), posix_syntax=posix,
+    )
 
 for label, cmd in (
     ("$[1+2]", "echo $[1+2]"),
@@ -721,8 +774,9 @@ shell_fed_denies = [
     ("bash <<'EOF' secret read", "bash <<'EOF'\ncat .env\nEOF"),
 ]
 for label, cmd in shell_fed_denies:
-    check_all_runtimes("deny", f"writer shell-fed heredoc: {label}", cmd, writers)
-    check_all_runtimes("deny", f"native subagent shell-fed heredoc: {label}", cmd, parents, agent_id="sub-1")
+    posix = label in POSIX_ONLY_LABELS
+    check_all_runtimes("deny", f"writer shell-fed heredoc: {label}", cmd, writers, posix_syntax=posix)
+    check_all_runtimes("deny", f"native subagent shell-fed heredoc: {label}", cmd, parents, agent_id="sub-1", posix_syntax=posix)
     check_all_runtimes("allow", f"parent shell-fed heredoc: {label}", cmd, parents)
 
 for expected, (total, failed) in counts.items():

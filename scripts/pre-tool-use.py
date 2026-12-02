@@ -2867,6 +2867,34 @@ def read_writer_launch_count(record):
     return len(data)
 
 
+WRITER_LAUNCH_LOCK_OFFSET = 1 << 30
+WRITER_LAUNCH_LOCK_TIMEOUT = 5.0
+
+
+def append_writer_launch_count_locked(fd, launches):
+    """Windows emulates O_APPEND as seek plus write, so concurrent appends need a lock.
+
+    The lock sits far beyond the record's end so that readers of the record are never blocked by it.
+    """
+    import msvcrt
+
+    os.lseek(fd, WRITER_LAUNCH_LOCK_OFFSET, os.SEEK_SET)
+    deadline = time.monotonic() + WRITER_LAUNCH_LOCK_TIMEOUT
+    while True:
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            break
+        except OSError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.005)
+    try:
+        os.write(fd, b"1" * launches)
+    finally:
+        os.lseek(fd, WRITER_LAUNCH_LOCK_OFFSET, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+
+
 def append_writer_launch_count(record, launches):
     if record is None or launches <= 0:
         return
@@ -2874,7 +2902,10 @@ def append_writer_launch_count(record, launches):
         record.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(record, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         try:
-            os.write(fd, b"1" * launches)
+            if sys.platform == "win32":
+                append_writer_launch_count_locked(fd, launches)
+            else:
+                os.write(fd, b"1" * launches)
         finally:
             os.close(fd)
     except OSError:
