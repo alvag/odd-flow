@@ -47,13 +47,13 @@ The Codex launch check cannot validate opaque native payloads, non-text briefs, 
 
 ## Worker agent-config guard
 
-On [parent-guarded](#parent-edit-guard) edit tools, in either mode, `PreToolUse` denies workers and native subagents Git dirs (outside root plus `.git`, never grantable) and these paths (any depth/case):
+On [parent-guarded](#parent-edit-guard) edit tools, in either mode, `PreToolUse` denies a marked worker or native subagent Git dirs (workspace `.git`, and worktree git dir and common dir except paths inside workspace root; never grantable) and these workspace paths (any depth/case):
 
-- Claude Code: `.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json` and under `.claude/hooks/`, `.claude/agents/`, `.claude/skills/` or `.claude/commands/`;
-- Codex: `.codex/config.toml`, `.codex/hooks.json` and under `.codex/rules/`, `.codex/hooks/` or `.codex/agents/`;
-- Antigravity, under `.agents`, `.agent`, `_agents` or `_agent`: `hooks.json`, `mcp_config.json`, `plugins.json`, `skills.json`, `agents.json`, under `agents/` and under `plugins/<name>/`.
+- Claude Code: `.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json`, under `.claude/hooks/`, `.claude/agents/`, `.claude/skills/`, `.claude/commands/`;
+- Codex: `.codex/config.toml`, `.codex/hooks.json`, under `.codex/rules/`, `.codex/hooks/`, `.codex/agents/`;
+- Antigravity, under `.agents`/`.agent`/`_agents`/`_agent`: `hooks.json`, `mcp_config.json`, `plugins.json`, `skills.json`, `agents.json`, under `agents/`, `plugins/<name>/`.
 
-For [exact-file exceptions](delegation.md#allowed-edit-surfaces), it snapshots first-prompt paths, skipping external targets and Git dirs; `surface.py` checks `git:` `hooks/`, `config`, `config.worktree` (ignoring `[branch "..."]`, `remote` `url`/`pushurl`/`fetch`, `submodule` `url`/`active`).
+[Exact-file exceptions](delegation.md#allowed-edit-surfaces): first-prompt snapshots skip external targets, Git dirs; `surface.py` checks `git:` `hooks/`, `config`, `config.worktree` (ignoring `[branch "..."]`, `remote` `url`/`pushurl`/`fetch`, `submodule` `url`/`active`).
 
 ## Worker action guard
 
