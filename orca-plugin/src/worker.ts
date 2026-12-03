@@ -1083,7 +1083,8 @@ export function createWorker({
     orca.events.on('workspace.changed', refreshOnEvent)
     const launchHook = orca.hooks?.on('agent.launch.before', async (event, next) => {
       const command = await commandWithWorkerEngramDisabled(event, {
-        isolatedEnv, resolveOrca, runExecutable, getScript, env, home, platform
+        isolatedEnv, resolveOrca, runExecutable, env, home, platform,
+        log: (text) => logDiagnostic(() => text)
       })
       if (command !== undefined) return next({ ...event, command })
     })

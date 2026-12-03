@@ -49,6 +49,10 @@ require_text "$readme" 'directory (not a symlink), mode `0700`, and owned by the
 require_text README.md '(orca-plugin/README.md#install-from-the-github-catalog)'
 
 require_text "$manifest" '"key": "Mod+Alt+Shift+O"'
+if ! cmp -s skills/odd-flow/scripts/claude-worker-settings.json orca-plugin/claude-worker-settings.json; then
+    printf 'FAIL orca-plugin/claude-worker-settings.json: differs from skills/odd-flow/scripts/claude-worker-settings.json\n' >&2
+    failed=1
+fi
 if grep -nE '(^|[^[:alnum:]_])[TSL][0-9]+([^[:alnum:]_]|$)' "$readme" README.md CHANGELOG.md; then
     printf 'FAIL docs: internal task identifiers\n' >&2
     failed=1
