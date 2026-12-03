@@ -2,14 +2,14 @@
 #
 # Usage: powershell -NoProfile -ExecutionPolicy Bypass -File codex-worker.ps1 [model [effort]]
 #
-# The PowerShell twin of codex-worker.sh, for Orca terminals on Windows, which run
-# PowerShell instead of sh. Commands still use the workspace-write sandbox, but it
+# The Windows PowerShell launcher for Orca terminals, which run PowerShell instead
+# of sh. Commands still use the workspace-write sandbox, but it
 # cannot reach Orca's named pipe on Windows. Codex rejects combining the flags, so
 # --approve-for-me replaces --sandbox workspace-write and routes escalations to
 # automatic review. Outbound network stays enabled so the worker can reach Orca.
 # It never changes the user's Codex config.
 #
-# Unlike codex-worker.sh, it refuses a double quote, a backslash or whitespace in the
+# It refuses a double quote, a backslash or whitespace in the
 # model or effort, and a double quote in an Orca variable: Windows rebuilds a command
 # line for Codex, and Windows PowerShell 5.1 neither escapes an embedded '"' nor keeps
 # a trailing '\' from escaping the closing quote, so such a value could add Codex

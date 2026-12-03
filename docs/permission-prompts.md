@@ -74,7 +74,7 @@ Hooks can run outside the sandbox after you trust them.
 3. Continue without trusting (hooks won't run)
 ```
 
-- Codex can reopen a closed worker's dispatch in its own terminal instead of through the odd-flow launcher (Codex CLI 0.171.0, observed 2026-11-23).
+- Codex can reopen a closed worker's dispatch in its own terminal instead of through the Windows `codex-worker.ps1` launcher (Codex CLI 0.171.0, observed 2026-11-23).
 
 ### What odd-flow applies at launch
 
@@ -86,10 +86,10 @@ On Windows, `codex-worker.ps1` passes `--approve-for-me`, so automatic review de
 ### What you may set
 
 - "Approve for me" (`approvals_reviewer = "auto_review"`) is a model review, not a guard. In a scratch probe with `codex exec --approve-for-me`, it approved a write outside the workspace, a push to a local bare repository, a Git config write and `rm -rf` of an outside directory, with no human. The targets were throwaway and the prompt said so; the reviewer may judge other targets differently.
-- If you want no escalations at all, set `approval_policy = "never"` in your own config. Blocked actions then fail back to the worker (probed with `-c`).
+- If you want no escalations at all on macOS or Linux, set `approval_policy = "never"` in your own config. Blocked actions then fail back to the worker (probed with `-c`). The Windows launcher always passes `--approve-for-me`; the `never` probe did not cover it.
 - Execpolicy `prefix_rule` entries with `decision="allow"` in your rules files (for example `~/.codex/rules/*.rules`) run commands outside the sandbox, even under `never`. Review broad ones; odd-flow workers use your Codex home, so your rules apply to them (inference). A project's `.codex/rules` also load when the project is trusted.
 
-What the sandbox leaves open, including under `never`: destructive commands inside the worktree and `$TMPDIR` run, the worker can read any file you can read, and the network is open, so a remote push depends only on credentials and rules (not probed against a remote). Access to Orca's socket probably also lets a worker start commands outside this sandbox through Orca (inference, not tested).
+What the sandbox leaves open, including under `never`: destructive commands inside the worktree and `$TMPDIR` run, and the worker can read any file you can read. On macOS and Linux, network access follows your Codex config; on Windows `codex-worker.ps1` enables it, so a remote push there depends only on credentials and rules (not probed against a remote). Access to Orca's socket probably also lets a worker start commands outside this sandbox through Orca (inference, not tested).
 
 ### What not to enable
 

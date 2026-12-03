@@ -1,6 +1,6 @@
 # Codex workers
 
-Load when the resolved agent is `codex`. It adds to [orca-dispatch.md](orca-dispatch.md). On macOS and Linux, `worker-start --agent codex` launches Codex natively: only the hooks menu and Limits apply. The rest is for Windows, where `scripts/codex-worker.ps1` launches it.
+Load when the resolved agent is `codex`. It adds to [orca-dispatch.md](orca-dispatch.md). On macOS and Linux, `worker-start --agent codex` launches Codex natively: only the hooks menu and Limits apply. The rest is Windows-only: `scripts/codex-worker.ps1` launches it.
 
 ## Pointer spec
 
@@ -32,5 +32,5 @@ On Windows, correct a Codex writer whose terminal has closed by relaunching it t
 
 ## Limits
 
-- On macOS and Linux, a native `worker-start --agent codex` worker's escalations follow the person's Codex approval config.
-- On Windows, `codex-worker.ps1` passes `--approve-for-me` because the workspace-write sandbox cannot reach Orca's named pipe, so Codex's automatic review, not the user, decides every escalation, not just `orca` commands. An approved escalation runs outside the sandbox and can write outside the edit surfaces or the [workspace](delegation.md#files-outside-the-workspace) with no prior surface check; the check after the report still applies. Never fall back to `worker-start --agent codex` there. The script also enables sandbox network access and disables the Engram plugin. Its `terminal_command` and `split_command` run it through `powershell -NoProfile -ExecutionPolicy Bypass -File`, quoted by PowerShell single-quote rules; Bypass applies only to that process, so a Group Policy still wins.
+- On macOS and Linux, a native `worker-start --agent codex` worker follows the person's Codex approval config for escalations and loads Engram when installed.
+- On Windows, `codex-worker.ps1` passes `--approve-for-me` because the workspace-write sandbox cannot reach Orca's named pipe, so Codex's automatic review, not the user, decides every escalation. An approved escalation runs outside the sandbox and can write outside the edit surfaces or the [workspace](delegation.md#files-outside-the-workspace) with no prior surface check; the check after the report still applies. Never fall back to `worker-start --agent codex` there. The script also enables sandbox network access and disables the Engram plugin. Its `terminal_command` and `split_command` run it through `powershell -NoProfile -ExecutionPolicy Bypass -File`, quoted by PowerShell single-quote rules; Bypass applies only to that process, so a Group Policy still wins.
