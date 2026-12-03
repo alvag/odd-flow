@@ -11,13 +11,13 @@ Run these steps in order on every request.
 ## 2. Explore
 
 - Before proposing or writing, explore only for a map you need to decide or route. Never explore files that will be read anyway before the write.
-- Parent read budget: one parallel batch, at most 3 calls, about 10k tokens. Beyond that, the mapping trigger holds (`delegation.md`).
+- Parent read budget: one parallel batch, ≤3 calls, ~10k tokens; beyond that, the mapping trigger holds (`delegation.md`).
 
 ## 3. Resolve uncertainty
 
 - Recommend research only for a named uncertainty.
 - At most one scoped read-only challenge of a high-consequence unproven premise; no debate loops.
-- Ask the user only for a real product or scope decision, one question at a time, then stop and wait. Operational matters follow `escalation.md`.
+- Ask the user only for a real product or scope decision, one question at a time, then stop and wait (at a real design fork, check `advise` in `delegation.md` first). Operational matters follow `escalation.md`.
 
 ## 4. Classify
 
@@ -27,9 +27,9 @@ Small when all three hold:
 2. Contained risk: no high-risk item below.
 3. Resumable from the diff: someone could finish from the original request plus `git diff`.
 
-Large only when the resume test fails: several sessions, an external wait, deliverables the user wants apart, or requirements long enough to be lost to compaction. File, command, test or line counts never decide size.
+Large only when the resume test fails: several sessions, an external wait, deliverables the user wants apart, or requirements compaction could lose. File, command, test or line counts never decide size.
 
-Small path: RED before the fix when a test applies; focused test and suite once each; no feature document, no commits unless asked. Who writes it: the active mode file.
+Small path: RED before fixing when a test applies; focused test and suite once each; no feature document, no commits unless asked. Who writes: active mode file.
 
 ### High-risk items
 
@@ -55,5 +55,5 @@ Load `tracking.md` and create the feature document before the first source write
 
 - Report verified outcome, every failed, skipped or pending check, residual risks workers reported (the writer's `risks:` and the verifier's `advisories` and `unverified` items), and the next step. For code changes, add `Risk: item N (reason)` or `Risk: none`; when workers ran, name the profile and roles used. Items the writer judged missing count as residual risks, even when its `risks:` field also says `Risk: none`.
 - List every worker prompt the session answered (`escalation.md`).
-- Before `Risk: none`, check whether the diff changes code that unrequested behavior also uses; if so, that is item 3.
-- If `Risk:` names a high-risk item, add exactly one line: `Review: done | declined | skipped (<reason>)` (see `review.md` for meanings). With `Risk: none`, omit it.
+- Before `Risk: none`, check whether the diff changes code unrequested behavior also uses; if so, that is item 3.
+- If `Risk:` names a high-risk item, add exactly one line: `Review: done | declined | skipped (<reason>)` (meanings: `review.md`). With `Risk: none`, omit it.

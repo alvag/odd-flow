@@ -1,6 +1,6 @@
 # Profiles
 
-A profile maps roles to an Orca agent, model and effort. Profiles live in one file shared by every agent runtime: `~/.config/odd-flow/profiles.json` (override the directory with `ODD_FLOW_HOME`).
+A profile maps roles to an Orca agent, model and effort in `~/.config/odd-flow/profiles.json`, shared across runtimes (override directory with `ODD_FLOW_HOME`).
 
 Template: `assets/profiles.example.json`. The user may edit the file by hand; the skill writes it only when asked, and only through `scripts/profile.py`.
 
@@ -21,9 +21,9 @@ Template: `assets/profiles.example.json`. The user may edit the file by hand; th
 }
 ```
 
-- Roles: `explore`, `write`, `verify`, `review`, `refute`. `review-<lens>` (`risk`, `resilience`, `readability`, `reliability`) overrides `review` for one lens. `review-second` is the second reviewer for dual review and falls back to `review`.
+- Roles: `explore`, `write`, `verify`, `review`, `refute`, plus optional `advise` (no fallback when absent; `resolve advise` exits 0 with `configured: false`). `review-<lens>` (`risk`, `resilience`, `readability`, `reliability`) overrides `review` per lens; `review-second` (dual review) falls back to `review`.
 - Every field is optional. `effort` requires `model`.
-- A role missing from the profile, or every role when there is no file, uses the current session's agent with that agent's own configured model (no `--model`, no `--effort`).
+- Any non-optional role missing from the profile (or all when no file exists) uses the current session's agent with its own configured model (no `--model`/`--effort`); optional `advise` has no fallback.
 
 ## Orchestrator mode
 
@@ -74,8 +74,8 @@ In Claude Code the plugin skill is invoked as `/odd-flow:odd-flow <command>`; if
 
 ## Creating a profile
 
-1. Run `profile.py discover --json`. Use only the agents and models it reports; say that a model from a `verified: false` source is a suggestion. An agent with no models uses its own configured model (no `model`, no `effort`).
-2. Ask one question per role, in this order: `explore`, `write`, `verify`, `review`, `refute`, listing the discovered agent, model and effort options with one recommended: `explore` fast and low-cost, low or medium effort; `write` capable mid-cost, medium effort; `verify`, `review` and `refute` the strongest model, high effort. Prefer a `verify` agent that differs from `write`, so the verifier is independent. Offer the `review-<lens>` overrides and `review-second` only if asked; recommend a `review-second` agent or model different from `review`.
+1. Run `profile.py discover --json`. Use only reported agents and models; flag `verified: false` models as suggestions. Agents without listed models use their own configured model (omit `model`/`effort`).
+2. Ask one question per role in order (`explore`, `write`, `verify`, `review`, `refute`), listing discovered agent/model/effort options with one recommended: `explore` fast/low-cost (low/medium effort); `write` capable mid-cost (medium); `verify`, `review`, `refute` strongest (high). Prefer a `verify` agent that differs from `write`, so the verifier is independent. Offer `advise`, `review-<lens>`, and `review-second` only if asked; recommend `review-second` on a different agent or model than `review`.
 3. Never write a model the discovery did not list without saying it is unverified. Before saving, show the accepted roles in one table.
 4. Write the accepted roles with the file tool to a scratch file outside the worktree, as a JSON object of role -> `{ "agent", "model", "effort" }`.
 5. Run `profile.py save B --roles-file <file>` (dry run) and show the diff. If the profile exists, ask before adding `--replace`.

@@ -26,8 +26,10 @@ import tempfile
 import time
 
 BASE_ROLES = ("explore", "write", "verify", "review", "refute")
+OPTIONAL_ROLES = ("advise",)
+PROMPT_ROLES = BASE_ROLES + OPTIONAL_ROLES
 LENSES = ("risk", "resilience", "readability", "reliability")
-ROLES = BASE_ROLES + tuple(f"review-{lens}" for lens in LENSES) + ("review-second",)
+ROLES = BASE_ROLES + OPTIONAL_ROLES + tuple(f"review-{lens}" for lens in LENSES) + ("review-second",)
 ENTRY_FIELDS = ("agent", "model", "effort")
 MODES = ("organic", "full-delegation")
 DEFAULT_MODE = "organic"
@@ -407,8 +409,30 @@ def resolve_role(doc, role, *, selection=None):
     roles = doc["profiles"].get(name, {}) if name else {}
     entry = roles.get(role)
     entry_role = role
+    if role in OPTIONAL_ROLES and entry is None:
+        chat = orca_chat()
+        result = {
+            "role": role,
+            "profile": name,
+            "profile_source": source,
+            "configured": False,
+            "entry_role": None,
+            "agent": None,
+            "model": None,
+            "effort": None,
+            "flags": [],
+            "notice": f"profile: {name or 'none'} ({source}) | {role} -> unset (skip)",
+            "launch": None,
+            "terminal_command": None,
+            "orca_terminal": orca_terminal(),
+            "split_command": None,
+        }
+        if chat:
+            result["orca_chat"] = chat
+        return result
     if entry is None and role.startswith("review-"):
         entry, entry_role = roles.get("review"), "review"
+    from_profile = (entry is not None) if role in OPTIONAL_ROLES else bool(entry)
     entry = dict(entry or {})
     agent = entry.get("agent") or current_agent()
     if not agent:
@@ -420,7 +444,6 @@ def resolve_role(doc, role, *, selection=None):
         flags += ["--model", entry["model"]]
         if entry.get("effort"):
             flags += ["--effort", entry["effort"]]
-    from_profile = bool(entry)
     chat = orca_chat()
     command = None if chat else terminal_command(
         agent, entry.get("model"), entry.get("effort") if entry.get("model") else None
@@ -445,6 +468,7 @@ def resolve_role(doc, role, *, selection=None):
         "role": role,
         "profile": name,
         "profile_source": source,
+        **({"configured": True} if role in OPTIONAL_ROLES else {}),
         "entry_role": entry_role if from_profile else None,
         "agent": agent,
         "model": entry.get("model"),
@@ -467,7 +491,8 @@ def cmd_resolve(args):
         print(json.dumps(result))
     else:
         print(result["notice"])
-        print(" ".join(result["flags"]))
+        if result["flags"]:
+            print(" ".join(result["flags"]))
         if result["terminal_command"]:
             print(f"launch: terminal ({result['terminal_command']})")
 
@@ -538,10 +563,12 @@ def cmd_show(args):
     doc = load_profiles()
     var, _, _ = session_key()
     name, source = selected_profile(doc)
+    profile_roles = doc["profiles"].get(name, {}) if name else {}
+    shown_roles = BASE_ROLES + tuple(role for role in OPTIONAL_ROLES if role in profile_roles)
     if args.json:
         mode, mode_source = resolve_mode(doc, name)
         roles = {}
-        for role in BASE_ROLES:
+        for role in shown_roles:
             entry = resolve_role(doc, role, selection=(name, source))
             roles[role] = {field: entry[field] for field in ENTRY_FIELDS}
         payload = {
@@ -561,7 +588,7 @@ def cmd_show(args):
         return
     print(f"profile: {name or 'none'} ({source}); session key: {var or 'none'}; agent: {current_agent() or 'unknown'}")
     print(mode_line(doc, name))
-    for role in BASE_ROLES:
+    for role in shown_roles:
         try:
             print("  " + resolve_role(doc, role)["notice"].split(" | ", 1)[1])
         except ProfileError as exc:
