@@ -78,7 +78,8 @@ Hooks can run outside the sandbox after you trust them.
 
 ### What odd-flow applies at launch
 
-On macOS and Linux, [`codex-worker.sh`](../skills/odd-flow/scripts/codex-worker.sh) pins `--sandbox workspace-write` with network access. That covers edits, tests, `$TMPDIR` and the lifecycle commands. The probes checked socket access with scratch sockets, not with a real Orca. odd-flow keeps your approval mode.
+On macOS and Linux, odd-flow launches Codex workers natively with `orca orchestration worker-start --agent codex`.
+Codex uses your approval settings for requests to run outside the sandbox: "Approve for me" reviews them without prompting you; stricter settings prompt or deny.
 
 On Windows, `codex-worker.ps1` passes `--approve-for-me`, so automatic review decides every escalation. See [Limits](../skills/odd-flow/references/orca-codex.md#limits). Codex 0.172.0 documents the flag as “Route approval requests through automatic review using the workspace-write sandbox”. In an untrusted non-Git folder, `codex exec --approve-for-me` ran commands in the workspace-write sandbox, including with `-c sandbox_mode="read-only"`. In a live Orca probe, Codex's automatic review (`approvals_reviewer: auto_review`) approved worker escalations, including `worker_done`, without a human prompt.
 
