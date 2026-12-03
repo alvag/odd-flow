@@ -158,6 +158,8 @@ For every change published to `main` that users should receive, bump `version` t
 
 File at `~/.config/odd-flow/profiles.json`, edited by hand or through the profile commands (override with `ODD_FLOW_HOME`). See `skills/odd-flow/references/profiles.md` and `skills/odd-flow/assets/profiles.example.json`.
 
+Set `ODD_FLOW_DISABLE=1` (any user) or `PI_CODING_AGENT=true` (Pi sessions) to make every hook exit silently.
+
 ## Other runtimes
 
 For an agent without the plugin, `skills/odd-flow/scripts/init.py` can write the core block into the global instructions file (see `skills/odd-flow/references/init.md`). To validate a writer spec without a supported launch hook, run `python3 -I skills/odd-flow/scripts/surface.py check <spec-file>`.

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
+import runpy
 import sys
 import time
 
@@ -617,7 +618,16 @@ def antigravity_main():
     print(json.dumps(output))
 
 
+def opted_out():
+    try:
+        return runpy.run_path(str(Path(__file__).with_name("optout.py")))["is_disabled"]()
+    except OSError:
+        return False
+
+
 def main():
+    if opted_out():
+        return 0
     if ANTIGRAVITY:
         return antigravity_main()
     payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))

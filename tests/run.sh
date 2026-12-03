@@ -2,8 +2,9 @@
 
 suite_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 1
 shopt -s nullglob
-# An inherited value can name another plugin's real data directory.
-unset CLAUDE_PLUGIN_DATA PLUGIN_DATA
+# An inherited plugin data value can name another plugin's real data directory,
+# and an inherited opt-out value would silence the hooks under test.
+unset CLAUDE_PLUGIN_DATA PLUGIN_DATA PI_CODING_AGENT ODD_FLOW_DISABLE
 
 passed=0
 failed=0
