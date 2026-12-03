@@ -2678,3 +2678,93 @@ test('keeps script and panel warnings in the needs-you tooltip', async () => {
     await fixture.worker.deactivate()
   }
 })
+
+test('agent.launch.before rewrites starting worker commands, passes through main sessions, strips CLI env, and disposes on cleanup', async (t) => {
+  const dir = await temp(t)
+  const scriptPath = join(dir, 'profile.py')
+  const settingsPath = join(dir, 'claude-worker-settings.json')
+  await writeFile(scriptPath, '')
+  await writeFile(settingsPath, '{}')
+  const workspaceId = `ws-1::${dir}`
+  const seenEnvs: Record<string, string | undefined>[] = []
+  let starting = true
+  let disposed = false
+
+  const worker = await fixture({ profileScript: scriptPath }, [], {
+    env: { ...env, ORCA_ENVIRONMENT: 'remote-env', ORCA_PAIRING_CODE: 'secret-code' },
+    resolveOrca: async (cliEnv) => { seenEnvs.push({ ...cliEnv }); return fakeOrca },
+    runExecutable: async (_executable, argv, cliEnv) => {
+      seenEnvs.push({ ...cliEnv })
+      if (argv[1] === 'worker-show') {
+        assert.deepEqual(argv, ['orchestration', 'worker-show', '--environment', 'local', '--dispatch', 'd-start', '--json', '--full'])
+        return {
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              worker: {
+                state: 'starting',
+                worktreeId: workspaceId,
+                agentTerminalHandle: null,
+                startOptions: {
+                  mode: { mode: 'terminal' },
+                  launch: { effective: { agent: 'claude/claude-opus-5-5' } }
+                }
+              }
+            }
+          }),
+          stderr: ''
+        }
+      }
+      assert.deepEqual(argv, workerListArgv)
+      return {
+        stdout: JSON.stringify({
+          ok: true,
+          result: {
+            workers: starting
+              ? [{ dispatchId: 'd-start', state: 'starting', workspace: workspaceId, terminal: null }]
+              : []
+          }
+        }),
+        stderr: ''
+      }
+    }
+  }, undefined, (api) => ({
+    ...api,
+    hooks: {
+      on: ((hook, handler) => {
+        const handle = api.hooks.on(hook, handler)
+        return { dispose: () => { disposed = true; handle.dispose() } }
+      }) as OrcaWorkerApi['hooks']['on']
+    }
+  }))
+
+  const launch = {
+    agent: 'claude',
+    workspaceId,
+    workspaceKind: 'worktree' as const,
+    terminalId: 'term-1',
+    command: 'claude --model sonnet',
+    env: {}
+  }
+
+  try {
+    const workerDecision = await worker.hooks.fire('agent.launch.before', launch)
+    assert.equal(workerDecision.kind, 'continue')
+    assert.equal(workerDecision.event.command, `claude --model sonnet --settings '${settingsPath}'`)
+    assert.ok(seenEnvs.length >= 2, 'should capture CLI env from resolveOrca and runExecutable')
+    for (const cliEnv of seenEnvs) {
+      assert.equal('ORCA_ENVIRONMENT' in cliEnv, false)
+      assert.equal('ORCA_PAIRING_CODE' in cliEnv, false)
+      for (const key of Object.keys(keys)) assert.equal(key in cliEnv, false)
+      assert.equal(cliEnv.ODD_FLOW_HOME, '/keep')
+    }
+
+    starting = false
+    const mainDecision = await worker.hooks.fire('agent.launch.before', launch)
+    assert.equal(mainDecision.kind, 'continue')
+    assert.equal(mainDecision.event.command, 'claude --model sonnet')
+  } finally {
+    await worker.deactivate()
+  }
+  assert.equal(disposed, true)
+})

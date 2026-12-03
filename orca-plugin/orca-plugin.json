@@ -32,6 +32,7 @@
       { "on": "workspace.changed" }
     ],
     "hooks": [
+      { "event": "agent.launch.before" },
       { "event": "agent.prompt.before" }
     ],
     "statusBarItems": [

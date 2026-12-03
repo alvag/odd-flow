@@ -9,6 +9,7 @@ import { createBlockedAlertTracker, deliverBlockedAlerts, formatWaitDuration, ha
   type BlockedAlertCandidate } from './blocked-alert'
 import { attentionItems, featureOwners, hiddenDashboardWork, isActiveDispatch, parseOrcaTime, selectFeatureDoc,
   workerRows, type FeatureOwnership, type RawDispatch, type RawRun, type RawTask } from './dashboard'
+import { commandWithWorkerEngramDisabled } from './launch-hook'
 import { promptWithWorkerMarker, windowsTokenDirectoryChecker } from './prompt-hook'
 import { isAgentKind, isMode, type Agent, type AgentRow, type Dashboard, type OddState, type ProfileList,
   type MutationResult, type Script, type SessionTarget, type State } from './protocol'
@@ -1080,8 +1081,15 @@ export function createWorker({
     }
     orca.events.on('agent.status.changed', refreshOnEvent)
     orca.events.on('workspace.changed', refreshOnEvent)
+    const launchHook = orca.hooks?.on('agent.launch.before', async (event, next) => {
+      const command = await commandWithWorkerEngramDisabled(event, {
+        isolatedEnv, resolveOrca, runExecutable, getScript, env, home, platform
+      })
+      if (command !== undefined) return next({ ...event, command })
+    })
     const stopRefresh = scheduleRefresh(refreshStatus)
     return () => {
+      launchHook?.dispose()
       lifetime.abort()
       stopRefresh()
       clearTimeout(postWindow)
