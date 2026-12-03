@@ -70,7 +70,7 @@ An agent or model launch failure is not an Orca outage: report it under hard rul
 ## Limits
 
 - `--effort` requires `--model`; neither combines with `--terminal`. A role with only `effort` is invalid.
-- Claude split, tab, and plugin-hooked (`agent.launch.before`) terminal `worker-start --agent claude` launches pass the bundled `--settings` file: it disables only the Engram plugin (hooks and MCP server), allows the five lifecycle commands (`orca orchestration send`, `check`, `ask`, `reply` and `task-update`), asks before `git push`, and sets no permission mode. Structured chat workers, launches without that plugin, and [folder launches without Git](no-git-folders.md#project-folders-without-git) (`ORCA agent launch ... <flags>`) still load Engram and get neither rule.
+- Claude split, tab, and plugin-hooked (`agent.launch.before`) terminal `worker-start --agent claude` launches pass the bundled `--settings` file: it disables only the Engram plugin (hooks and MCP server), allows the five lifecycle commands (`orca orchestration send`, `check`, `ask`, `reply` and `task-update`), asks before `git push`, and sets no permission mode. Structured chat workers, launches without that plugin, and [folder launches without Git](no-git-folders.md#project-folders-without-git) (`ORCA agent launch ... <flags>`) still load Engram when installed and get neither rule.
 - Antigravity has no per-session switch to disable Engram. Subagent writers run in the parent's session and inherit its plugin hooks.
 - OpenCode takes no effort; agents outside Claude, Codex, Cursor, Antigravity, Grok, Muse, OMP and Pi use their own configured model.
 - Workers in `--worktree current` share your tree: parallel writers need disjoint surfaces or `--worktree new-child`.

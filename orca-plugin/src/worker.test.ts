@@ -2695,13 +2695,33 @@ test('agent.launch.before rewrites starting worker commands, passes through main
     resolveOrca: async (cliEnv) => { seenEnvs.push({ ...cliEnv }); return fakeOrca },
     runExecutable: async (_executable, argv, cliEnv) => {
       seenEnvs.push({ ...cliEnv })
+      if (argv[1] === 'worker-show') {
+        assert.deepEqual(argv, ['orchestration', 'worker-show', '--environment', 'local', '--dispatch', 'd-start', '--json', '--full'])
+        return {
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              worker: {
+                state: 'starting',
+                worktreeId: workspaceId,
+                agentTerminalHandle: null,
+                startOptions: {
+                  mode: { mode: 'terminal' },
+                  launch: { effective: { agent: 'claude/claude-opus-5-5' } }
+                }
+              }
+            }
+          }),
+          stderr: ''
+        }
+      }
       assert.deepEqual(argv, workerListArgv)
       return {
         stdout: JSON.stringify({
           ok: true,
           result: {
             workers: starting
-              ? [{ dispatchId: 'd-start', state: 'starting', agent: 'claude', workspace: workspaceId, terminal: null }]
+              ? [{ dispatchId: 'd-start', state: 'starting', workspace: workspaceId, terminal: null }]
               : []
           }
         }),

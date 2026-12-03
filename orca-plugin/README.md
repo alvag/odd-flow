@@ -256,8 +256,11 @@ user's approval before reloading or reinstalling the plugin.
 
 For terminal `worker-start` launches of Claude Code and Codex, the
 `agent.launch.before` hook checks `orca orchestration worker-list --environment local --json`
-(within a 1500 ms budget) for a matching `starting` dispatch in the same
-workspace and rewrites the launch command so workers do not load Engram:
+for a matching `starting` dispatch in the same workspace—and, when a `starting`
+row has not yet reported its agent, checks
+`orca orchestration worker-show --environment local --dispatch <id> --json --full`
+(within an 1800 ms total budget)—and rewrites the launch command so workers do
+not load Engram:
 
 - **Claude Code**: appends `--settings <claude-worker-settings.json>` (from the
   same directory as the resolved `profile.py`) when `--settings` is not already

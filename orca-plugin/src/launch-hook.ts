@@ -22,12 +22,18 @@ export type LaunchHookOptions = {
   isFile?: (path: string) => Promise<boolean>
 }
 
-const LAUNCH_HOOK_TIMEOUT_MS = 1500
+const LAUNCH_HOOK_TIMEOUT_MS = 1800
 const WORKER_LIST = ['orchestration', 'worker-list', '--environment', 'local', '--json']
+const WORKER_SHOW_PREFIX = ['orchestration', 'worker-show', '--environment', 'local', '--dispatch']
+const WORKER_SHOW_SUFFIX = ['--json', '--full']
 const CLAUDE_SETTINGS_FILE = 'claude-worker-settings.json'
 const CLAUDE_SETTINGS_FLAG = /(?:^|\s)--settings(?:\s|=|$)/
 const UNSAFE_COMMAND_CHARS = /[\r\n\0]/
 const UNSAFE_WIN32_CHARS = /["`$%!]/
+
+function matchesEventAgent(value: unknown, expected: 'claude' | 'codex'): boolean {
+  return typeof value === 'string' && (value === expected || value.startsWith(`${expected}/`))
+}
 
 function quoteSettingsPath(settingsPath: string, platform: NodeJS.Platform): string | undefined {
   if (UNSAFE_COMMAND_CHARS.test(settingsPath)) return undefined
@@ -240,13 +246,56 @@ export async function commandWithWorkerEngramDisabled(
       }
       for (const row of result.workers) {
         if (
-          row?.state === 'starting' &&
-          row?.agent === event.agent &&
-          row?.workspace === event.workspaceId &&
-          (row?.terminal == null || (event.terminalId !== undefined && row.terminal === event.terminalId))
+          row?.state !== 'starting' ||
+          row?.workspace !== event.workspaceId ||
+          !(row?.terminal == null || (event.terminalId !== undefined && row.terminal === event.terminalId))
         ) {
-          matched = true
-          break
+          continue
+        }
+        if (typeof row.agent === 'string') {
+          if (matchesEventAgent(row.agent, event.agent)) {
+            matched = true
+            break
+          }
+          continue
+        }
+        if (
+          row.agent == null &&
+          typeof row.dispatchId === 'string' &&
+          row.dispatchId.trim().length > 0 &&
+          !row.dispatchId.startsWith('-')
+        ) {
+          const showRemaining = Math.floor(deadline - now())
+          if (showRemaining <= 0) return undefined
+          try {
+            const { stdout: showStdout } = await options.runExecutable(
+              executable,
+              [...WORKER_SHOW_PREFIX, row.dispatchId, ...WORKER_SHOW_SUFFIX],
+              cliEnv,
+              undefined,
+              showRemaining
+            )
+            const shown = JSON.parse(showStdout)
+            if (shown?.ok !== true) continue
+            const worker = shown.result?.worker
+            const declaredAgent =
+              worker?.startOptions?.launch?.effective?.agent ??
+              worker?.startOptions?.launch?.requested?.agent ??
+              worker?.startOptions?.agent ??
+              shown.result?.projection?.provider?.id
+            if (
+              worker?.state === 'starting' &&
+              (worker?.agentTerminalHandle == null || (event.terminalId !== undefined && worker.agentTerminalHandle === event.terminalId)) &&
+              (worker?.worktreeId ?? worker?.startOptions?.resolvedWorktreeId) === event.workspaceId &&
+              worker?.startOptions?.mode?.mode !== 'structured' &&
+              matchesEventAgent(declaredAgent, event.agent)
+            ) {
+              matched = true
+              break
+            }
+          } catch {
+            continue
+          }
         }
       }
       if (matched) break

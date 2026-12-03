@@ -26,6 +26,13 @@ function workerListOk(workers: unknown[], extra: Record<string, unknown> = {}) {
   }
 }
 
+function workerShowOk(worker: Record<string, unknown>, extra: Record<string, unknown> = {}) {
+  return {
+    stdout: JSON.stringify({ ok: true, result: { worker, ...extra } }),
+    stderr: ''
+  }
+}
+
 async function tempDir(t: TestContext): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), 'odd-flow-launch-hook-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
@@ -106,6 +113,196 @@ test('main-session Claude and Codex launches return undefined when no starting d
     })
   )
   assert.equal(unboundEventResult, undefined)
+
+  // Codex launch in workspace B does not match a starting Codex worker in workspace A.
+  const wrongWorkspaceCodex = await commandWithWorkerEngramDisabled(
+    launchEvent({ agent: 'codex', command: 'codex', workspaceId: 'ws-2::/tmp/workspace-b' }),
+    baseOptions({
+      runExecutable: async () => workerListOk([
+        { dispatchId: 'd7', state: 'starting', agent: 'codex', workspace: WORKSPACE_ID, terminal: null }
+      ])
+    })
+  )
+  assert.equal(wrongWorkspaceCodex, undefined)
+})
+
+test('matches provider/model agent strings and rejects prefix lookalikes without calling worker-show', async (t) => {
+  const dir = await tempDir(t)
+  const scriptPath = join(dir, 'profile.py')
+  const settingsPath = join(dir, 'claude-worker-settings.json')
+  await writeFile(scriptPath, '')
+  await writeFile(settingsPath, '{}')
+
+  const claudeResult = await commandWithWorkerEngramDisabled(
+    launchEvent({ agent: 'claude', command: 'claude --model opus', workspaceId: WORKSPACE_ID }),
+    baseOptions({
+      getScript: async () => ({ path: scriptPath, source: 'profileScript setting' }),
+      runExecutable: async (_exe, argv) => {
+        assert.equal(argv[1], 'worker-list')
+        return workerListOk([
+          { dispatchId: 'd-claude', state: 'starting', agent: 'claude/claude-opus-5-5', workspace: WORKSPACE_ID, terminal: null }
+        ])
+      }
+    })
+  )
+  assert.equal(claudeResult, `claude --model opus --settings '${settingsPath}'`)
+
+  const codexResult = await commandWithWorkerEngramDisabled(
+    launchEvent({ agent: 'codex', command: 'codex -m gpt-5.5', workspaceId: WORKSPACE_ID }),
+    baseOptions({
+      runExecutable: async (_exe, argv) => {
+        assert.equal(argv[1], 'worker-list')
+        return workerListOk([
+          { dispatchId: 'd-codex', state: 'starting', agent: 'codex/gpt-5.5', workspace: WORKSPACE_ID, terminal: null }
+        ])
+      }
+    })
+  )
+  assert.equal(codexResult, 'codex -m gpt-5.5 -c plugins.engram@engram.enabled=false')
+
+  const seenSubcommands: string[] = []
+  const lookalikeResult = await commandWithWorkerEngramDisabled(
+    launchEvent({ agent: 'codex', command: 'codex', workspaceId: WORKSPACE_ID }),
+    baseOptions({
+      runExecutable: async (_exe, argv) => {
+        seenSubcommands.push(argv[1])
+        return workerListOk([
+          { dispatchId: 'd-lookalike', state: 'starting', agent: 'codexx/gpt-5.5', workspace: WORKSPACE_ID, terminal: null }
+        ])
+      }
+    })
+  )
+  assert.equal(lookalikeResult, undefined)
+  assert.deepEqual(seenSubcommands, ['worker-list'])
+})
+
+test('resolves starting rows with undefined agent via worker-show --full and enforces state, workspace, mode, agent, and dispatchId guards', async () => {
+  const seenArgvs: string[][] = []
+  const effectiveMatch = await commandWithWorkerEngramDisabled(
+    launchEvent({ agent: 'codex', command: 'codex', workspaceId: WORKSPACE_ID, terminalId: 'term-1' }),
+    baseOptions({
+      runExecutable: async (_exe, argv) => {
+        seenArgvs.push([...argv])
+        if (argv[1] === 'worker-list') {
+          return workerListOk([
+            { dispatchId: 'd-starting-1', state: 'starting', workspace: WORKSPACE_ID, terminal: null }
+          ])
+        }
+        return workerShowOk({
+          state: 'starting',
+          worktreeId: WORKSPACE_ID,
+          agentTerminalHandle: null,
+          startOptions: {
+            mode: { mode: 'terminal' },
+            launch: { effective: { agent: 'codex/gpt-5.5' } }
+          }
+        })
+      }
+    })
+  )
+  assert.equal(effectiveMatch, 'codex -c plugins.engram@engram.enabled=false')
+  assert.deepEqual(seenArgvs, [
+    ['orchestration', 'worker-list', '--environment', 'local', '--json'],
+    ['orchestration', 'worker-show', '--environment', 'local', '--dispatch', 'd-starting-1', '--json', '--full']
+  ])
+
+  // Matches via startOptions.agent and resolvedWorktreeId fallback.
+  const directAgentMatch = await commandWithWorkerEngramDisabled(
+    launchEvent({ agent: 'codex', command: 'codex', workspaceId: WORKSPACE_ID, terminalId: 'term-1' }),
+    baseOptions({
+      runExecutable: async (_exe, argv) => {
+        if (argv[1] === 'worker-list') {
+          return workerListOk([
+            { dispatchId: 'd-starting-2', state: 'starting', workspace: WORKSPACE_ID, terminal: null }
+          ])
+        }
+        return workerShowOk({
+          state: 'starting',
+          agentTerminalHandle: null,
+          startOptions: {
+            agent: 'codex',
+            resolvedWorktreeId: WORKSPACE_ID,
+            mode: { mode: 'terminal' }
+          }
+        })
+      }
+    })
+  )
+  assert.equal(directAgentMatch, 'codex -c plugins.engram@engram.enabled=false')
+
+  // Rejects antigravity, structured mode, non-starting state, and option-like dispatchId.
+  const rejectWorkers = [
+    {
+      state: 'starting',
+      worktreeId: WORKSPACE_ID,
+      agentTerminalHandle: null,
+      startOptions: { agent: 'antigravity', mode: { mode: 'terminal' } }
+    },
+    {
+      state: 'starting',
+      worktreeId: WORKSPACE_ID,
+      agentTerminalHandle: null,
+      startOptions: { agent: 'codex', mode: { mode: 'structured' } }
+    },
+    {
+      state: 'running',
+      worktreeId: WORKSPACE_ID,
+      agentTerminalHandle: null,
+      startOptions: { agent: 'codex', mode: { mode: 'terminal' } }
+    }
+  ]
+
+  for (const worker of rejectWorkers) {
+    const rejected = await commandWithWorkerEngramDisabled(
+      launchEvent({ agent: 'codex', command: 'codex', workspaceId: WORKSPACE_ID }),
+      baseOptions({
+        runExecutable: async (_exe, argv) => (
+          argv[1] === 'worker-list'
+            ? workerListOk([{ dispatchId: 'd-reject', state: 'starting', workspace: WORKSPACE_ID, terminal: null }])
+            : workerShowOk(worker)
+        )
+      })
+    )
+    assert.equal(rejected, undefined)
+  }
+
+  let showCalledForFlagId = false
+  const flagDispatchId = await commandWithWorkerEngramDisabled(
+    launchEvent({ agent: 'codex', command: 'codex', workspaceId: WORKSPACE_ID }),
+    baseOptions({
+      runExecutable: async (_exe, argv) => {
+        if (argv[1] === 'worker-show') showCalledForFlagId = true
+        return workerListOk([
+          { dispatchId: '--help', state: 'starting', workspace: WORKSPACE_ID, terminal: null }
+        ])
+      }
+    })
+  )
+  assert.equal(flagDispatchId, undefined)
+  assert.equal(showCalledForFlagId, false)
+
+  // Continues scanning remaining starting rows if an earlier worker-show fails.
+  const continuedMatch = await commandWithWorkerEngramDisabled(
+    launchEvent({ agent: 'codex', command: 'codex', workspaceId: WORKSPACE_ID }),
+    baseOptions({
+      runExecutable: async (_exe, argv) => {
+        if (argv[1] === 'worker-list') {
+          return workerListOk([
+            { dispatchId: 'd-fail', state: 'starting', workspace: WORKSPACE_ID, terminal: null },
+            { dispatchId: 'd-good', state: 'starting', workspace: WORKSPACE_ID, terminal: null }
+          ])
+        }
+        if (argv.includes('d-fail')) throw new Error('show failed')
+        return workerShowOk({
+          state: 'starting',
+          worktreeId: WORKSPACE_ID,
+          agentTerminalHandle: null,
+          startOptions: { agent: 'codex', mode: { mode: 'terminal' } }
+        })
+      }
+    })
+  )
+  assert.equal(continuedMatch, 'codex -c plugins.engram@engram.enabled=false')
 })
 
 test('starting Claude worker appends single-quoted --settings path on POSIX including spaces and single quotes', async (t) => {
@@ -233,7 +430,8 @@ test('starting Codex worker disables both plugin and MCP server when CODEX_HOME 
     '[mcp_servers]\nengram = { command = "engram" }\n',
     '[mcp_servers]\nengram.command = "engram"\n',
     'mcp_servers.engram.command = "engram"\n',
-    'mcp_servers.engram = { command = "engram" }\n'
+    'mcp_servers.engram = { command = "engram" }\n',
+    '# don\'t trip on """ in a comment\n[mcp_servers.engram]\ncommand = "engram"\n'
   ]
 
   for (const content of tomlVariants) {
@@ -356,22 +554,21 @@ test('fails open on missing Orca binary, non-zero exit, bad JSON, Run-scoped lis
 
   // Timeout budget exhaustion across pages.
   let tick = 0
-  let pageCount = 0
+  const seenTimeouts: Array<number | undefined> = []
   const timedOut = await commandWithWorkerEngramDisabled(
     launchEvent({ agent: 'codex', command: 'codex', workspaceId: WORKSPACE_ID }),
     baseOptions({
       now: () => {
-        // First call sets deadline = 1500, second call sees remaining = 1500, third call sees remaining = 0.
-        const values = [0, 0, 1500]
+        // First call sets deadline = 1800, second call sees remaining = 1800, third call sees remaining = 0.
+        const values = [0, 0, 1800]
         return values[Math.min(tick++, values.length - 1)]
       },
       runExecutable: async (_exe, _argv, _env, _signal, timeout) => {
-        pageCount++
-        assert.equal(timeout, 1500)
+        seenTimeouts.push(timeout)
         return workerListOk([], { nextCursor: 'c2' })
       }
     })
   )
   assert.equal(timedOut, undefined)
-  assert.equal(pageCount, 1)
+  assert.deepEqual(seenTimeouts, [1800])
 })
