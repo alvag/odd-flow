@@ -82,11 +82,15 @@ need "$root/skills/odd-flow/references/odd-protocol.md" 'A reported bug is repro
 need "$root/skills/odd-flow/references/commit.md" 'every testable change it carries has observed local proof'
 
 report_body='The `worker_done` body holds only the decision-relevant report in the format below; long evidence goes to scratch files listed under `scratch_paths`.'
-for role in explore write verify review refute; do
+for role in explore write verify review refute advise; do
     need "$roles/$role.md" "$report_body"
     grep -qF -- 'holds this whole report' "$roles/$role.md" && fail "$role.md: old whole-report paragraph"
     grep -qF -- 'tokens:' "$roles/$role.md" && fail "$role.md: token budget replaced by word budget"
 done
+need "$roles/advise.md" 'Recommendation'
+need "$roles/advise.md" 'Unnamed risks'
+need "$roles/advise.md" 'Check before proceeding'
+need "$roles/advise.md" 'scratch_paths:'
 need "$roles/explore.md" 'Return, at most ~300 words:'
 need "$roles/write.md" 'Return exactly in this format, at most ~250 words:'
 need "$roles/verify.md" 'Return, at most ~300 words:'

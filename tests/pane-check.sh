@@ -961,6 +961,22 @@ if (( first_ec != 1 || second_ec != 0 || SECONDS - started >= elapsed_bound )); 
 expect "a hung list releases the pane lock to a parallel launch" 0 "$ec" \
   'first=1 odd-flow: Orca terminal list: timed out (limit: '"$time_scale"'s) second=0 {"placement": "split-right", "handle": "term_new"'
 
+# Optional advise role: exits 2 when unconfigured, opens normally when configured.
+printf '# Role: advise\n\n## Task\nQuestion.\n' >"$T/advise-spec.md"
+layout "$p"
+out=$(open_pane --role advise --cols 200); ec=$?
+expect "unconfigured advise via --role exits 2 without Orca calls" 2 "$ec" \
+  "odd-flow: role 'advise' is not configured in profile 'test'" $'\nargv:\n\nend argv'
+out=$(open_pane --spec-file "$T/advise-spec.md" --cols 200); ec=$?
+expect "unconfigured advise via --spec-file exits 2 without Orca calls" 2 "$ec" \
+  "odd-flow: role 'advise' is not configured in profile 'test'" $'\nargv:\n\nend argv'
+printf '%s\n' '{"default":"test","profiles":{"test":{"advise":{"agent":"claude"}}}}' >"$T/profiles.json"
+out=$(open_pane --spec-file "$T/advise-spec.md" --cols 160); ec=$?
+expect "configured advise via --spec-file opens normally" 0 "$ec" \
+  '"placement": "split-right", "handle": "term_new"' "$list_call$right_call$title_call"
+expect "configured advise reports resolved role and agent" 0 "$ec" \
+  '"role": "advise", "agent": "claude", "model": null, "effort": null'
+
 echo "scratch: $T"
 echo "passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]

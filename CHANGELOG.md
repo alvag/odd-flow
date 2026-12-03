@@ -11,6 +11,8 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Added
 
+- Optional `advise` read-only consultation role (`skills/odd-flow/assets/roles/advise.md`, `profile.py`, `spec.py`, `pane.py`, `delegation.md`, `odd-protocol.md`, `profiles.md`): `profile.py` validates `advise` in profiles and returns `configured: false` with exit 0 and no fallback when absent; `spec.py build --role advise` builds advisor specs; `pane.py open` opens configured `advise` specs and exits 2 when unconfigured; workflow triggers cover pre-writer plan check on large/high-risk tasks, real design forks, and stuck correction loops while keeping instruction text word-neutral.
+
 - ODD Flow Orca plugin `agent.launch.before` hook (#39, #19): disables Engram on Orca `worker-start` launches for Claude Code and Codex while leaving main sessions untouched. The hook fails open if Orca lookup or config detection fails or times out, so launches are never blocked. Antigravity CLI still has no per-session switch to disable Engram (#40).
 
 - Chat-session Orca dispatch (#199): `profile.py` detects Orca chat sessions (`ORCA_STRUCTURED_SESSION=1` with a valid `ORCA_AGENT_SESSION_ID` and no valid `ORCA_TERMINAL_HANDLE`), prints `orca: chat session <id>; workers start with worker-start in their own tab` in `show`, emits `orca_chat` in `resolve --json` and `show --json` only during chat sessions so terminal and non-Orca JSON stay unchanged, and resolves `launch` to `worker-start` for all agents including Codex; `pane.py open` exits 0 with `handle: null` and a chat placement note without calling Orca, and `skills/odd-flow/references/orca-dispatch.md` updates the Codex, Without Orca, and Limits notes.

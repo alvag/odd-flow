@@ -10,14 +10,14 @@ Run these steps in order on every request.
 
 ## 2. Explore
 
-- Before proposing or writing, explore only for a map you need to decide or route. Never explore files that will be read anyway before the write.
-- Parent read budget: one parallel batch, at most 3 calls, about 10k tokens. Beyond that, the mapping trigger holds (`delegation.md`).
+- Explore only for a map needed to decide or route; skip files already read before writing.
+- Parent read budget: one parallel batch, ≤3 calls, ~10k tokens; beyond that, delegate mapping (`delegation.md`).
 
 ## 3. Resolve uncertainty
 
 - Recommend research only for a named uncertainty.
 - At most one scoped read-only challenge of a high-consequence unproven premise; no debate loops.
-- Ask the user only for a real product or scope decision, one question at a time, then stop and wait. Operational matters follow `escalation.md`.
+- Ask the user only for a real product or scope decision, one question at a time, then wait (at a real design fork, check `delegation.md` for `advise` first). Operational matters follow `escalation.md`.
 
 ## 4. Classify
 
@@ -27,7 +27,7 @@ Small when all three hold:
 2. Contained risk: no high-risk item below.
 3. Resumable from the diff: someone could finish from the original request plus `git diff`.
 
-Large only when the resume test fails: several sessions, an external wait, deliverables the user wants apart, or requirements long enough to be lost to compaction. File, command, test or line counts never decide size.
+Large only when the resume test fails: multiple sessions, external waits, separate deliverables, or requirements that compaction could lose. File, command, test or line counts never decide size.
 
 Small path: RED before the fix when a test applies; focused test and suite once each; no feature document, no commits unless asked. Who writes it: the active mode file.
 
@@ -44,7 +44,7 @@ Small path: RED before the fix when a test applies; focused test and suite once 
 
 ## 5. Track (large only)
 
-Load `tracking.md` and create the feature document before the first source write or writer launch. Tell the user in one line which document was created and how many tasks it holds.
+Load `tracking.md`, create the feature document before the first write or writer launch, and report its path and task count in one line.
 
 ## 6. Implement
 

@@ -28,7 +28,7 @@ else:
 # Isolated mode omits the script directory. Always import the bundled profile.
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 sys.dont_write_bytecode = True
-from profile import BASE_ROLES, ROLES, ProfileError, configure_cli_output, load_profiles, orca_chat, orca_line, orca_terminal, resolve_role
+from profile import PROMPT_ROLES, ROLES, ProfileError, configure_cli_output, load_profiles, orca_chat, orca_line, orca_terminal, resolve_role
 
 
 SPLIT_HINT = "A pane may have opened. Check terminal list and close it."
@@ -387,8 +387,8 @@ def read_spec_role(path):
     if not match:
         raise ProfileError(f"spec file {path!r} has no valid first-line '# Role: <role>' header")
     role = match.group(1).lower()
-    if role not in BASE_ROLES:
-        raise ProfileError(f"unknown role '{role}' in {path!r} (known: {', '.join(BASE_ROLES)})")
+    if role not in PROMPT_ROLES:
+        raise ProfileError(f"unknown role '{role}' in {path!r} (known: {', '.join(PROMPT_ROLES)})")
     return role
 
 
@@ -414,6 +414,8 @@ def open_pane(args):
     if parent is None and chat is None:
         raise ProfileError(orca_line())
     role = resolve_role(load_profiles(), role_name)
+    if not role.get("configured", True):
+        raise ProfileError(f"role '{role_name}' is not configured in profile '{role['profile'] or 'none'}'")
     if chat is not None:
         return (
             dict(

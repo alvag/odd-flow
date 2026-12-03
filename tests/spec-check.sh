@@ -93,7 +93,7 @@ Check UTF-8 round trip: café, naïve, — em-dash, ⏰ clock, 日本語.
 src/café.py
 MD
 
-for role in explore write verify review refute; do
+for role in explore write verify review refute advise; do
   out_spec="$T/out-$role.md"
   out=$(python3 -I "$SPEC_SCRIPT" build --role "$role" --body "$utf8_body" --out "$out_spec" 2>&1)
   ec=$?

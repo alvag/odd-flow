@@ -797,5 +797,39 @@ expect "missing home dir: mode stays organic" "organic" "$out" 0 $ec
 ARGS="clear"; out=$(run CODEX_THREAD_ID=s1 ODD_FLOW_HOME="$M/absent"); ec=$?
 expect "missing home dir: clear stays a no-op" "no session binding for this session" "$out" 0 $ec exact
 
+# --- optional advise role ---
+AD="$T/advise"; mkdir -p "$AD"
+printf '%s\n' '{"default":"with-advise","profiles":{"with-advise":{"write":{"agent":"claude"},"advise":{"agent":"codex","model":"gpt-6.2-astra","effort":"high"}},"plain":{"write":{"agent":"claude"}}}}' > "$AD/profiles.json"
+
+ARGS="resolve advise --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$AD"); ec=$?
+expect "advise configured: resolve --json returns configured true and entry" '"configured": true' "$out" 0 $ec
+expect "advise configured: resolve --json returns codex flags" '"flags": ["--agent", "codex", "--model", "gpt-6.2-astra", "--effort", "high"]' "$out" 0 $ec
+ARGS="resolve write --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$AD"); ec=$?
+expect "existing role reports configured true" '"configured": true' "$out" 0 $ec
+ARGS="show"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$AD"); ec=$?
+expect "advise configured: show includes advise" "  advise -> codex / gpt-6.2-astra / effort high" "$out" 0 $ec
+ARGS="show --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$AD"); ec=$?
+expect "advise configured: show --json includes advise" '"advise": {"agent": "codex", "model": "gpt-6.2-astra", "effort": "high"}' "$out" 0 $ec
+
+ARGS="resolve advise --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$AD" ODD_PROFILE=plain); ec=$?
+expect "advise unset in profile: resolve --json exits 0 with configured false" '"configured": false' "$out" 0 $ec
+expect "advise unset in profile: no fallback, null agent/launch, empty flags" '"entry_role": null, "agent": null, "model": null, "effort": null, "flags": [], "notice": "profile: plain (env ODD_PROFILE) | advise -> unset (skip)", "launch": null, "terminal_command": null' "$out" 0 $ec
+ARGS="resolve advise"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$AD" ODD_PROFILE=plain); ec=$?
+expect "advise unset in profile: plain text prints only notice" "profile: plain (env ODD_PROFILE) | advise -> unset (skip)" "$out" 0 $ec exact
+ARGS="show"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$AD" ODD_PROFILE=plain); ec=$?
+if [[ "$ec" == 0 && "$out" != *advise* ]]; then pass=$((pass+1)); echo "PASS advise unset in profile: show omits advise"; else fail=$((fail+1)); echo "FAIL advise unset in profile: show included advise: $out"; fi
+ARGS="show --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$AD" ODD_PROFILE=plain); ec=$?
+if [[ "$ec" == 0 && "$out" != *advise* ]]; then pass=$((pass+1)); echo "PASS advise unset in profile: show --json omits advise"; else fail=$((fail+1)); echo "FAIL advise unset in profile: show --json included advise: $out"; fi
+
+ARGS="resolve advise --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$M"); ec=$?
+expect "advise with no profile: resolve --json exits 0 with configured false" '"configured": false' "$out" 0 $ec
+expect "advise with no profile: no fallback, null agent/launch, empty flags" '"entry_role": null, "agent": null, "model": null, "effort": null, "flags": [], "notice": "profile: none (none) | advise -> unset (skip)", "launch": null, "terminal_command": null' "$out" 0 $ec
+ARGS="resolve advise"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$M"); ec=$?
+expect "advise with no profile: plain text prints only notice" "profile: none (none) | advise -> unset (skip)" "$out" 0 $ec exact
+
+printf '%s\n' '{"profiles":{"bad-advise":{"advise":{"effort":"high"}}}}' > "$AD/profiles.json"
+ARGS="list"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$AD"); ec=$?
+expect "advise effort without model rejected" "role 'advise': 'effort' requires 'model'" "$out" 2 $ec
+
 echo "passed=$pass failed=$fail scratch=$T"
 [ "$fail" -eq 0 ]

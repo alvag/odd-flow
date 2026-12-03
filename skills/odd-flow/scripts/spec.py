@@ -9,14 +9,14 @@ import sys
 # Isolated mode omits the script directory. Always import the bundled profile.
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 sys.dont_write_bytecode = True
-from profile import BASE_ROLES, ProfileError, configure_cli_output
+from profile import PROMPT_ROLES, ProfileError, configure_cli_output
 
 
 ROLES_DIR = Path(__file__).resolve().parents[1] / "assets" / "roles"
 
 
 def available_roles():
-    return tuple(role for role in BASE_ROLES if (ROLES_DIR / f"{role}.md").is_file())
+    return tuple(role for role in PROMPT_ROLES if (ROLES_DIR / f"{role}.md").is_file())
 
 
 def build_spec(args):
@@ -63,7 +63,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="spec.py", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     build_cmd = sub.add_parser("build", help="combine a role prompt and body file into a worker spec")
-    build_cmd.add_argument("--role", required=True, help="worker role (explore, write, verify, review, refute)")
+    build_cmd.add_argument("--role", required=True, help="worker role (explore, write, verify, review, refute, advise)")
     build_cmd.add_argument("--body", required=True, help="path to the spec body file")
     build_cmd.add_argument("--out", required=True, help="output spec file path")
     args = parser.parse_args(argv)
