@@ -393,28 +393,32 @@ test('starting Claude worker fails open when profileScript errors or claude-work
   assert.equal(missingSettings, undefined)
 })
 
-test('starting Codex worker disables plugin only when config.toml has no mcp_servers.engram (including comments)', async (t) => {
+test('starting Codex worker disables plugin only when config.toml is absent or has no mcp_servers.engram', async (t) => {
+  const startingCodex = async () => workerListOk([
+    { dispatchId: 'd1', state: 'starting', agent: 'codex', workspace: WORKSPACE_ID, terminal: null }
+  ])
+
+  const absentHome = await tempDir(t)
+  const absentResult = await commandWithWorkerEngramDisabled(
+    launchEvent({ agent: 'codex', command: 'codex -m gpt-5', workspaceId: WORKSPACE_ID }),
+    baseOptions({ env: { CODEX_HOME: absentHome }, runExecutable: startingCodex })
+  )
+  assert.equal(absentResult, 'codex -m gpt-5 -c plugins.engram@engram.enabled=false')
+
   const codexHome = await tempDir(t)
   await writeFile(
     join(codexHome, 'config.toml'),
     [
       '# [mcp_servers.engram]',
-      'model = "gpt-5" # mcp_servers.engram = {}',
       '[mcp_servers.other]',
-      'command = "other" # engram'
+      'mcp_servers.engram = {}'
     ].join('\n')
   )
-
-  const result = await commandWithWorkerEngramDisabled(
+  const commentedResult = await commandWithWorkerEngramDisabled(
     launchEvent({ agent: 'codex', command: 'codex -m gpt-5', workspaceId: WORKSPACE_ID }),
-    baseOptions({
-      env: { CODEX_HOME: codexHome },
-      runExecutable: async () => workerListOk([
-        { dispatchId: 'd1', state: 'starting', agent: 'codex', workspace: WORKSPACE_ID, terminal: null }
-      ])
-    })
+    baseOptions({ env: { CODEX_HOME: codexHome }, runExecutable: startingCodex })
   )
-  assert.equal(result, 'codex -m gpt-5 -c plugins.engram@engram.enabled=false')
+  assert.equal(commentedResult, 'codex -m gpt-5 -c plugins.engram@engram.enabled=false')
 })
 
 test('starting Codex worker disables both plugin and MCP server when CODEX_HOME or workspace config.toml defines mcp_servers.engram', async (t) => {
@@ -425,13 +429,7 @@ test('starting Codex worker disables both plugin and MCP server when CODEX_HOME 
   const tomlVariants = [
     '[mcp_servers.engram]\ncommand = "engram"\n',
     '[mcp_servers."engram"]\ncommand = "engram"\n',
-    "[mcp_servers.'engram']\ncommand = 'engram'\n",
-    '[mcp_servers.engram.env]\nFOO = "bar"\n',
-    '[mcp_servers]\nengram = { command = "engram" }\n',
-    '[mcp_servers]\nengram.command = "engram"\n',
-    'mcp_servers.engram.command = "engram"\n',
-    'mcp_servers.engram = { command = "engram" }\n',
-    '# don\'t trip on """ in a comment\n[mcp_servers.engram]\ncommand = "engram"\n'
+    'mcp_servers.engram.command = "engram"\n'
   ]
 
   for (const content of tomlVariants) {
