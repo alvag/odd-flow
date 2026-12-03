@@ -252,6 +252,26 @@ works with odd-flow 0.3.0 hooks because those fallback rules remain in place.
 Orca may ask for approval again when the plugin's code changes. Get the
 user's approval before reloading or reinstalling the plugin.
 
+## Worker launches
+
+For terminal `worker-start` launches of Claude Code and Codex, the
+`agent.launch.before` hook checks `orca orchestration worker-list --environment local --json`
+(within a 1500 ms budget) for a matching `starting` dispatch in the same
+workspace and rewrites the launch command so workers do not load Engram:
+
+- **Claude Code**: appends `--settings <claude-worker-settings.json>` (from the
+  same directory as the resolved `profile.py`) when `--settings` is not already
+  in the command.
+- **Codex**: appends `-c plugins.engram@engram.enabled=false`, and also appends
+  `-c mcp_servers.engram.enabled=false` when `CODEX_HOME/config.toml` (or
+  `~/.codex/config.toml`) or the workspace's `.codex/config.toml` defines
+  `mcp_servers.engram`.
+
+Main sessions (no matching `starting` dispatch), Antigravity, and other agents
+are left untouched. The hook fails open on any error or timeout, leaving the
+original command unchanged. Upgrading from an earlier plugin release asks for
+approval again because `agent.launch.before` is a new hook contribution.
+
 ## Settings
 
 Both settings are optional.
