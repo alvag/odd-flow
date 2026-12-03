@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { posix, win32 } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { PluginHooks } from 'orca/host'
-import type { Script } from './protocol'
 import { isFile } from './script.ts'
 
 export type LaunchEvent = PluginHooks['agent.launch.before']['event']
@@ -14,19 +14,20 @@ export type LaunchHookOptions = {
   isolatedEnv: () => Env
   resolveOrca: (env: Env) => Promise<string | undefined>
   runExecutable: ExecutableRunner
-  getScript: () => Promise<Script>
   env: Env
   home: string
   platform: NodeJS.Platform
   now?: () => number
   isFile?: (path: string) => Promise<boolean>
+  claudeSettingsPath?: string
+  log?: (message: string) => void
 }
 
 const LAUNCH_HOOK_TIMEOUT_MS = 1800
 const WORKER_LIST = ['orchestration', 'worker-list', '--environment', 'local', '--json']
 const WORKER_SHOW_PREFIX = ['orchestration', 'worker-show', '--environment', 'local', '--dispatch']
 const WORKER_SHOW_SUFFIX = ['--json', '--full']
-const CLAUDE_SETTINGS_FILE = 'claude-worker-settings.json'
+const BUNDLED_CLAUDE_SETTINGS = fileURLToPath(new URL('../claude-worker-settings.json', import.meta.url))
 const CLAUDE_SETTINGS_FLAG = /(?:^|\s)--settings(?:\s|=|$)/
 const UNSAFE_COMMAND_CHARS = /[\r\n\0]/
 const UNSAFE_WIN32_CHARS = /["`$%!]/
@@ -183,13 +184,16 @@ export async function commandWithWorkerEngramDisabled(
     if (!matched) return undefined
 
     if (event.agent === 'claude') {
-      const script = await options.getScript()
-      if ('error' in script) return undefined
-      const pathOps = options.platform === 'win32' ? win32 : posix
-      const settingsPath = pathOps.join(pathOps.dirname(script.path), CLAUDE_SETTINGS_FILE)
-      if (!await (options.isFile ?? isFile)(settingsPath)) return undefined
+      const settingsPath = options.claudeSettingsPath ?? BUNDLED_CLAUDE_SETTINGS
+      if (!await (options.isFile ?? isFile)(settingsPath)) {
+        options.log?.('agent.launch.before: skipped Claude --settings (bundled claude-worker-settings.json not found)')
+        return undefined
+      }
       const quoted = quoteSettingsPath(settingsPath, options.platform)
-      if (!quoted) return undefined
+      if (!quoted) {
+        options.log?.('agent.launch.before: skipped Claude --settings (unsafe settings path)')
+        return undefined
+      }
       return `${event.command} --settings ${quoted}`
     }
 

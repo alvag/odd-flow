@@ -2681,16 +2681,13 @@ test('keeps script and panel warnings in the needs-you tooltip', async () => {
 
 test('agent.launch.before rewrites starting worker commands, passes through main sessions, strips CLI env, and disposes on cleanup', async (t) => {
   const dir = await temp(t)
-  const scriptPath = join(dir, 'profile.py')
-  const settingsPath = join(dir, 'claude-worker-settings.json')
-  await writeFile(scriptPath, '')
-  await writeFile(settingsPath, '{}')
+  const bundledSettings = fileURLToPath(new URL('../claude-worker-settings.json', import.meta.url))
   const workspaceId = `ws-1::${dir}`
   const seenEnvs: Record<string, string | undefined>[] = []
   let starting = true
   let disposed = false
 
-  const worker = await fixture({ profileScript: scriptPath }, [], {
+  const worker = await fixture({}, [], {
     env: { ...env, ORCA_ENVIRONMENT: 'remote-env', ORCA_PAIRING_CODE: 'secret-code' },
     resolveOrca: async (cliEnv) => { seenEnvs.push({ ...cliEnv }); return fakeOrca },
     runExecutable: async (_executable, argv, cliEnv) => {
@@ -2750,7 +2747,7 @@ test('agent.launch.before rewrites starting worker commands, passes through main
   try {
     const workerDecision = await worker.hooks.fire('agent.launch.before', launch)
     assert.equal(workerDecision.kind, 'continue')
-    assert.equal(workerDecision.event.command, `claude --model sonnet --settings '${settingsPath}'`)
+    assert.equal(workerDecision.event.command, `claude --model sonnet --settings '${bundledSettings}'`)
     assert.ok(seenEnvs.length >= 2, 'should capture CLI env from resolveOrca and runExecutable')
     for (const cliEnv of seenEnvs) {
       assert.equal('ORCA_ENVIRONMENT' in cliEnv, false)
@@ -2767,4 +2764,44 @@ test('agent.launch.before rewrites starting worker commands, passes through main
     await worker.deactivate()
   }
   assert.equal(disposed, true)
+})
+
+test('agent.launch.before uses bundled claude-worker-settings.json when profileScript is unset and cached 0.3.0 plugin lacks it', async (t) => {
+  const home = await temp(t)
+  const dir = await temp(t)
+  await scriptAt(join(home, '.claude/plugins/cache/odd-flow/odd-flow/0.3.0/skills/odd-flow/scripts/profile.py'))
+  const workspaceId = `ws-1::${dir}`
+  const command = "claude --plugin-dir '/Users/max/Library/Application Support/orca/claude-agent-view/a11fc2cb702eb245a3a5/orca-agent-view'"
+  const bundledSettings = fileURLToPath(new URL('../claude-worker-settings.json', import.meta.url))
+
+  const worker = await fixture({}, [], {
+    home,
+    runExecutable: async (_executable, argv) => {
+      assert.deepEqual(argv, workerListArgv)
+      return {
+        stdout: JSON.stringify({
+          ok: true,
+          result: {
+            workers: [{ dispatchId: 'd-claude-030', state: 'starting', agent: 'claude', workspace: workspaceId, terminal: null }]
+          }
+        }),
+        stderr: ''
+      }
+    }
+  })
+
+  try {
+    const decision = await worker.hooks.fire('agent.launch.before', {
+      agent: 'claude',
+      workspaceId,
+      workspaceKind: 'worktree',
+      terminalId: 'term-1',
+      command,
+      env: {}
+    })
+    assert.equal(decision.kind, 'continue')
+    assert.equal(decision.event.command, `${command} --settings '${bundledSettings}'`)
+  } finally {
+    await worker.deactivate()
+  }
 })

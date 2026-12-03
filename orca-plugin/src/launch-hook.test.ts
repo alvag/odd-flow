@@ -3,9 +3,11 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { commandWithWorkerEngramDisabled, type LaunchEvent, type LaunchHookOptions } from './launch-hook.ts'
 
 const WORKSPACE_ID = 'ws-1::/tmp/workspace-a'
+const BUNDLED_CLAUDE_SETTINGS = fileURLToPath(new URL('../claude-worker-settings.json', import.meta.url))
 
 function launchEvent(overrides: Partial<LaunchEvent> = {}): LaunchEvent {
   return {
@@ -44,7 +46,6 @@ function baseOptions(overrides: Partial<LaunchHookOptions> = {}): LaunchHookOpti
     isolatedEnv: () => ({ PATH: '/usr/bin', ORCA_ENVIRONMENT: 'remote', ORCA_PAIRING_CODE: 'secret' }),
     resolveOrca: async () => '/fake/orca',
     runExecutable: async () => workerListOk([]),
-    getScript: async () => ({ error: 'no script' }),
     env: {},
     home: '/nonexistent-home',
     platform: 'darwin',
@@ -126,17 +127,10 @@ test('main-session Claude and Codex launches return undefined when no starting d
   assert.equal(wrongWorkspaceCodex, undefined)
 })
 
-test('matches provider/model agent strings and rejects prefix lookalikes without calling worker-show', async (t) => {
-  const dir = await tempDir(t)
-  const scriptPath = join(dir, 'profile.py')
-  const settingsPath = join(dir, 'claude-worker-settings.json')
-  await writeFile(scriptPath, '')
-  await writeFile(settingsPath, '{}')
-
+test('matches provider/model agent strings and rejects prefix lookalikes without calling worker-show', async () => {
   const claudeResult = await commandWithWorkerEngramDisabled(
     launchEvent({ agent: 'claude', command: 'claude --model opus', workspaceId: WORKSPACE_ID }),
     baseOptions({
-      getScript: async () => ({ path: scriptPath, source: 'profileScript setting' }),
       runExecutable: async (_exe, argv) => {
         assert.equal(argv[1], 'worker-list')
         return workerListOk([
@@ -145,7 +139,7 @@ test('matches provider/model agent strings and rejects prefix lookalikes without
       }
     })
   )
-  assert.equal(claudeResult, `claude --model opus --settings '${settingsPath}'`)
+  assert.equal(claudeResult, `claude --model opus --settings '${BUNDLED_CLAUDE_SETTINGS}'`)
 
   const codexResult = await commandWithWorkerEngramDisabled(
     launchEvent({ agent: 'codex', command: 'codex -m gpt-5.5', workspaceId: WORKSPACE_ID }),
@@ -309,16 +303,14 @@ test('starting Claude worker appends single-quoted --settings path on POSIX incl
   const root = await tempDir(t)
   const dir = join(root, "odd flow's dir")
   await mkdir(dir, { recursive: true })
-  const scriptPath = join(dir, 'profile.py')
   const settingsPath = join(dir, 'claude-worker-settings.json')
-  await writeFile(scriptPath, '')
   await writeFile(settingsPath, '{}')
 
   const result = await commandWithWorkerEngramDisabled(
     launchEvent({ agent: 'claude', command: 'claude --model opus', terminalId: 'term-9' }),
     baseOptions({
       platform: 'darwin',
-      getScript: async () => ({ path: scriptPath, source: 'profileScript setting' }),
+      claudeSettingsPath: settingsPath,
       runExecutable: async () => workerListOk([
         { dispatchId: 'd1', state: 'starting', agent: 'claude', workspace: WORKSPACE_ID, terminal: null }
       ])
@@ -338,7 +330,7 @@ test('starting Claude worker on Windows double-quotes safe paths and fails open 
     launchEvent({ agent: 'claude', command: 'claude', terminalId: 'term-1' }),
     baseOptions({
       platform: 'win32',
-      getScript: async () => ({ path: 'C:\\Users\\max dev\\scripts\\profile.py', source: 'profileScript setting' }),
+      claudeSettingsPath: 'C:\\Users\\max dev\\scripts\\claude-worker-settings.json',
       isFile: async (p) => p === 'C:\\Users\\max dev\\scripts\\claude-worker-settings.json',
       runExecutable: startingClaude
     })
@@ -346,51 +338,47 @@ test('starting Claude worker on Windows double-quotes safe paths and fails open 
   assert.equal(safe, 'claude --settings "C:\\Users\\max dev\\scripts\\claude-worker-settings.json"')
 
   for (const bad of [
-    'C:\\Users\\max$dev\\scripts\\profile.py',
-    'C:\\Users\\max"dev\\scripts\\profile.py',
-    'C:\\Users\\max`dev\\scripts\\profile.py',
-    'C:\\Users\\max%TEMP%\\scripts\\profile.py',
-    'C:\\Users\\max!dev\\scripts\\profile.py',
-    'C:\\Users\\max\ndev\\scripts\\profile.py'
+    'C:\\Users\\max$dev\\scripts\\claude-worker-settings.json',
+    'C:\\Users\\max"dev\\scripts\\claude-worker-settings.json',
+    'C:\\Users\\max`dev\\scripts\\claude-worker-settings.json',
+    'C:\\Users\\max%TEMP%\\scripts\\claude-worker-settings.json',
+    'C:\\Users\\max!dev\\scripts\\claude-worker-settings.json',
+    'C:\\Users\\max\ndev\\scripts\\claude-worker-settings.json'
   ]) {
+    const logs: string[] = []
     const rejected = await commandWithWorkerEngramDisabled(
       launchEvent({ agent: 'claude', command: 'claude', terminalId: 'term-1' }),
       baseOptions({
         platform: 'win32',
-        getScript: async () => ({ path: bad, source: 'profileScript setting' }),
+        claudeSettingsPath: bad,
         isFile: async () => true,
+        log: (msg) => logs.push(msg),
         runExecutable: startingClaude
       })
     )
     assert.equal(rejected, undefined, `should reject unsafe Windows path: ${bad}`)
+    assert.deepEqual(logs, ['agent.launch.before: skipped Claude --settings (unsafe settings path)'])
   }
 })
 
-test('starting Claude worker fails open when profileScript errors or claude-worker-settings.json is missing', async (t) => {
+test('starting Claude worker fails open and logs a static diagnostic when claude-worker-settings.json is missing', async (t) => {
   const dir = await tempDir(t)
-  const scriptPath = join(dir, 'profile.py')
-  await writeFile(scriptPath, '')
+  const missingPath = join(dir, 'claude-worker-settings.json')
+  const logs: string[] = []
   const startingClaude = async () => workerListOk([
     { dispatchId: 'd1', state: 'starting', agent: 'claude', workspace: WORKSPACE_ID, terminal: null }
   ])
 
-  const missingScript = await commandWithWorkerEngramDisabled(
-    launchEvent({ agent: 'claude', command: 'claude' }),
-    baseOptions({
-      getScript: async () => ({ error: 'not found' }),
-      runExecutable: startingClaude
-    })
-  )
-  assert.equal(missingScript, undefined)
-
   const missingSettings = await commandWithWorkerEngramDisabled(
     launchEvent({ agent: 'claude', command: 'claude' }),
     baseOptions({
-      getScript: async () => ({ path: scriptPath, source: 'profileScript setting' }),
+      claudeSettingsPath: missingPath,
+      log: (msg) => logs.push(msg),
       runExecutable: startingClaude
     })
   )
   assert.equal(missingSettings, undefined)
+  assert.deepEqual(logs, ['agent.launch.before: skipped Claude --settings (bundled claude-worker-settings.json not found)'])
 })
 
 test('starting Codex worker disables plugin only when config.toml is absent or has no mcp_servers.engram', async (t) => {

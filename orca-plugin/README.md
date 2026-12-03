@@ -262,9 +262,8 @@ row has not yet reported its agent, checks
 (within an 1800 ms total budget)—and rewrites the launch command so workers do
 not load Engram:
 
-- **Claude Code**: appends `--settings <claude-worker-settings.json>` (from the
-  same directory as the resolved `profile.py`) when `--settings` is not already
-  in the command.
+- **Claude Code**: appends `--settings <claude-worker-settings.json>` (bundled
+  with this plugin) when `--settings` is not already in the command.
 - **Codex**: appends `-c plugins.engram@engram.enabled=false`, and also appends
   `-c mcp_servers.engram.enabled=false` when `CODEX_HOME/config.toml` (or
   `~/.codex/config.toml`) or the workspace's `.codex/config.toml` defines
@@ -272,8 +271,10 @@ not load Engram:
 
 Main sessions (no matching `starting` dispatch), Antigravity, and other agents
 are left untouched. The hook fails open on any error or timeout, leaving the
-original command unchanged. Upgrading from an earlier plugin release asks for
-approval again because `agent.launch.before` is a new hook contribution.
+original command unchanged, and logs a diagnostic line if the bundled Claude
+settings file is missing or its path is unsafe. Upgrading from an earlier
+plugin release asks for approval again because `agent.launch.before` is a new
+hook contribution.
 
 ## Settings
 
