@@ -799,33 +799,51 @@ expect "missing home dir: clear stays a no-op" "no session binding for this sess
 
 # --- optional advise role ---
 AD="$T/advise"; mkdir -p "$AD"
-printf '%s\n' '{"default":"with-advise","profiles":{"with-advise":{"write":{"agent":"claude"},"advise":{"agent":"codex","model":"gpt-6.2-astra","effort":"high"}},"plain":{"write":{"agent":"claude"}}}}' > "$AD/profiles.json"
+printf '%s\n' '{"default":"with-advise","profiles":{"with-advise":{"write":{"agent":"claude"},"review":{"agent":"codex","model":"gpt-6.2-astra","effort":"high"},"advise":{"agent":"codex","model":"gpt-6.2-astra","effort":"high"}},"plain":{"write":{"agent":"claude"},"review":{"agent":"codex","model":"gpt-6.2-astra","effort":"high"}},"empty-advise":{"write":{"agent":"claude"},"advise":{}}}}' > "$AD/profiles.json"
 
 ARGS="resolve advise --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$AD"); ec=$?
 expect "advise configured: resolve --json returns configured true and entry" '"configured": true' "$out" 0 $ec
 expect "advise configured: resolve --json returns codex flags" '"flags": ["--agent", "codex", "--model", "gpt-6.2-astra", "--effort", "high"]' "$out" 0 $ec
-ARGS="resolve write --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$AD"); ec=$?
-expect "existing role reports configured true" '"configured": true' "$out" 0 $ec
+for base_role in write verify review review-risk review-second; do
+  ARGS="resolve $base_role --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$AD"); ec=$?
+  if [[ "$ec" == 0 && "$out" != *'"configured"'* ]]; then
+    pass=$((pass+1)); echo "PASS existing role omits configured key: $base_role"
+  else
+    fail=$((fail+1)); echo "FAIL existing role emitted configured key ($base_role): $out"
+  fi
+done
 ARGS="show"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$AD"); ec=$?
 expect "advise configured: show includes advise" "  advise -> codex / gpt-6.2-astra / effort high" "$out" 0 $ec
 ARGS="show --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$AD"); ec=$?
 expect "advise configured: show --json includes advise" '"advise": {"agent": "codex", "model": "gpt-6.2-astra", "effort": "high"}' "$out" 0 $ec
 
 ARGS="resolve advise --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$AD" ODD_PROFILE=plain); ec=$?
-expect "advise unset in profile: resolve --json exits 0 with configured false" '"configured": false' "$out" 0 $ec
-expect "advise unset in profile: no fallback, null agent/launch, empty flags" '"entry_role": null, "agent": null, "model": null, "effort": null, "flags": [], "notice": "profile: plain (env ODD_PROFILE) | advise -> unset (skip)", "launch": null, "terminal_command": null' "$out" 0 $ec
+expect "advise unset with review configured: resolve --json exits 0 with configured false" '"configured": false' "$out" 0 $ec
+expect "advise unset with review configured: no fallback to review, null agent/launch, empty flags" '"entry_role": null, "agent": null, "model": null, "effort": null, "flags": [], "notice": "profile: plain (env ODD_PROFILE) | advise -> unset (skip)", "launch": null, "terminal_command": null' "$out" 0 $ec
 ARGS="resolve advise"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$AD" ODD_PROFILE=plain); ec=$?
 expect "advise unset in profile: plain text prints only notice" "profile: plain (env ODD_PROFILE) | advise -> unset (skip)" "$out" 0 $ec exact
+line_count=$(env -i HOME="$HOME" USERPROFILE="$USERPROFILE" PATH="$PATH" ODD_FLOW_HOME="$AD" CLAUDE_CONFIG_DIR="$CLAUDE_CONFIG_DIR" CODEX_HOME="$CODEX_HOME" CLAUDE_CODE_SESSION_ID=s1 ODD_PROFILE=plain python3 -I "$P" resolve advise | wc -l | tr -d ' ')
+expect "advise unset in profile: plain text is exactly 1 line" "1" "$line_count" 0 0 exact
 ARGS="show"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$AD" ODD_PROFILE=plain); ec=$?
 if [[ "$ec" == 0 && "$out" != *advise* ]]; then pass=$((pass+1)); echo "PASS advise unset in profile: show omits advise"; else fail=$((fail+1)); echo "FAIL advise unset in profile: show included advise: $out"; fi
 ARGS="show --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$AD" ODD_PROFILE=plain); ec=$?
 if [[ "$ec" == 0 && "$out" != *advise* ]]; then pass=$((pass+1)); echo "PASS advise unset in profile: show --json omits advise"; else fail=$((fail+1)); echo "FAIL advise unset in profile: show --json included advise: $out"; fi
+
+ARGS="resolve advise --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$AD" ODD_PROFILE=empty-advise); ec=$?
+expect "advise empty object: configured true and entry_role advise" '"configured": true, "entry_role": "advise", "agent": "claude"' "$out" 0 $ec
+if [[ "$ec" == 0 && "$out" != *"(role not in profile)"* ]]; then
+  pass=$((pass+1)); echo "PASS advise empty object: notice omits (role not in profile)"
+else
+  fail=$((fail+1)); echo "FAIL advise empty object: notice included (role not in profile): $out"
+fi
 
 ARGS="resolve advise --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$M"); ec=$?
 expect "advise with no profile: resolve --json exits 0 with configured false" '"configured": false' "$out" 0 $ec
 expect "advise with no profile: no fallback, null agent/launch, empty flags" '"entry_role": null, "agent": null, "model": null, "effort": null, "flags": [], "notice": "profile: none (none) | advise -> unset (skip)", "launch": null, "terminal_command": null' "$out" 0 $ec
 ARGS="resolve advise"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$M"); ec=$?
 expect "advise with no profile: plain text prints only notice" "profile: none (none) | advise -> unset (skip)" "$out" 0 $ec exact
+line_count=$(env -i HOME="$HOME" USERPROFILE="$USERPROFILE" PATH="$PATH" ODD_FLOW_HOME="$M" CLAUDE_CONFIG_DIR="$CLAUDE_CONFIG_DIR" CODEX_HOME="$CODEX_HOME" CLAUDE_CODE_SESSION_ID=s1 python3 -I "$P" resolve advise | wc -l | tr -d ' ')
+expect "advise with no profile: plain text is exactly 1 line" "1" "$line_count" 0 0 exact
 
 printf '%s\n' '{"profiles":{"bad-advise":{"advise":{"effort":"high"}}}}' > "$AD/profiles.json"
 ARGS="list"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$AD"); ec=$?

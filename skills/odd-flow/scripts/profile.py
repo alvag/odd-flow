@@ -432,6 +432,7 @@ def resolve_role(doc, role, *, selection=None):
         return result
     if entry is None and role.startswith("review-"):
         entry, entry_role = roles.get("review"), "review"
+    from_profile = entry is not None
     entry = dict(entry or {})
     agent = entry.get("agent") or current_agent()
     if not agent:
@@ -443,7 +444,6 @@ def resolve_role(doc, role, *, selection=None):
         flags += ["--model", entry["model"]]
         if entry.get("effort"):
             flags += ["--effort", entry["effort"]]
-    from_profile = bool(entry)
     chat = orca_chat()
     command = None if chat else terminal_command(
         agent, entry.get("model"), entry.get("effort") if entry.get("model") else None
@@ -468,7 +468,7 @@ def resolve_role(doc, role, *, selection=None):
         "role": role,
         "profile": name,
         "profile_source": source,
-        "configured": True,
+        **({"configured": True} if role in OPTIONAL_ROLES else {}),
         "entry_role": entry_role if from_profile else None,
         "agent": agent,
         "model": entry.get("model"),

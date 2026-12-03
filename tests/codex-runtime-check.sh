@@ -69,6 +69,7 @@ for rt in claude codex; do
   o2='"Please carry out this task from my Orca coordinator by following the brief I pasted below.\n\nx"'
   check "orca2 worker first prompt [$rt]" '[ "$(run_ps w9 "$o2" "$rt" "$@")" = "$worker_line" ]'
   check "worker line persists [$rt]" '[ "$(run_ps w9 "\"hello\"" "$rt" "$@")" = "$worker_line" ]'
+  check "advise role marks worker [$rt]" '[ "$(run_ps a9 "\"# Role: advise\"" "$rt" "$@")" = "$worker_line" ]'
   run_ps p9 '"hello"' "$rt" "$@" >/dev/null
   check "parent stays coordinator [$rt]" '[[ "$(run_ps p9 "\"# Role: write\"" "$rt" "$@")" == "odd-flow mode: full-delegation"* ]]'
   check "role must be whole first line [$rt]" '[[ "$(run_ps x9 "\"# Role: write extra\"" "$rt" "$@")" == "odd-flow mode: full-delegation"* ]]'
@@ -211,40 +212,44 @@ plugin = (root / "orca-plugin/src/prompt-hook.ts").as_uri()
 for runtime in ("claude", "codex", "antigravity"):
     state = scratch / f"cross-side-{runtime}"
     data = state / "hook-data"
-    dispatch = subprocess.run(
-        ["node", "--input-type=module", "-e", r"""
-            const { promptWithWorkerMarker, windowsTokenDirectoryChecker } = await import(process.argv[1]);
-            if (process.platform === 'win32') windowsTokenDirectoryChecker.start();
-            try {
-                process.stdout.write(await promptWithWorkerMarker({
-                    inputKind: 'orchestration', prompt: 'Task\n\n# Role: write'
-                }, { stateDir: process.argv[2] }));
-            } finally {
-                await windowsTokenDirectoryChecker.stop();
-            }
-        """, plugin, str(state)],
-        check=True, capture_output=True, text=True,
-    ).stdout
-    marker_line = dispatch.rstrip().splitlines()[-1]
-    token = marker_line.split()[-1]
-    record = state / "worker-tokens" / hashlib.sha256(token.encode("ascii")).hexdigest()
-    assert record.is_file(), runtime
+    for role in ("write", "advise"):
+        dispatch = subprocess.run(
+            ["node", "--input-type=module", "-e", r"""
+                const { promptWithWorkerMarker, windowsTokenDirectoryChecker } = await import(process.argv[1]);
+                if (process.platform === 'win32') windowsTokenDirectoryChecker.start();
+                try {
+                    const out = await promptWithWorkerMarker({
+                        inputKind: 'orchestration', prompt: `Task\n\n# Role: ${process.argv[3]}`
+                    }, { stateDir: process.argv[2] });
+                    if (typeof out !== 'string') process.exit(2);
+                    process.stdout.write(out);
+                } finally {
+                    await windowsTokenDirectoryChecker.stop();
+                }
+            """, plugin, str(state), role],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        marker_line = dispatch.rstrip().splitlines()[-1]
+        assert marker_line.startswith(f"odd-flow-worker: {role} "), (runtime, role, marker_line)
+        token = marker_line.split()[-1]
+        record = state / "worker-tokens" / hashlib.sha256(token.encode("ascii")).hexdigest()
+        assert record.is_file(), (runtime, role)
 
-    for session, value, expected in (("first", dispatch, "worker"), ("second", marker_line, "parent")):
-        if runtime == "antigravity":
-            payload = {"conversationId": session, "invocationNum": 0, "lastUserInput": value}
-        else:
-            payload = {"session_id": session, "prompt": value}
-        args = [] if runtime == "claude" else ["--runtime", runtime]
-        subprocess.run(
-            [sys.executable, "-I", str(root / "scripts/prompt-submit.py"), *args],
-            env=dict(os.environ, ODD_FLOW_STATE_DIR=str(state), PLUGIN_DATA=str(data),
-                     CLAUDE_PLUGIN_DATA=str(data)),
-            input=json.dumps(payload), check=True, capture_output=True, text=True,
-        )
-        session_marker = data / "prompt-sessions" / hashlib.sha256(session.encode("ascii")).hexdigest()
-        assert session_marker.read_text() == expected, (runtime, session, expected)
-        assert not record.exists(), (runtime, session)
+        for session, value, expected in ((f"first-{role}", dispatch, "worker"), (f"second-{role}", marker_line, "parent")):
+            if runtime == "antigravity":
+                payload = {"conversationId": session, "invocationNum": 0, "lastUserInput": value}
+            else:
+                payload = {"session_id": session, "prompt": value}
+            args = [] if runtime == "claude" else ["--runtime", runtime]
+            subprocess.run(
+                [sys.executable, "-I", str(root / "scripts/prompt-submit.py"), *args],
+                env=dict(os.environ, ODD_FLOW_STATE_DIR=str(state), PLUGIN_DATA=str(data),
+                         CLAUDE_PLUGIN_DATA=str(data)),
+                input=json.dumps(payload), check=True, capture_output=True, text=True,
+            )
+            session_marker = data / "prompt-sessions" / hashlib.sha256(session.encode("ascii")).hexdigest()
+            assert session_marker.read_text() == expected, (runtime, role, session, expected)
+            assert not record.exists(), (runtime, role, session)
     print(f"ok plugin-issued token consumed once [{runtime}]")
 PYTHON
   cross_side_status=$?

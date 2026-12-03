@@ -23,7 +23,7 @@ Template: `assets/profiles.example.json`. The user may edit the file by hand; th
 
 - Roles: `explore`, `write`, `verify`, `review`, `refute`, plus optional `advise` (no fallback when absent; `resolve advise` exits 0 with `configured: false`). `review-<lens>` (`risk`, `resilience`, `readability`, `reliability`) overrides `review` per lens; `review-second` (dual review) falls back to `review`.
 - Every field is optional. `effort` requires `model`.
-- Missing base roles (or all base roles without a file) use the current session's agent and its default model (no `--model`/`--effort`).
+- Any non-optional role missing from the profile (or all when no file exists) uses the current session's agent with its own configured model (no `--model`/`--effort`); optional `advise` has no fallback.
 
 ## Orchestrator mode
 
@@ -74,8 +74,8 @@ In Claude Code the plugin skill is invoked as `/odd-flow:odd-flow <command>`; if
 
 ## Creating a profile
 
-1. Run `profile.py discover --json`. Use only reported agents/models; flag `verified: false` models as suggestions. Agents without listed models use their default (omit `model`/`effort`).
-2. Ask one question per role in order (`explore`, `write`, `verify`, `review`, `refute`), listing discovered agent/model/effort options with one recommended: `explore` fast/low-cost (low/medium effort); `write` capable mid-cost (medium); `verify`, `review`, `refute` strongest (high). Prefer `verify` on a different agent than `write`. Offer `advise`, `review-<lens>`, and `review-second` only if asked; recommend `review-second` on a different agent or model than `review`.
+1. Run `profile.py discover --json`. Use only reported agents and models; flag `verified: false` models as suggestions. Agents without listed models use their own configured model (omit `model`/`effort`).
+2. Ask one question per role in order (`explore`, `write`, `verify`, `review`, `refute`), listing discovered agent/model/effort options with one recommended: `explore` fast/low-cost (low/medium effort); `write` capable mid-cost (medium); `verify`, `review`, `refute` strongest (high). Prefer a `verify` agent that differs from `write`, so the verifier is independent. Offer `advise`, `review-<lens>`, and `review-second` only if asked; recommend `review-second` on a different agent or model than `review`.
 3. Never write a model the discovery did not list without saying it is unverified. Before saving, show the accepted roles in one table.
 4. Write the accepted roles with the file tool to a scratch file outside the worktree, as a JSON object of role -> `{ "agent", "model", "effort" }`.
 5. Run `profile.py save B --roles-file <file>` (dry run) and show the diff. If the profile exists, ask before adding `--replace`.

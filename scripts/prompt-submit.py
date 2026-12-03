@@ -29,7 +29,7 @@ ORCA_WORKER_PREFIXES = (
     "You are working inside Orca, a multi-agent IDE.",
     "Please carry out this task from my Orca coordinator by following the brief I pasted below.",
 )
-WORKER_ROLES = r"(explore|write|verify|review|refute)"
+WORKER_ROLES = r"(explore|write|verify|review|refute|advise)"
 WORKER_ROLE = re.compile(rf"# Role: {WORKER_ROLES}", re.IGNORECASE | re.ASCII)
 WORKER_MARKER = re.compile(rf"odd-flow-worker: {WORKER_ROLES} ((?-i:[0-9a-f]{{32}}))", re.IGNORECASE | re.ASCII)
 PASTED_CONTENT_CLOSE = re.compile(r'</pasted_content id=(?:"[A-Za-z0-9_-]+"|[A-Za-z0-9_-]+)>')
