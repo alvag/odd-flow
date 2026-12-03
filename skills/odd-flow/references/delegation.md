@@ -43,7 +43,7 @@ In both modes, only the parent may write a file outside the workspace: the user 
 - `Spec: odd/tasks/<feature>.md, T<n>, S<a>-S<b>` and "read until `## Log`", or the user's request verbatim when there is no document.
 - `## Allowed edit surfaces` (writers), `## Skills to load before work` with exact `SKILL.md` paths that match the task, `## Verification` with exact commands, optional `## Known environmental failures`.
 - The test-first policy and runner.
-- For `verify`, pin and pass `Base commit` (writer's start commit, or `HEAD` if committed since) and `Candidate commit` before launch: verify writer-reported paths against its surface and `git status`, stage only those paths (including adds/deletions) from base in a temporary index, and run `git commit-tree` for an unreferenced commit without touching the real index or branch.
+- For `verify`, pin and pass `Base commit` (writer's start commit, or `HEAD` if the parent committed in between) and `Candidate commit` before launch: verify writer-reported paths against its surface and `git status`, stage only those paths (including adds/deletions) from base in a temporary index, and run `git commit-tree` for an unreferenced commit without touching the real index or branch.
 
 ## Correction bounds
 

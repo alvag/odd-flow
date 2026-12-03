@@ -432,7 +432,7 @@ def resolve_role(doc, role, *, selection=None):
         return result
     if entry is None and role.startswith("review-"):
         entry, entry_role = roles.get("review"), "review"
-    from_profile = entry is not None
+    from_profile = (entry is not None) if role in OPTIONAL_ROLES else bool(entry)
     entry = dict(entry or {})
     agent = entry.get("agent") or current_agent()
     if not agent:

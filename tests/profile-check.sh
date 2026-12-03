@@ -799,7 +799,7 @@ expect "missing home dir: clear stays a no-op" "no session binding for this sess
 
 # --- optional advise role ---
 AD="$T/advise"; mkdir -p "$AD"
-printf '%s\n' '{"default":"with-advise","profiles":{"with-advise":{"write":{"agent":"claude"},"review":{"agent":"codex","model":"gpt-6.2-astra","effort":"high"},"advise":{"agent":"codex","model":"gpt-6.2-astra","effort":"high"}},"plain":{"write":{"agent":"claude"},"review":{"agent":"codex","model":"gpt-6.2-astra","effort":"high"}},"empty-advise":{"write":{"agent":"claude"},"advise":{}}}}' > "$AD/profiles.json"
+printf '%s\n' '{"default":"with-advise","profiles":{"with-advise":{"write":{"agent":"claude"},"review":{"agent":"codex","model":"gpt-6.2-astra","effort":"high"},"advise":{"agent":"codex","model":"gpt-6.2-astra","effort":"high"}},"plain":{"write":{"agent":"claude"},"review":{"agent":"codex","model":"gpt-6.2-astra","effort":"high"}},"empty-entries":{"write":{},"review":{},"advise":{}}}}' > "$AD/profiles.json"
 
 ARGS="resolve advise --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$AD"); ec=$?
 expect "advise configured: resolve --json returns configured true and entry" '"configured": true' "$out" 0 $ec
@@ -829,12 +829,26 @@ if [[ "$ec" == 0 && "$out" != *advise* ]]; then pass=$((pass+1)); echo "PASS adv
 ARGS="show --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$AD" ODD_PROFILE=plain); ec=$?
 if [[ "$ec" == 0 && "$out" != *advise* ]]; then pass=$((pass+1)); echo "PASS advise unset in profile: show --json omits advise"; else fail=$((fail+1)); echo "FAIL advise unset in profile: show --json included advise: $out"; fi
 
-ARGS="resolve advise --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$AD" ODD_PROFILE=empty-advise); ec=$?
+ARGS="resolve advise --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$AD" ODD_PROFILE=empty-entries); ec=$?
 expect "advise empty object: configured true and entry_role advise" '"configured": true, "entry_role": "advise", "agent": "claude"' "$out" 0 $ec
 if [[ "$ec" == 0 && "$out" != *"(role not in profile)"* ]]; then
   pass=$((pass+1)); echo "PASS advise empty object: notice omits (role not in profile)"
 else
   fail=$((fail+1)); echo "FAIL advise empty object: notice included (role not in profile): $out"
+fi
+for base_role in write review; do
+  ARGS="resolve $base_role --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$AD" ODD_PROFILE=empty-entries); ec=$?
+  expect "$base_role empty object: entry_role null" '"entry_role": null, "agent": "claude"' "$out" 0 $ec
+  expect "$base_role empty object: resolve notice keeps (role not in profile)" "(role not in profile)" "$out" 0 $ec
+done
+ARGS="show"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$AD" ODD_PROFILE=empty-entries); ec=$?
+expect "write empty object: show keeps (role not in profile)" "  write -> claude / agent default model (role not in profile)" "$out" 0 $ec
+expect "review empty object: show keeps (role not in profile)" "  review -> claude / agent default model (role not in profile)" "$out" 0 $ec
+expect "advise empty object: show omits (role not in profile)" "  advise -> claude / agent default model" "$out" 0 $ec
+if [[ "$ec" == 0 && "$out" != *"advise -> claude / agent default model (role not in profile)"* ]]; then
+  pass=$((pass+1)); echo "PASS advise empty object: show omits (role not in profile) suffix"
+else
+  fail=$((fail+1)); echo "FAIL advise empty object: show included (role not in profile): $out"
 fi
 
 ARGS="resolve advise --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$M"); ec=$?

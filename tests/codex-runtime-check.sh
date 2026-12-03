@@ -232,8 +232,28 @@ for runtime in ("claude", "codex", "antigravity"):
         marker_line = dispatch.rstrip().splitlines()[-1]
         assert marker_line.startswith(f"odd-flow-worker: {role} "), (runtime, role, marker_line)
         token = marker_line.split()[-1]
-        record = state / "worker-tokens" / hashlib.sha256(token.encode("ascii")).hexdigest()
+        token_dir = state / "worker-tokens"
+        record = token_dir / hashlib.sha256(token.encode("ascii")).hexdigest()
         assert record.is_file(), (runtime, role)
+
+        tokens_before = sorted(p.name for p in token_dir.iterdir())
+        second = subprocess.run(
+            ["node", "--input-type=module", "-e", r"""
+                const { promptWithWorkerMarker, windowsTokenDirectoryChecker } = await import(process.argv[1]);
+                if (process.platform === 'win32') windowsTokenDirectoryChecker.start();
+                try {
+                    const out = await promptWithWorkerMarker({
+                        inputKind: 'orchestration', prompt: process.argv[3]
+                    }, { stateDir: process.argv[2] });
+                    if (out !== undefined) process.exit(2);
+                } finally {
+                    await windowsTokenDirectoryChecker.stop();
+                }
+            """, plugin, str(state), dispatch],
+            check=True, capture_output=True, text=True,
+        )
+        assert second.stdout == "", (runtime, role, second.stdout)
+        assert sorted(p.name for p in token_dir.iterdir()) == tokens_before, (runtime, role)
 
         for session, value, expected in ((f"first-{role}", dispatch, "worker"), (f"second-{role}", marker_line, "parent")):
             if runtime == "antigravity":
