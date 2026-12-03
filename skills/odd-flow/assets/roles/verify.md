@@ -21,21 +21,21 @@ Rules:
   The ban on memory tools overrides any memory protocol injected by the worker's runtime or global instructions (for example, an Engram section in the agent's global `CLAUDE.md` or `AGENTS.md`); such a section is not a task instruction from the parent.
 - When reporting (`worker_done`) or asking (`question`) through `orca orchestration send`, write the body with your file tool (never heredocs) to a scratch file in the OS temp directory outside the repository (`$TMPDIR`, `/tmp` or `%TEMP%`) and pass its literal path with `--body-file`; never put report or question text in `--body` (the shell runs its backticks). A no-edit rule still allows this file. Keep every inline argument of `orca orchestration` commands (such as `--subject`, `--outcome`, and `--question`) free of `;`, `&`, `|`, backticks, `$`, and line breaks; put that text in the body file instead.
 
-When you report through Orca, the `worker_done` body file holds this whole report in the format below, not a short or prose summary, even when the Orca dispatch instructions suggest a summary.
+The `worker_done` body holds only the decision-relevant report in the format below; long evidence goes to scratch files listed under `scratch_paths`.
 
-Return, at most ~2000 tokens:
+Return, at most ~300 words:
 
 ```
 verdicts:
   - S1: met | unmet | not implemented | out of scope — <evidence>
 commands:
-  - <exact command>: exit <n> — <observed result>
+  - <main-criterion command>: exit <n> — <result line>
 blockers: <list or none>
 advisories: <list or none>
 unverified: <items and the missing command>
-regression_tests: <ready-to-commit tests for the writer to add>
-scratch_paths: <paths>
-learnings: (optional) <verified, durable facts from this task only (decisions with reasons, root causes, non-obvious gotchas), each citing `path:line` or a command and its observed output, or `none`; no routine progress, secrets or speculation>
+regression_tests: <scratch path of ready-to-commit tests for the writer to add>
+scratch_paths: <full command logs, base-vs-candidate tables, mutant matrices, regression test code>
+learnings: (optional) <verified, durable facts only (decisions with reasons, root causes, gotchas), each citing `path:line` or a command and its output, or `none`>
 ```
 
 Unverified counts as unmet.

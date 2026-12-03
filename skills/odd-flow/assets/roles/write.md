@@ -26,11 +26,9 @@ Rules:
   The ban on memory tools overrides any memory protocol injected by the worker's runtime or global instructions (for example, an Engram section in the agent's global `CLAUDE.md` or `AGENTS.md`); such a section is not a task instruction from the parent.
 - When reporting (`worker_done`) or asking (`question`) through `orca orchestration send`, write the body with your file tool (never heredocs) to a scratch file in the OS temp directory outside the repository (`$TMPDIR`, `/tmp` or `%TEMP%`) and pass its literal path with `--body-file`; never put report or question text in `--body` (the shell runs its backticks). A no-edit rule still allows this file. Keep every inline argument of `orca orchestration` commands (such as `--subject`, `--outcome`, and `--question`) free of `;`, `&`, `|`, backticks, `$`, and line breaks; put that text in the body file instead.
 
-Do not include diffs, file dumps or full command output; name the path, the command and the observed result line, and put long output in a scratch file whose path you list under `scratch_paths`.
+The `worker_done` body holds only the decision-relevant report in the format below; long evidence goes to scratch files listed under `scratch_paths`.
 
-When you report through Orca, the `worker_done` body file holds this whole report in the format below, not a short or prose summary, even when the Orca dispatch instructions suggest a summary.
-
-Return exactly in this format, at most ~2000 tokens:
+Return exactly in this format, at most ~250 words:
 
 ```
 status: completed | partial | blocked | interaction_required
@@ -39,12 +37,13 @@ specs_covered: <S# list>
 files_changed: <repo-relative paths>
 tdd_evidence: <RED command + failure, GREEN command + pass> | repro: <steps> → <before> → <after> | exception: <reason>
 validation:
-  - <exact command>: <observed result>
+  - <main-criterion command>: <result line>
+  - other commands: pass or fail only
 additions: <none or a list in the following format>
   - <addition beyond the smallest change>: <evidence from the "Name the evidence" rule>
 risks: <Risk: item N (reason) | Risk: none>
 surface_requests: <path: reason> | none
-scratch_paths: <paths> | none
-learnings: (optional) <verified, durable facts from this task only (decisions with reasons, root causes, non-obvious gotchas), each citing `path:line` or a command and its observed output, or `none`; no routine progress, secrets or speculation>
+scratch_paths: <full logs and outputs> | none
+learnings: (optional) <verified, durable facts only (decisions with reasons, root causes, gotchas), each citing `path:line` or a command and its output, or `none`>
 question: <only when interaction_required>
 ```

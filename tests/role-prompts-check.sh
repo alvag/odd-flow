@@ -74,18 +74,30 @@ need "$roles/write.md" 'Do not compress or split code to look small'
 need "$roles/write.md" 'Do not comment on self-explanatory code or narrate the change'
 need "$roles/write.md" 'before, this did X; now it does Y'
 need "$roles/write.md" 'read your diff and remove what has no reason'
-need "$roles/write.md" 'Return exactly in this format, at most ~2000 tokens:'
-need "$roles/write.md" 'Do not include diffs, file dumps or full command output; name the path, the command and the observed result line, and put long output in a scratch file whose path you list under `scratch_paths`.'
+need "$roles/write.md" '- <main-criterion command>: <result line>'
 need "$roles/write.md" '- <addition beyond the smallest change>: <evidence from the "Name the evidence" rule>'
 
 need "$root/skills/odd-flow/references/mode-organic.md" 'GREEN with the minimum change'
 need "$root/skills/odd-flow/references/odd-protocol.md" 'A reported bug is reproduced before it is fixed or declared working'
 need "$root/skills/odd-flow/references/commit.md" 'every testable change it carries has observed local proof'
 
-report_body='When you report through Orca, the `worker_done` body file holds this whole report in the format below, not a short or prose summary, even when the Orca dispatch instructions suggest a summary.'
+report_body='The `worker_done` body holds only the decision-relevant report in the format below; long evidence goes to scratch files listed under `scratch_paths`.'
 for role in explore write verify review refute; do
     need "$roles/$role.md" "$report_body"
+    grep -qF -- 'holds this whole report' "$roles/$role.md" && fail "$role.md: old whole-report paragraph"
+    grep -qF -- 'tokens:' "$roles/$role.md" && fail "$role.md: token budget replaced by word budget"
 done
+need "$roles/explore.md" 'Return, at most ~300 words:'
+need "$roles/write.md" 'Return exactly in this format, at most ~250 words:'
+need "$roles/verify.md" 'Return, at most ~300 words:'
+need "$roles/review.md" 'Return JSON only, at most ~300 words:'
+need "$roles/refute.md" 'Return JSON only, at most ~200 words:'
+need "$roles/explore.md" 'scratch_paths: <long tables or lists, or none>'
+need "$roles/write.md" 'scratch_paths: <full logs and outputs> | none'
+need "$roles/verify.md" 'scratch_paths: <full command logs, base-vs-candidate tables, mutant matrices, regression test code>'
+need "$roles/verify.md" '- <main-criterion command>: exit <n> — <result line>'
+need "$roles/review.md" '"scratch_paths": ["..."]'
+need "$roles/refute.md" '"scratch_paths": ["..."]'
 
 need "$delegation" 'Spot check: before accepting a worker result, re-run the reported command that proves the main acceptance criterion (the RED-to-GREEN test when the writer worked test-first).'
 need "$delegation" 'If the worker did not report that command, run it yourself from the spec'"'"'s `## Verification` and say in the close that the report left it out.'

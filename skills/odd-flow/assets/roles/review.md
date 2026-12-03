@@ -19,9 +19,9 @@ Lens focus:
 
 Severity: `BLOCKER | CRITICAL | WARNING | SUGGESTION`.
 
-When you report through Orca, the `worker_done` body file holds this whole report in the format below, not a short or prose summary, even when the Orca dispatch instructions suggest a summary.
+The `worker_done` body holds only the decision-relevant report in the format below; long evidence goes to scratch files listed under `scratch_paths`.
 
-Return JSON only:
+Return JSON only, at most ~300 words:
 
 ```json
 {
@@ -38,7 +38,8 @@ Return JSON only:
       "causal_disposition": "introduced | behavior-activated | worsened | pre-existing | base-only | unknown"
     }
   ],
-  "evidence": ["what you checked, also when there are no findings"]
+  "evidence": ["brief summary of what you checked, also when there are no findings"],
+  "scratch_paths": ["..."]
 }
 ```
 

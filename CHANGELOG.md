@@ -33,6 +33,7 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Changed
 
+- Worker reports keep the main session's context small (#170): the five role prompts replace the "whole report" paragraph and the `~2000 tokens` cap with a per-role word budget (explore 300, write 250, verify 300, review 300, refute 200). The `worker_done` body holds the verdict, blockers, risks and the one command that proves the main criterion with its result line; tables, mutant matrices, per-case results and logs go to scratch files listed under `scratch_paths`, which `review` and `refute` now report too. `tests/role-prompts-check.sh` pins the budgets and the shortened rule; no hook enforces them.
 - The feature-document Engram mirror (`odd/<feature>/tasks`) is now saved only at close and when work stops unfinished (handoff or blocked), not at every task transition or plan change; resume still reads it and the file still wins. `references/memory.md` drops its "Conflicts after a save" section, which repeated the Engram server's own conflict instructions. (#36, #35)
 
 - Move role splicing and spec-role placement into scripts (#191): `skills/odd-flow/scripts/spec.py build` combines `# Role: <role>`, the role prompt, and a body file so `SKILL.md` loads only `assets/spec-template.md` on launch, and `skills/odd-flow/scripts/pane.py open --spec-file` resolves the role from the spec header before any Orca call.
