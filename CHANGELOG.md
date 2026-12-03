@@ -11,6 +11,8 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Added
 
+- Hook opt-out: `scripts/session-start.py`, `scripts/prompt-submit.py` and `scripts/pre-tool-use.py` exit 0 with no output under `PI_CODING_AGENT=true` or `ODD_FLOW_DISABLE=1` for Claude Code, Codex and Antigravity (`scripts/optout.py`).
+
 - Optional `advise` read-only consultation role (`skills/odd-flow/assets/roles/advise.md`, `profile.py`, `spec.py`, `pane.py`, `scripts/prompt-submit.py`, `orca-plugin/src/prompt-hook.ts`, `guards.md`, `delegation.md`, `odd-protocol.md`, `profiles.md`): `profile.py` validates `advise` in profiles and emits `configured` on `resolve advise --json` (returning `configured: false` with exit 0 and no fallback when absent) while leaving existing roles' `resolve --json` output unchanged; `spec.py build --role advise` builds advisor specs; `pane.py open` opens configured `advise` specs and exits 2 when unconfigured; `scripts/prompt-submit.py`, `orca-plugin/src/prompt-hook.ts`, and `guards.md` recognize `advise` workers and tokens; workflow triggers cover pre-writer plan check on large/high-risk tasks, real design forks, and stuck correction loops while keeping instruction text word-neutral.
 
 - ODD Flow Orca plugin `agent.launch.before` hook (#39, #19): disables Engram on Orca `worker-start` launches for Claude Code and Codex while leaving main sessions untouched. The hook fails open if Orca lookup or config detection fails or times out, so launches are never blocked. Antigravity CLI still has no per-session switch to disable Engram (#40).

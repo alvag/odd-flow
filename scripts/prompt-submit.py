@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import stat
 import subprocess
 import sys
@@ -368,7 +369,16 @@ def antigravity_main():
     return 0
 
 
+def opted_out():
+    try:
+        return runpy.run_path(str(Path(__file__).with_name("optout.py")))["is_disabled"]()
+    except OSError:
+        return False
+
+
 def main():
+    if opted_out():
+        return 0
     if ANTIGRAVITY:
         return antigravity_main()
     try:

@@ -310,7 +310,16 @@ def emit_context(context):
     }))
 
 
+def opted_out():
+    try:
+        return runpy.run_path(str(Path(__file__).with_name("optout.py")))["is_disabled"]()
+    except OSError:
+        return False
+
+
 def main():
+    if opted_out():
+        return 0
     payload = read_payload()
     source = payload.get("source") or "unknown"
     session_id = payload.get("conversationId" if ANTIGRAVITY else "session_id")
