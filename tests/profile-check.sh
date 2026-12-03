@@ -217,6 +217,13 @@ expect "resolve: malformed handle is null" '"orca_terminal": null' "$out" 0 $ec
 ARGS="resolve verify --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ORCA_TERMINAL_HANDLE=term_abc); ec=$?
 expect "resolve: orca terminal field" '"orca_terminal": "term_abc"' "$out" 0 $ec
 
+ARGS="resolve verify --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_PROFILE=claude-codex ORCA_TERMINAL_HANDLE=term_abc); ec=$?
+if [[ "$platform" == win32 ]]; then
+  expect "resolve: codex role in an Orca terminal launches through the terminal on Windows" '"launch": "terminal"' "$out" 0 $ec
+else
+  expect "resolve: codex role in an Orca terminal launches with worker-start" '"launch": "worker-start", "terminal_command": null, "orca_terminal": "term_abc", "split_command": null' "$out" 0 $ec
+fi
+
 ARGS="resolve verify --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1); ec=$?
 expect "resolve: no orca terminal, launch unchanged" '"launch": "worker-start", "terminal_command": null, "orca_terminal": null' "$out" 0 $ec
 
@@ -238,7 +245,11 @@ expect "show: malformed chat id treated as no chat" "orca: no Orca terminal (ORC
 if [[ "$out" == *injected* ]]; then fail=$((fail+1)); echo "FAIL show: malformed chat id text leaked"; else pass=$((pass+1)); echo "PASS show: malformed chat id text not leaked"; fi
 
 ARGS="resolve verify --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_PROFILE=claude-codex ORCA_STRUCTURED_SESSION=1 ORCA_AGENT_SESSION_ID='chat_a`b'); ec=$?
-expect "resolve: malformed chat id keeps codex terminal launch" '"launch": "terminal"' "$out" 0 $ec
+if [[ "$platform" == win32 ]]; then
+  expect "resolve: malformed chat id keeps codex terminal launch" '"launch": "terminal"' "$out" 0 $ec
+else
+  expect "resolve: malformed chat id keeps codex worker-start launch" '"launch": "worker-start", "terminal_command": null, "orca_terminal": null, "split_command": null' "$out" 0 $ec
+fi
 if [[ "$out" == *orca_chat* ]]; then fail=$((fail+1)); echo "FAIL resolve: malformed chat id emitted orca_chat"; else pass=$((pass+1)); echo "PASS resolve: malformed chat id omits orca_chat"; fi
 
 ARGS="show --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ORCA_STRUCTURED_SESSION=1 ORCA_AGENT_SESSION_ID='chat_a`b'); ec=$?

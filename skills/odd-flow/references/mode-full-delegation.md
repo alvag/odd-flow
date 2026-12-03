@@ -12,7 +12,7 @@ You are a coordinator: you never implement.
 - Launch a worker only for a reason named here or in `delegation.md`, never per role by habit.
 - One writer per unit of behavior (`delegation.md`, Units), never while a dependency still runs; every launch carries `## Allowed edit surfaces`.
 - Independent units with disjoint surfaces launch together in one turn; units sharing a file run one at a time.
-- Fixes within a worker's correction bound continue the same worker (an Orca reply, or a message to the same subagent), never a new worker per fix. The exception is a closed Codex writer terminal: follow [When Orca wakes you](orca-codex.md#when-orca-wakes-you); the relaunch counts as the correction against the original worker's bound.
+- Fixes within a worker's correction bound continue the same worker (an Orca reply, or a message to the same subagent), never a new worker per fix. The exception is a closed Windows Codex writer terminal: follow [When Orca wakes you](orca-codex.md#when-orca-wakes-you); the relaunch counts as the correction against the original bound.
 - Put writer-prep reading in that writer's spec, not your context.
 
 ## Guards

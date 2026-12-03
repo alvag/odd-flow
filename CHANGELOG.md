@@ -33,6 +33,8 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Changed
 
+- macOS and Linux Codex workers now launch natively with `worker-start --agent codex` (#221, #142): `profile.py resolve` returns `launch: "worker-start"` with no `terminal_command` or `split_command` for Codex, `scripts/codex-worker.sh` is removed, and `references/orca-codex.md` keeps only the hooks menu, Limits and the Windows notes. Codex escalations follow the user's Codex approval config. Windows keeps `scripts/codex-worker.ps1`, which still passes `--approve-for-me`.
+
 - Worker reports keep the main session's context small (#170): the five role prompts replace the "whole report" paragraph and the `~2000 tokens` cap with a per-role word budget (explore 300, write 250, verify 300, review 300, refute 200). The `worker_done` body holds the verdict, blockers, risks and the one command that proves the main criterion with its result line; tables, mutant matrices, per-case results and logs go to scratch files listed under `scratch_paths`, which `review` and `refute` now report too. `tests/role-prompts-check.sh` pins the budgets and the shortened rule; no hook enforces them.
 - The feature-document Engram mirror (`odd/<feature>/tasks`) is now saved only at close and when work stops unfinished (handoff or blocked), not at every task transition or plan change; resume still reads it and the file still wins. `references/memory.md` drops its "Conflicts after a save" section, which repeated the Engram server's own conflict instructions. (#36, #35)
 

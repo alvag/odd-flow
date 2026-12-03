@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
-# Behavioral checks for the Codex worker launch path: scripts/codex-worker.sh, its
-# PowerShell twin codex-worker.ps1, and the launch fields of `profile.py resolve`.
-# A fake `codex` on PATH records its argv.
+# Behavioral checks for the Codex worker launch path: the launch fields of `profile.py resolve`
+# and the Windows launcher codex-worker.ps1. A fake `codex` on PATH records its argv.
 set -u
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-L="$ROOT/skills/odd-flow/scripts/codex-worker.sh"
 P="$ROOT/skills/odd-flow/scripts/profile.py"
 PLATFORM=$(python3 -I -c 'import sys; print(sys.platform)')
 # Git Bash passes a path containing a quote to native programs unconverted, so a
@@ -22,97 +20,6 @@ refute() { # name, unexpected substring, actual
   else fail=$((fail+1)); echo "FAIL $1"; echo "  did not want: $2"; echo "  got: $3"; fi
 }
 
-mkdir -p "$T/bin"
-cat >"$T/bin/codex" <<'SH'
-#!/bin/sh
-if [ "$#" -eq 3 ] && [ "$1 $2 $3" = "mcp get engram" ]; then
-  config_home=${CODEX_HOME:-$HOME/.codex}
-  # A fixture supplies Codex's expected answer; the fake does not parse TOML.
-  [ -f "$config_home/config.toml" ] && [ "$(cat "$config_home/mcp-get-exit")" = 0 ]
-  exit "$?"
-fi
-printf '%s\n' "$@"
-exit "${CODEX_FAKE_EXIT:-0}"
-SH
-chmod +x "$T/bin/codex"
-ORCA_ENV=(ORCA_USER_DATA_PATH="/Users/u/Library/Application Support/orca" ORCA_WORKSPACE_ID="ws-1::/repo"
-  ORCA_WORKTREE_ID="ws-1::/repo" ORCA_PANE_KEY="tab-1:pane-1" ORCA_TERMINAL_HANDLE="term_1")
-launch() { env -i HOME="$T" PATH="$T/bin:/usr/bin:/bin" "$@" sh "$L" ${ARGS} 2>&1; }
-
-ARGS="gpt-6-luna medium"; out=$(launch "${ORCA_ENV[@]}"); ec=$?
-expect "sandbox override is passed" $'-c\nsandbox_workspace_write.network_access=true' "$out" 0 $ec
-expect "model is passed" $'-m\ngpt-6-luna' "$out" 0 $ec
-expect "effort is passed" $'-c\nmodel_reasoning_effort=medium' "$out" 0 $ec
-expect "Orca argv: --no-daemon first" $'\n--no-daemon\n' $'\n'"${out%%$'\n'*}"$'\n' 0 $ec
-expect "Orca argv: startup options kept" $'-c\ncheck_for_update_on_startup=false\n-c\ndisable_paste_burst=true\n-m' "$out" 0 $ec
-expect "path with spaces is forwarded as one TOML literal" "shell_environment_policy.set.ORCA_USER_DATA_PATH='/Users/u/Library/Application Support/orca'" "$out" 0 $ec
-expect "terminal handle is forwarded" "shell_environment_policy.set.ORCA_TERMINAL_HANDLE='term_1'" "$out" 0 $ec
-refute "no wider sandbox mode is set" "sandbox_mode" "$out"
-expect "workspace-write sandbox is passed before the config options" $'\n--sandbox\nworkspace-write\n-c\nshell_environment_policy.set.ORCA_USER_DATA_PATH=' "$out" 0 $ec
-want=$(printf '%s\n' --no-daemon --sandbox workspace-write \
-  -c "shell_environment_policy.set.ORCA_USER_DATA_PATH='/Users/u/Library/Application Support/orca'" \
-  -c "shell_environment_policy.set.ORCA_WORKSPACE_ID='ws-1::/repo'" \
-  -c "shell_environment_policy.set.ORCA_WORKTREE_ID='ws-1::/repo'" \
-  -c "shell_environment_policy.set.ORCA_PANE_KEY='tab-1:pane-1'" \
-  -c "shell_environment_policy.set.ORCA_TERMINAL_HANDLE='term_1'" \
-  -c check_for_update_on_startup=false -c disable_paste_burst=true \
-  -m gpt-6-luna -c model_reasoning_effort=medium -c sandbox_workspace_write.network_access=true \
-  -c plugins.engram@engram.enabled=false)
-expect "argv: pin once, existing order kept" "$want" "$out" 0 $ec exact
-
-mkdir -p "$T/empty-home" "$T/empty-codex"
-out=$(launch "${ORCA_ENV[@]}" HOME="$T/empty-home" CODEX_HOME="$T/empty-codex"); ec=$?
-expect "no Engram installed: Codex launches with the plugin override and no MCP override" "$want" "$out" 0 $ec exact
-
-mkdir -p "$T/configured-home/.codex" "$T/codex"
-printf '%s\n' '[mcp_servers.engram]' 'command = "engram"' >"$T/configured-home/.codex/config.toml"
-printf '%s\n' '[mcp_servers."engram"]' 'command = "engram"' >"$T/codex/config.toml"
-printf '0\n' >"$T/configured-home/.codex/mcp-get-exit"
-printf '0\n' >"$T/codex/mcp-get-exit"
-out=$(launch "${ORCA_ENV[@]}" HOME="$T/configured-home"); ec=$?
-expect "bare Engram table in default config: both overrides passed" "$want"$'\n-c\nmcp_servers.engram.enabled=false' "$out" 0 $ec exact
-out=$(launch "${ORCA_ENV[@]}" HOME="$T/empty-home" CODEX_HOME="$T/codex"); ec=$?
-expect "quoted Engram table in CODEX_HOME: both overrides passed" "$want"$'\n-c\nmcp_servers.engram.enabled=false' "$out" 0 $ec exact
-quoted_keys=$(printf '%s\n' "$out" | awk '/^-c$/ { getline; key = substr($0, 1, index($0, "=") - 1); if (index(key, "\"") || index(key, "\047")) print key }')
-expect "no -c key path contains a quote" "" "$quoted_keys" 0 "$ec" exact
-
-expect_mcp_lookup() { # name, lookup exit, config content (including line endings)
-  local out ec argv="$want"
-  printf '%s' "$3" >"$T/codex/config.toml"
-  printf '%s\n' "$2" >"$T/codex/mcp-get-exit"
-  if [[ "$2" == 0 ]]; then argv+=$'\n-c\nmcp_servers.engram.enabled=false'; fi
-  out=$(launch "${ORCA_ENV[@]}" HOME="$T/empty-home" CODEX_HOME="$T/codex"); ec=$?
-  expect "$1" "$argv" "$out" 0 "$ec" exact
-}
-expect_mcp_lookup "single-quoted Engram table: both overrides passed" 0 $'[mcp_servers.\'engram\']\ncommand = "engram"\n'
-expect_mcp_lookup "inline Engram table: both overrides passed" 0 $'[mcp_servers]\nengram = { command = "engram" }\n'
-expect_mcp_lookup "root dotted Engram key: both overrides passed" 0 $'mcp_servers.engram.command = "engram"\n'
-expect_mcp_lookup "nested dotted Engram key: both overrides passed" 0 $'[mcp_servers]\nengram.command = "engram"\n'
-expect_mcp_lookup "Engram table with CRLF: both overrides passed" 0 $'[mcp_servers.engram]\r\ncommand = "engram"\r\n'
-expect_mcp_lookup "Engram header in a multiline string: no MCP override" 1 $'developer_instructions = """\n[mcp_servers.engram]\n"""\n'
-
-ARGS=""; out=$(launch "${ORCA_ENV[@]}"); ec=$?
-refute "no model: no -m flag" $'\n-m\n' "$out"
-expect "no model: still sandbox override" "sandbox_workspace_write.network_access=true" "$out" 0 $ec
-
-ARGS="gpt-6-luna"; out=$(launch "${ORCA_ENV[@]}"); ec=$?
-refute "model only: no effort flag" "model_reasoning_effort" "$out"
-
-ARGS="gpt-6-luna medium"; out=$(launch ORCA_USER_DATA_PATH=x ORCA_WORKSPACE_ID=x ORCA_WORKTREE_ID=x ORCA_PANE_KEY=x); ec=$?
-expect "outside an Orca terminal: refuse" "ORCA_TERMINAL_HANDLE" "$out" 2 $ec
-
-ARGS="gpt-6-luna medium"; out=$(launch "${ORCA_ENV[@]}" ORCA_PANE_KEY="it's"); ec=$?
-expect "single quote in a value: refuse" "single quote" "$out" 2 $ec
-
-ARGS="gpt-6-luna medium extra"; out=$(launch "${ORCA_ENV[@]}"); ec=$?
-expect "too many arguments: refuse" "usage" "$out" 2 $ec
-
-out=$(env -i HOME="$T" PATH="$T/bin:/usr/bin:/bin" "${ORCA_ENV[@]}" sh "$L" "" high 2>&1); ec=$?
-expect "empty model: refuse, never take the effort as the model" "must not be empty" "$out" 2 $ec
-
-out=$(env -i HOME="$T" PATH="$T/bin:/usr/bin:/bin" "${ORCA_ENV[@]}" sh "$L" -- high 2>&1); ec=$?
-expect "option-like argument: refuse" "must not start with '-'" "$out" 2 $ec
-
 # profile.py resolve announces the launch path without changing existing fields.
 cat >"$T/profiles.json" <<'JSON'
 {"profiles": {"p": {
@@ -125,16 +32,21 @@ cat >"$T/profiles.json" <<'JSON'
 JSON
 resolve() { env -i HOME="$T" PATH="$PATH" ODD_FLOW_HOME="$T" CLAUDE_CODE_SESSION_ID=s1 ODD_PROFILE=p python3 -I "$P" resolve "$@" 2>&1; }
 
+launch_fields() { printf '%s\n' "$1" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d["launch"], d["terminal_command"], d["split_command"])'; }
 out=$(resolve explore --json); ec=$?
-expect "codex role: launch is terminal" '"launch": "terminal"' "$out" 0 $ec
 expect "codex role: flags unchanged" '"flags": ["--agent", "codex", "--model", "gpt-6-luna", "--effort", "medium"]' "$out" 0 $ec
-LNAME=codex-worker.sh; [[ "$PLATFORM" == win32 ]] && LNAME=codex-worker.ps1
-expect "codex role: terminal command runs the launcher with model and effort" "$LNAME' 'gpt-6-luna' 'medium'\"" "$out" 0 $ec
-same=$(printf '%s\n' "$out" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d.get("split_command") == d["terminal_command"])')
-expect "codex role: split command equals terminal command" "True" "$same" 0 $ec
-
-out=$(resolve write --json); ec=$?
-expect "codex role without model: launcher without arguments" "$LNAME'\"" "$out" 0 $ec
+if [[ "$PLATFORM" == win32 ]]; then
+  expect "codex role: launch is terminal" '"launch": "terminal"' "$out" 0 $ec
+  expect "codex role: terminal command runs the launcher with model and effort" "codex-worker.ps1' 'gpt-6-luna' 'medium'\"" "$out" 0 $ec
+  same=$(printf '%s\n' "$out" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d.get("split_command") == d["terminal_command"])')
+  expect "codex role: split command equals terminal command" "True" "$same" 0 $ec
+  out=$(resolve write --json); ec=$?
+  expect "codex role without model: launcher without arguments" "codex-worker.ps1'\"" "$out" 0 $ec
+else
+  expect "codex role: launches with worker-start and no terminal or split command" "worker-start None None" "$(launch_fields "$out")" 0 $ec exact
+  out=$(resolve write --json); ec=$?
+  expect "codex role without model: launches with worker-start and no terminal or split command" "worker-start None None" "$(launch_fields "$out")" 0 $ec exact
+fi
 
 out=$(resolve verify --json); ec=$?
 expect "claude role: launch is worker-start" '"launch": "worker-start"' "$out" 0 $ec
@@ -152,7 +64,11 @@ out=$(resolve refute --json); ec=$?
 expect "antigravity role without model: split command is agy" '"split_command": "agy"' "$out" 0 $ec
 
 out=$(resolve explore); ec=$?
-expect "text mode: names the terminal path" "launch: terminal" "$out" 0 $ec
+if [[ "$PLATFORM" == win32 ]]; then
+  expect "text mode: names the terminal path" "launch: terminal" "$out" 0 $ec
+else
+  refute "text mode: codex role names no terminal path" "launch:" "$out"
+fi
 out=$(resolve verify); ec=$?
 refute "text mode, claude role: output unchanged" "launch:" "$out"
 
@@ -194,8 +110,11 @@ out=$(forced win32 'profile.shell_quote("a\u2019b\u2018c").encode("unicode_escap
 expect "win32: typographic single quotes are doubled" "'a\u2019\u2019b\u2018\u2018c'" "$out" 0 $ec exact
 
 out=$(forced linux "$(field explore terminal_command)"); ec=$?
-expect "posix: codex terminal command runs sh, quoted for POSIX" \
-  "sh $(sh_quote "$(forced linux profile.CODEX_LAUNCHER)") 'gpt-6-luna' 'medium'" "$out" 0 $ec exact
+expect "posix: codex has no terminal command" "None" "$out" 0 $ec exact
+out=$(forced linux "$(field explore split_command)"); ec=$?
+expect "posix: codex has no split command" "None" "$out" 0 $ec exact
+out=$(forced linux "$(field explore launch)"); ec=$?
+expect "posix: codex launches with worker-start" "worker-start" "$out" 0 $ec exact
 out=$(forced linux "$(field verify split_command)"); ec=$?
 expect "posix: claude split command quotes the settings path for POSIX" \
   "claude --model 'claude-opus-5-5' --effort 'high' --settings $(sh_quote "$settings")" "$out" 0 $ec exact
@@ -221,20 +140,16 @@ for role in explore write refute verify review; do
   expect "win32: resolve $role refuses a model or effort with a double quote, backslash or whitespace" \
     "must not contain a double quote, a backslash or whitespace" "$out" 2 $ec
 done
-out=$(FORCED_HOME=$T/unsafe forced linux "$(field explore terminal_command)"); ec=$?
-expect "posix: codex terminal command still passes a double quote and whitespace" \
-  "sh $(sh_quote "$(forced linux profile.CODEX_LAUNCHER)") $(sh_quote "$FLAG_MODEL") 'medium'" "$out" 0 $ec exact
-out=$(FORCED_HOME=$T/unsafe forced linux "$(field write terminal_command)"); ec=$?
-expect "posix: codex terminal command still passes a trailing backslash" \
-  "sh $(sh_quote "$(forced linux profile.CODEX_LAUNCHER)") $(sh_quote "$SLASH_MODEL")" "$out" 0 $ec exact
+out=$(FORCED_HOME=$T/unsafe forced linux "$(field explore launch)"); ec=$?
+expect "posix: codex with a double quote and whitespace still launches with worker-start" "worker-start" "$out" 0 $ec exact
+out=$(FORCED_HOME=$T/unsafe forced linux "$(field write launch)"); ec=$?
+expect "posix: codex with a trailing backslash still launches with worker-start" "worker-start" "$out" 0 $ec exact
 out=$(FORCED_HOME=$T/unsafe forced linux "$(field verify split_command)"); ec=$?
 expect "posix: claude split command still passes a double quote and whitespace" \
   "claude --model $(sh_quote "$FLAG_MODEL") --effort 'high' --settings $(sh_quote "$settings")" "$out" 0 $ec exact
 out=$(FORCED_HOME=$T/unsafe forced linux "$(field review split_command)"); ec=$?
 expect "posix: antigravity split command still passes a trailing backslash" \
   "agy --model $(sh_quote "$SLASH_MODEL")" "$out" 0 $ec exact
-out=$(env -i HOME="$T" PATH="$T/bin:/usr/bin:/bin" "${ORCA_ENV[@]}" sh "$L" "$FLAG_MODEL" medium 2>&1); ec=$?
-expect "codex-worker.sh passes a model with a double quote and whitespace as one argument" $'-m\n'"$FLAG_MODEL"$'\n-c\nmodel_reasoning_effort=medium' "$out" 0 $ec
 
 PS_HOSTS=()
 candidates=(pwsh); [[ "$PLATFORM" == win32 ]] && candidates=(powershell.exe pwsh.exe)
@@ -243,7 +158,7 @@ for host in "${candidates[@]}"; do
 done
 if [[ ${#PS_HOSTS[@]} -gt 0 ]]; then
   # The fake hands its argv to a native program, as Codex's own launcher does.
-  mkdir -p "$T/psbin" "$T/ps-engram"
+  mkdir -p "$T/psbin" "$T/ps-engram" "$T/empty-codex"
   cat >"$T/psbin/argv.py" <<'PY'
 import os, sys
 args = sys.argv[1:]
@@ -276,17 +191,21 @@ PS1
       ${RUN_ENV[@]+"${RUN_ENV[@]}"} "$host" -NoProfile "$@" 2>&1 | tr -d '\r'
     return "${PIPESTATUS[0]}"
   }
-  run_sh() {
-    env -i HOME="$T" PATH="$T/bin:/usr/bin:/bin" CODEX_HOME="$CH" ${RUN_ENV[@]+"${RUN_ENV[@]}"} \
-      sh "$L" ${RUN_ARGS[@]+"${RUN_ARGS[@]}"} 2>&1
+  ps_argv() { # the Codex arguments after the launcher's own: -m and -c options for the model and effort, if any
+    printf '%s\n' --no-daemon --approve-for-me \
+      -c "shell_environment_policy.set.ORCA_USER_DATA_PATH='C:\Users\u\AppData\Roaming\Orca Data'" \
+      -c "shell_environment_policy.set.ORCA_WORKSPACE_ID='ws-1::C:\repo'" \
+      -c "shell_environment_policy.set.ORCA_WORKTREE_ID='ws-1::C:\repo'" \
+      -c "shell_environment_policy.set.ORCA_PANE_KEY='tab-1:pane-1'" \
+      -c "shell_environment_policy.set.ORCA_TERMINAL_HANDLE='term_1'" \
+      -c check_for_update_on_startup=false -c disable_paste_burst=true \
+      "$@" -c sandbox_workspace_write.network_access=true -c plugins.engram@engram.enabled=false
   }
-  parity() { # name
-    local want wec got gec host
-    want=$(run_sh); wec=$?
-    want=${want/#$'--no-daemon\n--sandbox\nworkspace-write\n'/$'--no-daemon\n--approve-for-me\n'}
+  expect_ps() { # name, expected output, expected exit, [exact]; runs the launcher with RUN_ARGS under RUN_ENV and CH
+    local host out ec
     for host in "${PS_HOSTS[@]}"; do
-      got=$(run_ps "$host" -ExecutionPolicy Bypass -File "$PS1_PATH" ${RUN_ARGS[@]+"${RUN_ARGS[@]}"}); gec=$?
-      expect "$host: codex-worker.ps1 matches codex-worker.sh except for --approve-for-me: $1" "$want" "${got//codex-worker.ps1/codex-worker.sh}" "$wec" "$gec" exact # The anchored substitution above rewrites only the expected argv prefix.
+      out=$(run_ps "$host" -ExecutionPolicy Bypass -File "$PS1_PATH" ${RUN_ARGS[@]+"${RUN_ARGS[@]}"}); ec=$?
+      expect "$host: codex-worker.ps1 $1" "$2" "$out" "$3" "$ec" ${4:-}
     done
   }
   CH=$T/empty-codex
@@ -296,17 +215,18 @@ PS1
     expect "$host: PowerShell argv includes --approve-for-me and no --sandbox" --approve-for-me \
       "$(printf '%s\n' "$out" | grep -E '^--(approve-for-me|sandbox)(=|$)')" 0 "$ec" exact
   done
-  parity "model and effort"
-  CH=$T/ps-engram; parity "Engram configured"
+  expect_ps "passes the model and effort" "$(ps_argv -m gpt-6-luna -c model_reasoning_effort=medium)" 0 exact
+  CH=$T/ps-engram
+  expect_ps "disables Engram when it is configured" "$(ps_argv -m gpt-6-luna -c model_reasoning_effort=medium)"$'\n-c\nmcp_servers.engram.enabled=false' 0 exact
   CH=$T/empty-codex
-  RUN_ARGS=(); parity "no arguments"
-  RUN_ARGS=(gpt-6-luna); parity "model only"
-  RUN_ENV=("${PS_ENV[@]}" CODEX_FAKE_EXIT=3); RUN_ARGS=(gpt-6-luna medium); parity "Codex exit code returned"
-  RUN_ENV=("${PS_ENV[@]:0:4}"); parity "missing variable refused"
-  RUN_ENV=("${PS_ENV[@]}" ORCA_PANE_KEY="it's"); parity "single quote refused"
-  RUN_ENV=("${PS_ENV[@]}"); RUN_ARGS=(gpt-6-luna medium extra); parity "too many arguments refused"
-  RUN_ARGS=("" high); parity "empty model refused"
-  RUN_ARGS=(-- high); parity "option-like argument refused"
+  RUN_ARGS=(); expect_ps "passes no model without arguments" "$(ps_argv)" 0 exact
+  RUN_ARGS=(gpt-6-luna); expect_ps "passes a model without an effort" "$(ps_argv -m gpt-6-luna)" 0 exact
+  RUN_ENV=("${PS_ENV[@]}" CODEX_FAKE_EXIT=3); RUN_ARGS=(gpt-6-luna medium); expect_ps "returns the Codex exit code" "$(ps_argv -m gpt-6-luna -c model_reasoning_effort=medium)" 3 exact
+  RUN_ENV=("${PS_ENV[@]:0:4}"); expect_ps "refuses a missing variable" "ORCA_TERMINAL_HANDLE is not set" 2
+  RUN_ENV=("${PS_ENV[@]}" ORCA_PANE_KEY="it's"); expect_ps "refuses a single quote in a variable" "ORCA_PANE_KEY contains a single quote" 2
+  RUN_ENV=("${PS_ENV[@]}"); RUN_ARGS=(gpt-6-luna medium extra); expect_ps "refuses too many arguments" "usage: codex-worker.ps1" 2
+  RUN_ARGS=("" high); expect_ps "refuses an empty model" "must not be empty" 2
+  RUN_ARGS=(-- high); expect_ps "refuses an option-like argument" "must not start with '-'" 2
   refuse_ps() { # name, expected message
     local host
     for host in "${PS_HOSTS[@]}"; do
@@ -322,24 +242,23 @@ PS1
   RUN_ARGS=(gpt-6-luna medium)
   RUN_ENV=("${PS_ENV[@]}" ORCA_PANE_KEY='tab"1'); refuse_ps "an Orca value with a double quote" "ORCA_PANE_KEY contains a double quote"
 else
-  echo "SKIP codex-worker.ps1 matches codex-worker.sh: PowerShell is not installed"
+  echo "SKIP codex-worker.ps1 checks: PowerShell is not installed"
 fi
 
 # terminal_command, run by the terminal's shell, survives a plugin path with a space and a quote.
-cmd=$(env -i HOME="$T" PATH="$PATH" ODD_FLOW_HOME="$T" CLAUDE_CODE_SESSION_ID=s1 ODD_PROFILE=p \
-  python3 -I "$DP" resolve explore --json \
-  | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["terminal_command"])')
-if [[ "$PLATFORM" != win32 ]]; then
-  out=$(env -i HOME="$T" PATH="$T/bin:/usr/bin:/bin" "${ORCA_ENV[@]}" sh -c "$cmd" 2>&1); ec=$?
-  expect "terminal_command runs from a path with spaces and a quote" $'-m\ngpt-6-luna\n-c\nmodel_reasoning_effort=medium' "$out" 0 $ec
-elif [[ ${#PS_HOSTS[@]} -gt 0 ]]; then
-  CH=$T/empty-codex; RUN_ENV=("${PS_ENV[@]}")
-  for host in "${PS_HOSTS[@]}"; do
-    out=$(run_ps "$host" -Command "$cmd"); ec=$?
-    expect "$host: terminal_command runs from a path with spaces and a quote" $'-m\ngpt-6-luna\n-c\nmodel_reasoning_effort=medium' "$out" 0 $ec
-  done
-else
-  echo "SKIP terminal_command runs from a path with spaces and a quote: PowerShell is not installed"
+if [[ "$PLATFORM" == win32 ]]; then
+  cmd=$(env -i HOME="$T" PATH="$PATH" ODD_FLOW_HOME="$T" CLAUDE_CODE_SESSION_ID=s1 ODD_PROFILE=p \
+    python3 -I "$DP" resolve explore --json \
+    | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["terminal_command"])')
+  if [[ ${#PS_HOSTS[@]} -gt 0 ]]; then
+    CH=$T/empty-codex; RUN_ENV=("${PS_ENV[@]}")
+    for host in "${PS_HOSTS[@]}"; do
+      out=$(run_ps "$host" -Command "$cmd"); ec=$?
+      expect "$host: terminal_command runs from a path with spaces and a quote" $'-m\ngpt-6-luna\n-c\nmodel_reasoning_effort=medium' "$out" 0 $ec
+    done
+  else
+    echo "SKIP terminal_command runs from a path with spaces and a quote: PowerShell is not installed"
+  fi
 fi
 
 echo "passed=$pass failed=$fail"

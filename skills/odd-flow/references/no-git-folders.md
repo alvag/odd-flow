@@ -8,8 +8,8 @@ Get the folder's real path (`pwd -P` in the folder) and take the [shadow snapsho
 
 Orca-only terminal steps (skip pane placement, which uses the parent's workspace): if unregistered, run `orca repo add --path "$folder" --kind folder`. Replace [terminal step 2](orca-dispatch.md#launch-one-worker):
 
-- Codex: run `ORCA terminal create --worktree "path:$folder" --title "<T# role: short title>" --command "$CMD" --json` and keep the terminal `handle`. Set `CMD` in the same shell command straight from the resolve JSON (`CMD=$(python3 <skill-dir>/scripts/profile.py resolve <role> --json | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["terminal_command"])')`); never paste its text inside the quotes, where the parent's shell would expand `$`, backticks or `"`.
-- Other agents: run `ORCA agent launch --surface terminal --worktree "path:$folder" <flags> --json` and keep `outcome.handle`.
+- Codex on Windows: run `ORCA terminal create --worktree "path:$folder" --title "<T# role: short title>" --command "$CMD" --json` and keep the terminal `handle`. Set `CMD` in the same shell command straight from the resolve JSON (`CMD=$(python3 <skill-dir>/scripts/profile.py resolve <role> --json | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["terminal_command"])')`); never paste its text inside the quotes, where the parent's shell would expand `$`, backticks or `"`.
+- Other agents, including Codex on macOS and Linux: run `ORCA agent launch --surface terminal --worktree "path:$folder" <flags> --json` and keep `outcome.handle`.
 
 Other Orca terminal steps run unchanged.
 

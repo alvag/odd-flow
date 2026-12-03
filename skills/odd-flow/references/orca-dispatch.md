@@ -10,19 +10,19 @@ Resolve the Orca executable as the installed `orchestration` skill says (`ORCA_C
    `python3 <skill-dir>/scripts/profile.py resolve <role> --json`
    Use its `flags` exactly and print its `notice`. On non-zero exit, stop and report the error; never guess flags. A profile entry counts as the user naming the model, so its model and effort are allowed.
    For a `codex` agent, load [orca-codex.md](orca-codex.md) before building the spec; when the worker or this session is Antigravity, [orca-antigravity.md](orca-antigravity.md).
-2. Write the spec body from `assets/spec-template.md` with the file tool (never heredocs) outside the worktree (e.g. `$TMPDIR/odd-flow/<session>/<task-id>.body.md`), then run `python3 <skill-dir>/scripts/spec.py build --role <role> --body <body-file> --out <spec-file>` (pass `review` for `review-*` roles). Codex workers also need a [pointer spec](orca-codex.md#pointer-spec).
+2. Write the spec body from `assets/spec-template.md` with the file tool (never heredocs) outside the worktree (e.g. `$TMPDIR/odd-flow/<session>/<task-id>.body.md`), then run `python3 <skill-dir>/scripts/spec.py build --role <role> --body <body-file> --out <spec-file>` (pass `review` for `review-*` roles). Windows Codex workers also need a [pointer spec](orca-codex.md#pointer-spec).
    Pass `--spec-file` a literal path, quoted if needed; a non-literal path skips the launch format check.
    A dependent unit's spec must cite the feature document or upstream commits; Orca omits them.
 3. For a writer in a folder without Git, follow [no-git-folders.md](no-git-folders.md#project-folders-without-git) instead of pane placement. Otherwise run placement for this launch:
    `python3 <skill-dir>/scripts/pane.py open --spec-file <spec-file> --title "<T# role: short title>" --json`
    `pane.py` reads the role from the spec and resolves agent, model and effort itself; launch with what it returns. Pass `--role <role>` too for `review-*` roles. Run `pane.py open` again for every launch; never reuse a placement result or handle.
    On a non-zero exit, report the error and do not launch. Load [orca-recovery.md](orca-recovery.md) on that exit, an `orphan_leaf`, an unusable reply or a Windows parent. Report any `title_error` but continue.
-   - A returned `handle` (Claude, Codex and Antigravity; split pane or tab): use it for terminal steps 1, 3 and 4 below and skip step 2.
+   - A returned `handle` (Claude, Antigravity and Codex on Windows; split pane or tab): use it for terminal steps 1, 3 and 4 below and skip step 2.
    - Only when `handle` is `null`: start by the `launch` field of the resolve result.
    - `worker-start`:
      `ORCA orchestration worker-start --environment local --spec-file <file> --task-title "<T# role: short title>" --worktree current <flags>`
      For a dependent unit, create the Task up front with terminal step 1. Once it can launch, use `--task <taskId>` instead of `--spec-file` and `--task-title`.
-   - Terminal steps. Outside chat sessions, Codex always uses them; `worker-start --agent codex` in a terminal sandboxes it away from Orca.
+   - Terminal steps.
      1. `ORCA orchestration task-create --environment local --spec-file <file> --task-title "<T# role: short title>" --json`, and keep `taskId`.
         On `run_required` (no Run bound for this request), run `ORCA orchestration run-create --environment local --objective "<short goal>" --json` once and reuse that Run for the request's later Tasks.
         Only for a [unit](delegation.md#units) that depends on another unit of this request, add `--deps '<JSON array of dependency taskIds>'` (IDs from the same Run) when creating the Task up front, and record the new `taskId`. Defer placement and the remaining steps until it can launch, then resume without creating the Task again.
@@ -30,7 +30,7 @@ Resolve the Orca executable as the installed `orchestration` skill says (`ORCA_C
      3. `ORCA terminal wait --terminal <handle> --for tui-idle --timeout-ms 60000 --json`.
         A trust or hooks prompt blocks the wait without failing the step: keep the terminal open, do not run step 4 yet, and relay it unchanged; only the user decides. On `"blockedReason": "agent-hooks-review-prompt"`, follow the [hooks menu steps](orca-codex.md#hooks-need-review-menu); on `"agent-trust-workspace"`, the [workspace trust steps](orca-antigravity.md#workspace-trust-prompt).
      4. `ORCA orchestration worker-start --environment local --task <taskId> --terminal <handle> --json`, without `flags`.
-     If a step fails (an [unsent Codex draft](orca-codex.md#unsent-draft) gets its one Enter first), close what you opened (`ORCA terminal close --terminal <handle>`) and report the error with any `taskId`. The task stays unassigned for a retry with `worker-start --task`; never fall back to `worker-start --agent codex`.
+     If a step fails (an [unsent Codex draft](orca-codex.md#unsent-draft) gets its one Enter first), close what you opened (`ORCA terminal close --terminal <handle>`) and report the error with any `taskId`. The task stays unassigned for a retry with `worker-start --task`.
 4. End the turn. Orca wakes you; never poll.
 
 ## Several workers
@@ -43,9 +43,9 @@ For every `ORCA orchestration send` and `ORCA orchestration reply` message body,
 
 - `worker_done`: read the report, check it against the role's Return format, spot-check the reported command that proves the main acceptance criterion (`delegation.md`, Correction bounds), compare a writer's changed files with its surface, then update the feature document.
 - After `worker_done` of a terminal or split-pane launch, run `ORCA orchestration worker-release --environment local --dispatch <dispatch_id>`. Orca leaves open a terminal it did not start (`reason=external_terminal`): if `ORCA terminal list --json` still shows the handle, run `ORCA terminal close --terminal <handle>`, unless the user asked to keep it.
-- To correct a Codex writer whose terminal has closed, or on a reopened dispatch, follow [the Codex wake rules](orca-codex.md#when-orca-wakes-you) before sending anything.
+- On Windows, to correct a Codex writer whose terminal has closed, follow [the Codex wake rules](orca-codex.md#when-orca-wakes-you) before sending anything.
 - `question`: answer from the task or the user's instructions, as [escalation.md](escalation.md) says. Relay only what it sends to the person, unchanged: every option, label and description in original order, and the allowed answers. Return a valid answer to the worker once.
-- `escalation` with `stopReason=needs-input` (a waiting prompt): follow [Worker permission prompts](escalation.md#worker-permission-prompts); for an Antigravity worker, also its [permission prompt rules](orca-antigravity.md#permission-prompts).
+- `escalation` with `stopReason=needs-input` (a waiting prompt): follow [Worker permission prompts](escalation.md#worker-permission-prompts); for an Antigravity worker, also its [permission prompt rules](orca-antigravity.md#permission-prompts); for a Codex worker, its [approval limits](orca-codex.md#limits).
 - `escalation` or a lost worker: apply the correction bounds in `delegation.md`; never retry a launch blindly.
 - When a dependency unit fails or exhausts its bound, follow the active mode: cancel each pending dependent with `ORCA orchestration task-update --environment local --id <task_id> --status failed --result cancelled`, or keep it pending for a relaunch that continues the unit; never leave it pending silently.
 - On every wake, after the message and any checks above, run `ORCA orchestration task-list --environment local --ready --brief` and start this request's ready Tasks. Orca marks a dependent ready on success alone: start it only after every dependency's report passes those checks.
