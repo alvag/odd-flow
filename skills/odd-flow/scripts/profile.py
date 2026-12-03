@@ -38,7 +38,6 @@ CLAUDE_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 ORCA_HANDLE_RE = re.compile(r"[A-Za-z0-9_:.-]{1,200}")
 RECORD_NAME_RE = re.compile(r"[0-9a-f]{64}")
-CODEX_LAUNCHER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "codex-worker.sh")
 CODEX_LAUNCHER_WINDOWS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "codex-worker.ps1")
 CLAUDE_WORKER_SETTINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "claude-worker-settings.json")
 
@@ -384,20 +383,17 @@ def launch_arg(label, value):
 def terminal_command(agent, model, effort):
     """Command for `orca terminal create` when the agent cannot use `worker-start --agent`.
 
-    Codex started by `worker-start --agent codex` runs in a sandbox that blocks the
-    connection to Orca, so its worker could never report; scripts/codex-worker.sh
-    pins workspace-write; codex-worker.ps1 selects it with --approve-for-me on
-    Windows. Both set the network override that lets it reach Orca.
+    Only Codex on Windows needs one: its workspace-write sandbox cannot reach Orca's
+    named pipe there, so codex-worker.ps1 selects --approve-for-me and sets the network
+    override that lets it reach Orca. Elsewhere Codex starts with `worker-start --agent codex`.
     """
-    if agent != "codex":
+    if agent != "codex" or sys.platform != "win32":
         return None
     args = [launch_arg(label, arg) for label, arg in (("model", model), ("effort", effort)) if arg]
-    if sys.platform == "win32":
-        # Windows clients refuse every script by default, and RemoteSigned refuses
-        # one extracted from a downloaded archive.
-        launcher = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]
-        return " ".join(launcher + [shell_quote(CODEX_LAUNCHER_WINDOWS)] + args)
-    return " ".join(["sh", shell_quote(CODEX_LAUNCHER)] + args)
+    # Windows clients refuse every script by default, and RemoteSigned refuses
+    # one extracted from a downloaded archive.
+    launcher = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]
+    return " ".join(launcher + [shell_quote(CODEX_LAUNCHER_WINDOWS)] + args)
 
 
 # Agents whose CLI Orca can start in a split pane with --model and --effort flags.

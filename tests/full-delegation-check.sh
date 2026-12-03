@@ -143,12 +143,17 @@ has "full delegation: the parent never edits" "never edit a file yourself" "$ful
 has "full delegation: size never decides who writes" "Task size decides tracking and risk only, never who writes." "$full"
 has "full delegation: relaunch after exhaustion" "Launch one new bounded writer with the diagnosis" "$full"
 dispatch=$(sed -n '/^## When Orca wakes you$/,/^## /p' "$S/references/orca-codex.md")
-grep -Eq 'Do not send a follow-up.*"delivery": "reopened".*pins are not guaranteed' <<< "$dispatch" \
-  && ok "closed Codex terminal: no follow-up" || ko "closed Codex terminal: no follow-up" "reopen note or launcher caveat missing"
-grep -Eq 'never answer it for the user.*relay the screen unchanged' <<< "$dispatch" \
+grep -Eq 'On Windows.*Never send it a follow-up.*reopen the dispatch in its own terminal, outside .scripts/codex-worker\.ps1.' <<< "$dispatch" \
+  && ok "closed Codex terminal on Windows: no follow-up" || ko "closed Codex terminal on Windows: no follow-up" "reopen note or launcher caveat missing"
+grep -Eq 'Never answer a trust prompt.*for the user.*relay the screen unchanged' <<< "$dispatch" \
   && ok "trust prompt stays with user" || ko "trust prompt stays with user" "trust rule missing"
-grep -Eq 'closed Codex writer terminal.*orca-codex\.md#when-orca-wakes-you.*relaunch counts as the correction' <<< "$full" \
-  && ok "mode file points to closed-terminal exception" || ko "mode file points to closed-terminal exception" "mode file contradicts orca-codex reopen rule"
+grep -Eq 'closed Windows Codex writer terminal.*orca-codex\.md#when-orca-wakes-you.*relaunch counts as the correction' <<< "$full" \
+  && ok "mode file points to the Windows closed-terminal exception" || ko "mode file points to the Windows closed-terminal exception" "mode file contradicts orca-codex reopen rule"
+dispatch_guide=$(cat "$S/references/orca-dispatch.md")
+[[ "$dispatch_guide" != *"worker-start --agent codex"* && "$dispatch_guide" != *"codex-worker.sh"* ]] \
+  && ok "dispatch guide: Codex has no terminal-steps requirement outside Windows" || ko "dispatch guide: Codex has no terminal-steps requirement outside Windows" "orca-dispatch.md still mentions the Codex terminal path or codex-worker.sh"
+grep -rqF --exclude=codex-worker.ps1 --exclude-dir=__pycache__ 'codex-worker.sh' "$S/references" "$S/scripts" "$S/SKILL.md" \
+  && ko "no codex-worker.sh left in the skill" "a reference or script still names codex-worker.sh" || ok "no codex-worker.sh left in the skill"
 has "full delegation: no new worker per fix" "never a new worker per fix" "$full"
 has "full delegation: how to switch back" "/odd-flow --mode organic" "$full"
 has "organic: how to switch" "/odd-flow --mode full-delegation" "$organic"

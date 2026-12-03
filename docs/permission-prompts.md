@@ -74,21 +74,22 @@ Hooks can run outside the sandbox after you trust them.
 3. Continue without trusting (hooks won't run)
 ```
 
-- Codex can reopen a closed worker's dispatch in its own terminal instead of through the odd-flow launcher (Codex CLI 0.171.0, observed 2026-11-23).
+- Codex can reopen a closed worker's dispatch in its own terminal instead of through the Windows `codex-worker.ps1` launcher (Codex CLI 0.171.0, observed 2026-11-23).
 
 ### What odd-flow applies at launch
 
-On macOS and Linux, [`codex-worker.sh`](../skills/odd-flow/scripts/codex-worker.sh) pins `--sandbox workspace-write` with network access. That covers edits, tests, `$TMPDIR` and the lifecycle commands. The probes checked socket access with scratch sockets, not with a real Orca. odd-flow keeps your approval mode.
+On macOS and Linux, odd-flow launches Codex workers natively with `orca orchestration worker-start --agent codex`.
+Codex uses your approval settings for requests to run outside the sandbox: "Approve for me" reviews them without prompting you; stricter settings prompt or deny.
 
 On Windows, `codex-worker.ps1` passes `--approve-for-me`, so automatic review decides every escalation. See [Limits](../skills/odd-flow/references/orca-codex.md#limits). Codex 0.172.0 documents the flag as “Route approval requests through automatic review using the workspace-write sandbox”. In an untrusted non-Git folder, `codex exec --approve-for-me` ran commands in the workspace-write sandbox, including with `-c sandbox_mode="read-only"`. In a live Orca probe, Codex's automatic review (`approvals_reviewer: auto_review`) approved worker escalations, including `worker_done`, without a human prompt.
 
 ### What you may set
 
 - "Approve for me" (`approvals_reviewer = "auto_review"`) is a model review, not a guard. In a scratch probe with `codex exec --approve-for-me`, it approved a write outside the workspace, a push to a local bare repository, a Git config write and `rm -rf` of an outside directory, with no human. The targets were throwaway and the prompt said so; the reviewer may judge other targets differently.
-- If you want no escalations at all, set `approval_policy = "never"` in your own config. Blocked actions then fail back to the worker (probed with `-c`).
+- If you want no escalations at all on macOS or Linux, set `approval_policy = "never"` in your own config. Blocked actions then fail back to the worker (probed with `-c`). The Windows launcher always passes `--approve-for-me`; the `never` probe did not cover it.
 - Execpolicy `prefix_rule` entries with `decision="allow"` in your rules files (for example `~/.codex/rules/*.rules`) run commands outside the sandbox, even under `never`. Review broad ones; odd-flow workers use your Codex home, so your rules apply to them (inference). A project's `.codex/rules` also load when the project is trusted.
 
-What the sandbox leaves open, including under `never`: destructive commands inside the worktree and `$TMPDIR` run, the worker can read any file you can read, and the network is open, so a remote push depends only on credentials and rules (not probed against a remote). Access to Orca's socket probably also lets a worker start commands outside this sandbox through Orca (inference, not tested).
+What the sandbox leaves open, including under `never`: destructive commands inside the worktree and `$TMPDIR` run, and the worker can read any file you can read. On macOS and Linux, network access follows your Codex config; on Windows `codex-worker.ps1` enables it, so a remote push there depends only on credentials and rules (not probed against a remote). Access to Orca's socket probably also lets a worker start commands outside this sandbox through Orca (inference, not tested).
 
 ### What not to enable
 
