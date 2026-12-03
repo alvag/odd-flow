@@ -455,27 +455,81 @@ test('keeps nonzero-exit and malformed-JSON failures in their own rows and retai
   await worker.deactivate()
 })
 
-test('uses the setting first, then the newest semver directory of each cache in order, then Gemini', async (t) => {
-  const home = await temp(t)
-  const suffix = 'skills/odd-flow/scripts/profile.py'
-  const claudeCache = join(home, '.claude/plugins/cache/odd-flow/odd-flow')
-  const codexCache = join(home, '.codex/plugins/cache/odd-flow/odd-flow')
-  const setting = await scriptAt(join(home, 'explicit/profile.py'))
-  for (const version of ['1.9.9', '1.10.0-rc.1', 'invalid']) await scriptAt(join(claudeCache, version, suffix))
-  const claude = await scriptAt(join(claudeCache, '1.10.0', suffix))
-  const codex = await scriptAt(join(codexCache, '2.0.0', suffix))
-  const gemini = await scriptAt(join(home, '.gemini/config/plugins/odd-flow', suffix))
-  for (const [profileScript, path, source] of [
-    [setting, setting, 'profileScript setting'],
-    ['', claude, 'Claude cache'],
-    ['', codex, 'Codex cache'],
-    ['', gemini, 'Gemini config']
-  ]) {
-    const worker = await fixture({ profileScript }, [], { home })
-    assert.deepEqual((await worker.request('state')).script, { path, source })
+const SCRIPT_SUFFIX = 'skills/odd-flow/scripts/profile.py'
+
+async function installs(home: string, versions: { claude?: string; codex?: string; gemini?: string | null }) {
+  const claude = versions.claude ? await scriptAt(join(home, '.claude/plugins/cache/odd-flow/odd-flow', versions.claude, SCRIPT_SUFFIX)) : ''
+  const codex = versions.codex ? await scriptAt(join(home, '.codex/plugins/cache/odd-flow/odd-flow', versions.codex, SCRIPT_SUFFIX)) : ''
+  const root = join(home, '.gemini/config/plugins/odd-flow')
+  const gemini = versions.gemini === undefined ? '' : await scriptAt(join(root, SCRIPT_SUFFIX))
+  if (versions.gemini) {
+    await mkdir(join(root, '.antigravity-plugin'), { recursive: true })
+    await writeFile(join(root, '.antigravity-plugin/plugin.json'), JSON.stringify({ version: versions.gemini }))
+  }
+  return { claude, codex, gemini }
+}
+
+async function resolved(home: string, profileScript = '') {
+  const worker = await fixture({ profileScript }, [], { home })
+  try {
+    return (await worker.request('state')).script
+  } finally {
     await worker.deactivate()
-    if (path === claude) await rm(claudeCache, { recursive: true })
-    if (path === codex) await rm(codexCache, { recursive: true })
+  }
+}
+
+test('uses the explicit setting over every installed location', async (t) => {
+  const home = await temp(t)
+  const setting = await scriptAt(join(home, 'explicit/profile.py'))
+  await installs(home, { claude: '1.0.0', codex: '2.0.0', gemini: '3.0.0' })
+  assert.deepEqual(await resolved(home, setting), { path: setting, source: 'profileScript setting' })
+})
+
+test('picks the newest semver directory within a cache', async (t) => {
+  const home = await temp(t)
+  const claudeCache = join(home, '.claude/plugins/cache/odd-flow/odd-flow')
+  for (const version of ['1.9.9', '1.10.0-rc.1', 'invalid']) await scriptAt(join(claudeCache, version, SCRIPT_SUFFIX))
+  const claude = await scriptAt(join(claudeCache, '1.10.0', SCRIPT_SUFFIX))
+  assert.deepEqual(await resolved(home), { path: claude, source: 'Claude cache' })
+})
+
+test('picks the newest version across locations', async (t) => {
+  const home = await temp(t)
+  const paths = await installs(home, { claude: '0.3.0', codex: '0.5.0' })
+  assert.deepEqual(await resolved(home), { path: paths.codex, source: 'Codex cache' })
+  const second = await temp(t)
+  const other = await installs(second, { claude: '1.10.0', codex: '2.0.0' })
+  assert.deepEqual(await resolved(second), { path: other.codex, source: 'Codex cache' })
+})
+
+test('picks a newer Antigravity install by its plugin manifest version', async (t) => {
+  const home = await temp(t)
+  const paths = await installs(home, { claude: '0.3.0', codex: '0.4.0', gemini: '0.5.0' })
+  assert.deepEqual(await resolved(home), { path: paths.gemini, source: 'Gemini config' })
+})
+
+test('keeps Claude, then Codex, then Gemini on equal versions', async (t) => {
+  const home = await temp(t)
+  const paths = await installs(home, { claude: '1.0.0', codex: '1.0.0', gemini: '1.0.0' })
+  assert.deepEqual(await resolved(home), { path: paths.claude, source: 'Claude cache' })
+  await rm(join(home, '.claude'), { recursive: true })
+  assert.deepEqual(await resolved(home), { path: paths.codex, source: 'Codex cache' })
+  await rm(join(home, '.codex'), { recursive: true })
+  assert.deepEqual(await resolved(home), { path: paths.gemini, source: 'Gemini config' })
+})
+
+test('treats Antigravity without a valid manifest version as the last choice', async (t) => {
+  for (const manifest of [undefined, '{not json', JSON.stringify({ version: 'latest' })]) {
+    const home = await temp(t)
+    const paths = await installs(home, { claude: '0.1.0', gemini: null })
+    const root = join(home, '.gemini/config/plugins/odd-flow')
+    if (manifest !== undefined) {
+      await mkdir(join(root, '.antigravity-plugin'), { recursive: true })
+      await writeFile(join(root, '.antigravity-plugin/plugin.json'), manifest)
+    }
+    assert.deepEqual(await resolved(home), { path: paths.claude, source: 'Claude cache' })
+    await rm(join(home, '.claude'), { recursive: true })
+    assert.deepEqual(await resolved(home), { path: paths.gemini, source: 'Gemini config' })
   }
 })
 

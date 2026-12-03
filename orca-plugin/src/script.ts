@@ -1,4 +1,4 @@
-import { readdir, stat } from 'node:fs/promises'
+import { readFile, readdir, stat } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import type { Script } from './protocol'
 
@@ -60,18 +60,27 @@ export async function resolveScript(home: string, configured: unknown): Promise<
       : { error: `The profileScript setting is not a file: ${configured}` }
   }
 
+  const candidates: { script: Script & { path: string }; version: Version | null }[] = []
   for (const [cache, source] of [
     ['.claude/plugins/cache/odd-flow/odd-flow', 'Claude cache'],
     ['.codex/plugins/cache/odd-flow/odd-flow', 'Codex cache']
   ]) {
     const root = join(home, cache)
     const latest = await newestVersion(root)
-    if (latest) {
-      const path = join(root, latest, SCRIPT)
-      if (await isFile(path)) return { path, source }
-    }
+    if (!latest) continue
+    const path = join(root, latest, SCRIPT)
+    if (await isFile(path)) candidates.push({ script: { path, source }, version: version(latest) })
   }
-  const path = join(home, '.gemini/config/plugins/odd-flow', SCRIPT)
-  if (await isFile(path)) return { path, source: 'Gemini config' }
+  const gemini = join(home, '.gemini/config/plugins/odd-flow')
+  if (await isFile(join(gemini, SCRIPT))) {
+    const manifest = await readFile(join(gemini, '.antigravity-plugin/plugin.json'), 'utf8').then(JSON.parse).catch(() => null)
+    const declared = typeof manifest?.version === 'string' ? version(manifest.version) : null
+    candidates.push({ script: { path: join(gemini, SCRIPT), source: 'Gemini config' }, version: declared })
+  }
+  let best = candidates[0]
+  for (const candidate of candidates.slice(1)) {
+    if (candidate.version && (!best.version || compareVersion(candidate.version, best.version) > 0)) best = candidate
+  }
+  if (best) return best.script
   return { error: 'No installed profile.py was found. Set profileScript to its absolute path in Orca Settings.' }
 }

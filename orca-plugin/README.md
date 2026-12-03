@@ -288,9 +288,12 @@ Both settings are optional.
      (`~/.codex/plugins/cache/odd-flow/odd-flow`).
   3. The Antigravity installation (`~/.gemini/config/plugins/odd-flow`).
 
-  The plugin picks the newest version within each cache, not across caches.
-  If that directory has no script, it checks the next location rather than
-  an older directory. The panel shows the selected path and source. To
+  The plugin picks the newest version across these locations. Within each
+  cache it considers only the newest version directory, so a directory
+  without a script yields no candidate rather than an older directory.
+  Antigravity's version comes from
+  `.antigravity-plugin/plugin.json`; without a valid one it ranks last.
+  On equal versions the order above wins. The panel shows the selected path and source. To
   override the choice, set the absolute path to a trusted
   `profile.py` that supports `list --json`, `show --json`, `use`,
   `session-mode`, and `clear`.
