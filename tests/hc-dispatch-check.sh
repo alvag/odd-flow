@@ -1640,9 +1640,10 @@ for needle in (
     "hc_worker.py release",
     "--no-daemon",
     "bypass the terminal sandbox",
-    "single sequential worker",
+    "Remote `--on` and Windows `hc` workers are not covered here",
 ):
     assert needle in doc, f"missing preserved rule: {needle}"
+assert "single sequential worker" not in doc, "obsolete sequential-only limit text still present"
 '
 check_py "hc-dispatch.md preserves all existing working rules" "$HC_DOC"
 
@@ -1658,6 +1659,70 @@ for needle in ("hc keys", "prompt ID", "visible pane", "residual race"):
     assert needle in limits_sec, f"missing visible-pane race phrase in Limits: {needle}"
 '
 check_py "hc-dispatch.md documents hc get pre-check before hc keys and visible-pane race" "$HC_DOC"
+
+# Parallel batch, hc wait --children any, and parallel writer union verification
+CHECK_CODE='
+import sys
+doc = open(sys.argv[1], encoding="utf-8").read()
+for needle in (
+    "hc_worker.py batch",
+    "--manifest",
+    "disjoint writer",
+    "Git repo root",
+    "hc wait --children any --json",
+    "children",
+    "report_file",
+    "git diff --name-only",
+    "union",
+    "after the batch completes",
+):
+    assert needle in doc, f"missing parallel batch phrase: {needle}"
+'
+check_py "hc-dispatch.md documents parallel batch, children wait, and writer surface union checks" "$HC_DOC"
+
+# Dependent units inline gating in feature document
+CHECK_CODE='
+import sys
+doc = open(sys.argv[1], encoding="utf-8").read()
+for needle in (
+    "after T#",
+    "## Tasks",
+    "Route",
+    "done",
+    "blocked (depends on T#)",
+):
+    assert needle in doc, f"missing dependent units phrase: {needle}"
+'
+check_py "hc-dispatch.md documents inline after-dependency gating in feature doc Tasks" "$HC_DOC"
+
+# 4-pane tab layout cap and shared overflow tabs
+CHECK_CODE='
+import sys
+doc = open(sys.argv[1], encoding="utf-8").read()
+for needle in (
+    "4 panes",
+    "--max-tab-panes",
+    "ODD_FLOW_HC_MAX_TAB_PANES",
+    "odd-workers-<parent>-<k>",
+):
+    assert needle in doc, f"missing layout cap phrase: {needle}"
+'
+check_py "hc-dispatch.md documents 4-pane cap and overflow tabs" "$HC_DOC"
+
+# Follow-ups: status null at turn == 0, bounded agy auth noise, orphan cleanup, and word cap
+CHECK_CODE='
+import sys
+doc = open(sys.argv[1], encoding="utf-8").read()
+blocked_sec = doc.split("## Blocked prompts and questions", 1)[1].split("## ", 1)[0]
+assert "status: null" in doc and "turn == 0" in doc, "missing status: null at turn == 0 handling"
+for needle in ("2 consecutive hits", "per terminal", "real auth"):
+    assert needle in blocked_sec, f"missing bounded auth noise phrase: {needle}"
+for needle in ("hc ls --all", "parent", "$HC_TERMINAL_ID", "hc_worker.py release"):
+    assert needle in doc, f"missing orphan cleanup phrase: {needle}"
+words = len(doc.split())
+assert words <= 850, f"hc-dispatch.md exceeds 850 word cap: {words}"
+'
+check_py "hc-dispatch.md documents status null turn 0, bounded auth noise, orphan cleanup, and <= 850 word cap" "$HC_DOC"
 
 echo "passed=$pass failed=$fail scratch=$T"
 [ "$fail" -eq 0 ]
