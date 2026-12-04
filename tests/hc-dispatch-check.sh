@@ -295,6 +295,17 @@ PY
         ;;
     esac
     ;;
+  label)
+    if [ "${2:-}" != "--json" ] || [ "${3:-}" != "--" ] || [ -z "${4:-}" ]; then
+      echo "unexpected hc label argv: $*" >&2
+      exit 98
+    fi
+    if [ "${HC_LABEL_MODE:-ok}" = "fail" ]; then
+      echo "label rejected" >&2
+      exit 1
+    fi
+    printf '{"address":"%s"}\n' "$4"
+    ;;
   *)
     echo "unexpected hc subcommand: $sub" >&2
     exit 99
@@ -303,10 +314,126 @@ esac
 SH
 chmod +x "$T/hc-bin/hc"
 
+cat >"$T/hc-bin/herdr-app" <<'SH'
+#!/bin/sh
+exec "$HC_PYEXE" -I - "$@" <<'PY'
+import json, os, sys
+
+args = sys.argv[1:]
+log_path = os.environ.get("HERDR_APP_LOG", "")
+if log_path:
+    with open(log_path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(args) + "\n")
+    with open(log_path, encoding="utf-8") as fh:
+        calls = [json.loads(line) for line in fh if line.strip()]
+else:
+    calls = [args]
+
+sub = args[0] if args else ""
+if sub == "status":
+    mode = os.environ.get("HERDR_APP_STATUS_MODE", "ok")
+    count = sum(1 for c in calls if c and c[0] == "status")
+    if mode == "switch-after-1":
+        mode = "ok" if count == 1 else "other-tab"
+    elif mode == "switch-space-after-1":
+        mode = "ok" if count == 1 else "other-space"
+    if mode == "ok":
+        print(json.dumps({"space": "space-alpha", "tab": "tab-9", "focused_pane": "p-orig"}))
+    elif mode == "other-tab":
+        print(json.dumps({"space": "space-alpha", "tab": "tab-other", "focused_pane": "p-orig"}))
+    elif mode == "other-space":
+        print(json.dumps({"space": "space-beta", "tab": "tab-9", "focused_pane": "p-orig"}))
+    elif mode == "null-pane":
+        print(json.dumps({"space": "space-alpha", "tab": "tab-9", "focused_pane": None}))
+    elif mode == "empty-pane":
+        print(json.dumps({"space": "space-alpha", "tab": "tab-9", "focused_pane": "   "}))
+    elif mode == "bad-json":
+        print("not-json")
+    elif mode == "fail":
+        sys.stderr.write("status failed\n")
+        sys.exit(1)
+    else:
+        sys.stderr.write(f"unknown status mode: {mode}\n")
+        sys.exit(99)
+elif sub == "ls":
+    mode = os.environ.get("HERDR_APP_LS_MODE", "parent-only")
+    count = sum(1 for c in calls if c and c[0] == "ls")
+    if mode == "fail":
+        sys.stderr.write("ls failed\n")
+        sys.exit(1)
+    if mode == "bad-json":
+        print("not-json")
+        sys.exit(0)
+    if mode == "no-parent":
+        terms = [{"terminal": "t50", "pane": "p-50"}]
+    elif mode == "with-worker":
+        terms = [
+            {"terminal": "t37", "pane": "p-orig", "sub_agents": [{"terminal": "t99"}, {"terminal": "t100"}]},
+            {"terminal": "t50", "pane": "p-50"},
+        ]
+    elif mode == "delayed-subagent":
+        ready_at = int(os.environ.get("HERDR_APP_LS_READY_AT", "3"))
+        subs = [{"terminal": "t99"}, {"terminal": "t100"}, {"terminal": "t101"}] if count >= ready_at else []
+        terms = [{"terminal": "t37", "pane": "p-orig", "sub_agents": subs}]
+    elif mode == "with-subagent":
+        terms = [{"terminal": "t37", "pane": "p-orig", "sub_agents": [{"terminal": "t99"}, {"terminal": "t100"}, {"terminal": "t101"}]}]
+    else:
+        terms = [{"terminal": "t37", "pane": "p-orig"}]
+    print(json.dumps({"spaces": [{"id": "space-alpha", "tabs": [{"id": "tab-9", "terminals": terms}]}]}))
+elif sub == "do":
+    cmd = args[1] if len(args) > 1 else ""
+    rest = args[2:]
+    if cmd == "pane.focus":
+        if len(rest) != 2 or rest[0] not in ("--pane", "--terminal") or not rest[1]:
+            sys.stderr.write(f"unexpected pane.focus args: {rest}\n")
+            sys.exit(98)
+        fmode = os.environ.get("HERDR_APP_FOCUS_MODE", "ok")
+        if fmode == "fail-terminal" and rest[0] == "--terminal":
+            print(json.dumps({"error": "pane not found"}))
+            sys.exit(1)
+        if fmode == "fail":
+            print(json.dumps({"error": "focus failed"}))
+            sys.exit(1)
+        print("{}")
+    elif cmd == "terminal.keep":
+        if (
+            len(rest) != 4
+            or rest[0] != "--terminal"
+            or not rest[1]
+            or rest[2] != "--place"
+            or rest[3] not in ("right", "down")
+        ):
+            sys.stderr.write(f"unexpected terminal.keep args: {rest}\n")
+            sys.exit(98)
+        kmode = os.environ.get("HERDR_APP_KEEP_MODE", "ok")
+        kcount = sum(1 for c in calls if len(c) >= 2 and c[0] == "do" and c[1] == "terminal.keep")
+        if kmode == "retry-once" and kcount == 1:
+            print(json.dumps({"error": "no running terminal"}))
+            sys.exit(1)
+        if kmode == "no-running-always":
+            print(json.dumps({"error": "no running terminal"}))
+            sys.exit(1)
+        if kmode == "error":
+            print(json.dumps({"error": "keep failed"}))
+            sys.exit(1)
+        print(json.dumps({"pane": "p-new", "terminal": rest[1]}))
+    else:
+        sys.stderr.write(f"unexpected herdr-app do command: {cmd}\n")
+        sys.exit(99)
+else:
+    sys.stderr.write(f"unexpected herdr-app subcommand: {sub}\n")
+    sys.exit(99)
+PY
+SH
+chmod +x "$T/hc-bin/herdr-app"
+
 hc_cli="$T/hc-bin/hc"
+herdr_app_cli="$T/hc-bin/herdr-app"
 if [[ "$platform" == win32 ]]; then
   printf '@"%s" "%s" %%*\r\n' "$(cygpath -w "$(command -v sh)")" "$(cygpath -w "$T/hc-bin/hc")" >"$T/hc-bin/hc.cmd"
   hc_cli=$(cygpath -w "$T/hc-bin/hc.cmd")
+  printf '@"%s" "%s" %%*\r\n' "$(cygpath -w "$(command -v sh)")" "$(cygpath -w "$T/hc-bin/herdr-app")" >"$T/hc-bin/herdr-app.cmd"
+  herdr_app_cli=$(cygpath -w "$T/hc-bin/herdr-app.cmd")
 fi
 
 pass=0
@@ -314,6 +441,7 @@ fail=0
 
 run_hc() {
   : >"$T/hc.log"
+  : >"$T/herdr-app.log"
   env -i \
     HOME="$T/home" \
     USERPROFILE="$T/home" \
@@ -325,6 +453,8 @@ run_hc() {
     ANTIGRAVITY_CONVERSATION_ID="conv-test" \
     HC_PYEXE="$PYEXE" \
     HC_LOG="$T/hc.log" \
+    HERDR_APP_LOG="$T/herdr-app.log" \
+    HERDR_APP_CLI_COMMAND="${override_herdr_app_cli-}" \
     ${override_profile+ODD_PROFILE="$override_profile"} \
     ${override_hc_cli+HC_CLI_COMMAND="$override_hc_cli"} \
     ${override_tid+HC_TERMINAL_ID="$override_tid"} \
@@ -333,15 +463,22 @@ run_hc() {
     ${hc_run_fail_at+HC_RUN_FAIL_AT="$hc_run_fail_at"} \
     ${hc_kill_mode+HC_KILL_MODE="$hc_kill_mode"} \
     ${hc_rm_mode+HC_RM_MODE="$hc_rm_mode"} \
+    ${hc_label_mode+HC_LABEL_MODE="$hc_label_mode"} \
     ${hc_ls_mode+HC_LS_MODE="$hc_ls_mode"} \
     ${hc_ls_counts+HC_LS_COUNTS="$hc_ls_counts"} \
     ${hc_ls_names+HC_LS_NAMES="$hc_ls_names"} \
+    ${herdr_app_status_mode+HERDR_APP_STATUS_MODE="$herdr_app_status_mode"} \
+    ${herdr_app_ls_mode+HERDR_APP_LS_MODE="$herdr_app_ls_mode"} \
+    ${herdr_app_ls_ready_at+HERDR_APP_LS_READY_AT="$herdr_app_ls_ready_at"} \
+    ${herdr_app_focus_mode+HERDR_APP_FOCUS_MODE="$herdr_app_focus_mode"} \
+    ${herdr_app_keep_mode+HERDR_APP_KEEP_MODE="$herdr_app_keep_mode"} \
     ${override_max_tab_panes+ODD_FLOW_HC_MAX_TAB_PANES="$override_max_tab_panes"} \
     "$PYEXE" -I "$W" "$@" 2>&1
 }
 
 run_hc_split() {
   : >"$T/hc.log"
+  : >"$T/herdr-app.log"
   : >"$T/stdout.log"
   : >"$T/stderr.log"
   env -i \
@@ -355,6 +492,8 @@ run_hc_split() {
     ANTIGRAVITY_CONVERSATION_ID="conv-test" \
     HC_PYEXE="$PYEXE" \
     HC_LOG="$T/hc.log" \
+    HERDR_APP_LOG="$T/herdr-app.log" \
+    HERDR_APP_CLI_COMMAND="${override_herdr_app_cli-}" \
     ${override_profile+ODD_PROFILE="$override_profile"} \
     ${override_hc_cli+HC_CLI_COMMAND="$override_hc_cli"} \
     ${override_tid+HC_TERMINAL_ID="$override_tid"} \
@@ -363,9 +502,15 @@ run_hc_split() {
     ${hc_run_fail_at+HC_RUN_FAIL_AT="$hc_run_fail_at"} \
     ${hc_kill_mode+HC_KILL_MODE="$hc_kill_mode"} \
     ${hc_rm_mode+HC_RM_MODE="$hc_rm_mode"} \
+    ${hc_label_mode+HC_LABEL_MODE="$hc_label_mode"} \
     ${hc_ls_mode+HC_LS_MODE="$hc_ls_mode"} \
     ${hc_ls_counts+HC_LS_COUNTS="$hc_ls_counts"} \
     ${hc_ls_names+HC_LS_NAMES="$hc_ls_names"} \
+    ${herdr_app_status_mode+HERDR_APP_STATUS_MODE="$herdr_app_status_mode"} \
+    ${herdr_app_ls_mode+HERDR_APP_LS_MODE="$herdr_app_ls_mode"} \
+    ${herdr_app_ls_ready_at+HERDR_APP_LS_READY_AT="$herdr_app_ls_ready_at"} \
+    ${herdr_app_focus_mode+HERDR_APP_FOCUS_MODE="$herdr_app_focus_mode"} \
+    ${herdr_app_keep_mode+HERDR_APP_KEEP_MODE="$herdr_app_keep_mode"} \
     ${override_max_tab_panes+ODD_FLOW_HC_MAX_TAB_PANES="$override_max_tab_panes"} \
     "$PYEXE" -I "$W" "$@" >"$T/stdout.log" 2>"$T/stderr.log"
 }
@@ -1723,6 +1868,275 @@ words = len(doc.split())
 assert words <= 850, f"hc-dispatch.md exceeds 850 word cap: {words}"
 '
 check_py "hc-dispatch.md documents status null turn 0, bounded auth noise, orphan cleanup, and <= 850 word cap" "$HC_DOC"
+
+# 19e. herdr-app right-then-down placement in active parent tab + fallback
+"$PYEXE" -I - "$T/manifests" "$T/specs" <<'PY'
+import json, os, sys
+mdir, sdir = sys.argv[1], sys.argv[2]
+spec = os.path.join(sdir, "explore.md")
+with open(os.path.join(mdir, "four-explore.json"), "w", encoding="utf-8") as fh:
+    json.dump([{"spec_file": spec, "name": f"b4-{i}"} for i in range(1, 5)], fh)
+PY
+
+# 19e-1: Single launch in active parent tab (parent alone) -> right of t37, restore p-orig
+out=$(override_hc_cli="$hc_cli" override_herdr_app_cli="$herdr_app_cli" override_tid="t37" \
+  hc_get_mode="space" herdr_app_status_mode="ok" herdr_app_ls_mode="delayed-subagent" herdr_app_ls_ready_at="3" \
+  run_hc launch --spec-file "$T/specs/explore.md" --name "ha-1" --cwd "$T/work" --json)
+ec=$?
+CHECK_CODE='
+import json, sys
+ec, out, hc_log, ha_log = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+assert ec == 0, f"ec={ec} out={out}"
+data = json.loads(out)
+assert data["terminal"] == "t99" and data["visible"] is True, data
+assert data["space"] == "space-alpha" and data["tab"] == "tab-9", data
+assert "layout_warning" not in data, data
+hc_calls = [json.loads(line) for line in open(hc_log, encoding="utf-8") if line.strip()]
+rc = [c for c in hc_calls if c[0] == "run"][0]
+hc_part = rc[:rc.index("--")]
+assert "--label" not in hc_part, hc_part
+assert [c for c in hc_calls if c[0] == "label"] == [], hc_calls
+ha_calls = [json.loads(line) for line in open(ha_log, encoding="utf-8") if line.strip()]
+assert ha_calls == [
+    ["status"],
+    ["ls"],
+    ["ls"],
+    ["ls"],
+    ["status"],
+    ["do", "pane.focus", "--terminal", "t37"],
+    ["do", "terminal.keep", "--terminal", "t99", "--place", "right"],
+    ["do", "pane.focus", "--pane", "p-orig"],
+], ha_calls
+'
+check_py "herdr-app single launch (parent alone) polls ls, places right of t37, restores p-orig" "$ec" "$out" "$T/hc.log" "$T/herdr-app.log"
+
+# 19e-2: Single launch with existing worker t50 in parent tab -> down below t50, restore p-orig
+out=$(override_hc_cli="$hc_cli" override_herdr_app_cli="$herdr_app_cli" override_tid="t37" \
+  hc_get_mode="space" herdr_app_status_mode="ok" herdr_app_ls_mode="with-worker" \
+  run_hc launch --spec-file "$T/specs/explore.md" --name "ha-2" --cwd "$T/work" --json)
+ec=$?
+CHECK_CODE='
+import json, sys
+ec, out, ha_log = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+assert ec == 0, f"ec={ec} out={out}"
+data = json.loads(out)
+assert "layout_warning" not in data, data
+ha_calls = [json.loads(line) for line in open(ha_log, encoding="utf-8") if line.strip()]
+assert ["do", "pane.focus", "--terminal", "t50"] in ha_calls, ha_calls
+assert ["do", "terminal.keep", "--terminal", "t99", "--place", "down"] in ha_calls, ha_calls
+assert ha_calls[-1] == ["do", "pane.focus", "--pane", "p-orig"], ha_calls
+'
+check_py "herdr-app single launch with existing worker t50 places down of t50 and restores p-orig" "$ec" "$out" "$T/herdr-app.log"
+
+# 19e-3: Batch of 3 in active parent tab -> w1 right of t37, w2 down of t99, w3 down of t100, restore after each
+out=$(override_hc_cli="$hc_cli" override_herdr_app_cli="$herdr_app_cli" override_tid="t37" \
+  hc_get_mode="space" herdr_app_status_mode="ok" herdr_app_ls_mode="with-subagent" \
+  run_hc batch --manifest "$T/manifests/three-explore.json" --cwd "$T/work" --json)
+ec=$?
+CHECK_CODE='
+import json, sys
+ec, out, hc_log, ha_log = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+assert ec == 0, f"ec={ec} out={out}"
+data = json.loads(out)
+assert [w["tab"] for w in data["workers"]] == ["tab-9", "tab-9", "tab-9"], data
+assert all(w["visible"] is True and "layout_warning" not in w for w in data["workers"]), data["workers"]
+hc_calls = [json.loads(line) for line in open(hc_log, encoding="utf-8") if line.strip()]
+for rc in [c for c in hc_calls if c[0] == "run"]:
+    assert "--label" not in rc[:rc.index("--")], rc
+ha_calls = [json.loads(line) for line in open(ha_log, encoding="utf-8") if line.strip()]
+do_calls = [c for c in ha_calls if c[0] == "do"]
+assert do_calls == [
+    ["do", "pane.focus", "--terminal", "t37"],
+    ["do", "terminal.keep", "--terminal", "t99", "--place", "right"],
+    ["do", "pane.focus", "--pane", "p-orig"],
+    ["do", "pane.focus", "--terminal", "t99"],
+    ["do", "terminal.keep", "--terminal", "t100", "--place", "down"],
+    ["do", "pane.focus", "--pane", "p-orig"],
+    ["do", "pane.focus", "--terminal", "t100"],
+    ["do", "terminal.keep", "--terminal", "t101", "--place", "down"],
+    ["do", "pane.focus", "--pane", "p-orig"],
+], do_calls
+'
+check_py "herdr-app batch of 3 places right then down then down and restores p-orig after each" "$ec" "$out" "$T/hc.log" "$T/herdr-app.log"
+
+# 19e-4: Batch of 4 in active parent tab -> first 3 via herdr-app, 4th overflows via hc label with zero herdr-app calls
+out=$(override_hc_cli="$hc_cli" override_herdr_app_cli="$herdr_app_cli" override_tid="t37" \
+  hc_get_mode="space" herdr_app_status_mode="ok" herdr_app_ls_mode="with-subagent" \
+  run_hc batch --manifest "$T/manifests/four-explore.json" --cwd "$T/work" --json)
+ec=$?
+CHECK_CODE='
+import json, sys
+ec, out, hc_log, ha_log = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+assert ec == 0, f"ec={ec} out={out}"
+data = json.loads(out)
+assert [w["tab"] for w in data["workers"]] == ["tab-9", "tab-9", "tab-9", "odd-workers-t37-1"], data
+hc_calls = [json.loads(line) for line in open(hc_log, encoding="utf-8") if line.strip()]
+run_calls = [c for c in hc_calls if c[0] == "run"]
+assert len(run_calls) == 4, run_calls
+for rc in run_calls[:3]:
+    assert "--label" not in rc[:rc.index("--")], rc
+assert run_calls[3][:run_calls[3].index("--")][-4:] == [
+    "--label", "herdr.space=space-alpha", "--label", "herdr.tab=odd-workers-t37-1",
+], run_calls[3]
+ha_calls = [json.loads(line) for line in open(ha_log, encoding="utf-8") if line.strip()]
+keep_terms = [c[3] for c in ha_calls if c[:2] == ["do", "terminal.keep"]]
+assert keep_terms == ["t99", "t100", "t101"], keep_terms
+'
+check_py "herdr-app batch of 4 places 3 in parent_tab and overflows 4th via hc label without herdr-app" "$ec" "$out" "$T/hc.log" "$T/herdr-app.log"
+
+# 19e-5: Transient "no running terminal" retry succeeds within deadline and restores p-orig
+out=$(override_hc_cli="$hc_cli" override_herdr_app_cli="$herdr_app_cli" override_tid="t37" \
+  hc_get_mode="space" herdr_app_status_mode="ok" herdr_app_ls_mode="with-subagent" herdr_app_keep_mode="retry-once" \
+  run_hc launch --spec-file "$T/specs/explore.md" --name "ha-retry" --cwd "$T/work" --json)
+ec=$?
+CHECK_CODE='
+import json, sys
+ec, out, hc_log, ha_log = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+assert ec == 0, f"ec={ec} out={out}"
+data = json.loads(out)
+assert "layout_warning" not in data, data
+hc_calls = [json.loads(line) for line in open(hc_log, encoding="utf-8") if line.strip()]
+assert [c for c in hc_calls if c[0] == "label"] == [], hc_calls
+ha_calls = [json.loads(line) for line in open(ha_log, encoding="utf-8") if line.strip()]
+do_calls = [c for c in ha_calls if c[0] == "do"]
+assert do_calls == [
+    ["do", "pane.focus", "--terminal", "t37"],
+    ["do", "terminal.keep", "--terminal", "t99", "--place", "right"],
+    ["do", "pane.focus", "--pane", "p-orig"],
+    ["do", "pane.focus", "--terminal", "t37"],
+    ["do", "terminal.keep", "--terminal", "t99", "--place", "right"],
+    ["do", "pane.focus", "--pane", "p-orig"],
+], do_calls
+'
+check_py "herdr-app retries transient no running terminal and restores p-orig" "$ec" "$out" "$T/hc.log" "$T/herdr-app.log"
+
+# 19e-6: Persistent no running terminal timeout and keep error fall back to hc label with layout_warning and restore p-orig
+for kmode in "no-running-always" "error"; do
+  out=$(override_hc_cli="$hc_cli" override_herdr_app_cli="$herdr_app_cli" override_tid="t37" \
+    hc_get_mode="space" herdr_app_status_mode="ok" herdr_app_ls_mode="with-subagent" herdr_app_keep_mode="$kmode" \
+    run_hc launch --spec-file "$T/specs/explore.md" --name "ha-$kmode" --cwd "$T/work" --json)
+  ec=$?
+  CHECK_CODE='
+import json, sys
+ec, out, hc_log, ha_log = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+assert ec == 0, f"ec={ec} out={out}"
+data = json.loads(out)
+assert data["visible"] is True and data["space"] == "space-alpha" and data["tab"] == "tab-9", data
+assert data.get("layout_warning"), data
+hc_calls = [json.loads(line) for line in open(hc_log, encoding="utf-8") if line.strip()]
+assert ["label", "--json", "--", "t99", "herdr.space=space-alpha", "herdr.tab=tab-9"] in hc_calls, hc_calls
+ha_calls = [json.loads(line) for line in open(ha_log, encoding="utf-8") if line.strip()]
+assert ha_calls[-1] == ["do", "pane.focus", "--pane", "p-orig"], ha_calls
+'
+  check_py "herdr-app $kmode falls back to hc label with layout_warning and restores p-orig" "$ec" "$out" "$T/hc.log" "$T/herdr-app.log"
+done
+
+# 19e-7: Precondition fallbacks (other-tab, other-space, null-pane, status fail, ls no-parent) -> direct hc label, zero pane.focus/terminal.keep
+for pre_case in \
+  "other-tab|parent-only|0" \
+  "other-space|parent-only|0" \
+  "null-pane|parent-only|0" \
+  "empty-pane|parent-only|0" \
+  "fail|parent-only|0" \
+  "bad-json|parent-only|0" \
+  "ok|no-parent|0" \
+  "ok|fail|0"; do
+  IFS='|' read -r smode lmode _ <<<"$pre_case"
+  out=$(override_hc_cli="$hc_cli" override_herdr_app_cli="$herdr_app_cli" override_tid="t37" \
+    hc_get_mode="space" herdr_app_status_mode="$smode" herdr_app_ls_mode="$lmode" \
+    run_hc launch --spec-file "$T/specs/explore.md" --name "pre-fb" --cwd "$T/work" --json)
+  ec=$?
+  CHECK_CODE='
+import json, sys
+ec, out, hc_log, ha_log = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+assert ec == 0, f"ec={ec} out={out}"
+data = json.loads(out)
+assert data["visible"] is True and data["space"] == "space-alpha" and data["tab"] == "tab-9", data
+assert "layout_warning" not in data, data
+hc_calls = [json.loads(line) for line in open(hc_log, encoding="utf-8") if line.strip()]
+rc = [c for c in hc_calls if c[0] == "run"][0]
+hc_part = rc[:rc.index("--")]
+assert "herdr.space=space-alpha" in hc_part and "herdr.tab=tab-9" in hc_part, hc_part
+ha_calls = [json.loads(line) for line in open(ha_log, encoding="utf-8") if line.strip()]
+assert ha_calls and ha_calls[0] == ["status"], ha_calls
+assert [c for c in ha_calls if c[0] == "do"] == [], ha_calls
+'
+  check_py "herdr-app precondition ($smode / $lmode) falls back cleanly to hc run labels" "$ec" "$out" "$T/hc.log" "$T/herdr-app.log"
+done
+
+# User switches away mid-wait -> aborts without pane.focus/terminal.keep, falls back via hc label with no layout_warning
+out=$(override_hc_cli="$hc_cli" override_herdr_app_cli="$herdr_app_cli" override_tid="t37" \
+  hc_get_mode="space" herdr_app_status_mode="switch-after-1" herdr_app_ls_mode="with-subagent" \
+  run_hc launch --spec-file "$T/specs/explore.md" --name "mid-switch" --cwd "$T/work" --json)
+ec=$?
+CHECK_CODE='
+import json, sys
+ec, out, hc_log, ha_log = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+assert ec == 0, f"ec={ec} out={out}"
+data = json.loads(out)
+assert data["visible"] is True and data["space"] == "space-alpha" and data["tab"] == "tab-9", data
+assert "layout_warning" not in data, data
+hc_calls = [json.loads(line) for line in open(hc_log, encoding="utf-8") if line.strip()]
+assert ["label", "--json", "--", "t99", "herdr.space=space-alpha", "herdr.tab=tab-9"] in hc_calls, hc_calls
+ha_calls = [json.loads(line) for line in open(ha_log, encoding="utf-8") if line.strip()]
+assert [c for c in ha_calls if c[0] == "do"] == [], ha_calls
+'
+check_py "herdr-app user switching tab mid-wait falls back to hc label without stealing focus or warning" "$ec" "$out" "$T/hc.log" "$T/herdr-app.log"
+
+# --hidden and space-no-tab never invoke herdr-app
+for mode in "space" "space-no-tab"; do
+  if [[ "$mode" == "space" ]]; then
+    out=$(override_hc_cli="$hc_cli" override_herdr_app_cli="$herdr_app_cli" override_tid="t37" \
+      hc_get_mode="$mode" herdr_app_status_mode="ok" \
+      run_hc launch --spec-file "$T/specs/explore.md" --name "no-ha-$mode" --cwd "$T/work" --hidden --json)
+  else
+    out=$(override_hc_cli="$hc_cli" override_herdr_app_cli="$herdr_app_cli" override_tid="t37" \
+      hc_get_mode="$mode" herdr_app_status_mode="ok" \
+      run_hc launch --spec-file "$T/specs/explore.md" --name "no-ha-$mode" --cwd "$T/work" --json)
+  fi
+  ec=$?
+  CHECK_CODE='
+import json, sys
+ec, out, ha_log = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+assert ec == 0, f"ec={ec} out={out}"
+ha_calls = [json.loads(line) for line in open(ha_log, encoding="utf-8") if line.strip()]
+assert ha_calls == [], ha_calls
+'
+  check_py "non-parent-tab mode ($mode) makes zero herdr-app calls" "$ec" "$out" "$T/herdr-app.log"
+done
+
+# Unset HERDR_APP_CLI_COMMAND falls back to PATH lookup (finds mock herdr-app when in PATH, omits when missing)
+: >"$T/hc.log"
+: >"$T/herdr-app.log"
+out=$(env -i HOME="$T/home" USERPROFILE="$T/home" PATH="$T/hc-bin:$PATH" TMPDIR="$T/tmp" TEMP="$T/tmp" TMP="$T/tmp" \
+  ODD_FLOW_HOME="$T/odd" ANTIGRAVITY_CONVERSATION_ID="conv-test" HC_PYEXE="$PYEXE" \
+  HC_LOG="$T/hc.log" HERDR_APP_LOG="$T/herdr-app.log" HC_CLI_COMMAND="$hc_cli" HC_TERMINAL_ID="t37" \
+  HC_GET_MODE="space" HERDR_APP_STATUS_MODE="ok" HERDR_APP_LS_MODE="with-subagent" \
+  "$PYEXE" -I "$W" launch --spec-file "$T/specs/explore.md" --name "path-ha" --cwd "$T/work" --json 2>&1)
+ec=$?
+CHECK_CODE='
+import json, sys
+ec, out, ha_log = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+assert ec == 0, f"ec={ec} out={out}"
+ha_calls = [json.loads(line) for line in open(ha_log, encoding="utf-8") if line.strip()]
+assert any(c[:2] == ["do", "terminal.keep"] for c in ha_calls), ha_calls
+'
+check_py "unset HERDR_APP_CLI_COMMAND discovers herdr-app on PATH" "$ec" "$out" "$T/herdr-app.log"
+
+# 19e-8: Doc contract for herdr-app right-then-down stacking, fallback, and focus flash in Limits
+CHECK_CODE='
+import sys
+doc = open(sys.argv[1], encoding="utf-8").read()
+launch_sec = doc.split("## Launch workers", 1)[1].split("\n## ", 1)[0]
+limits_sec = doc.split("## Limits", 1)[1]
+for needle in ("right then down", "herdr-app", "falling back to `hc` labels"):
+    assert needle in launch_sec, f"missing herdr-app launch phrase: {needle}"
+for needle in ("herdr-app", "right-then-down", "focus"):
+    assert needle in limits_sec, f"missing focus flash phrase in Limits: {needle}"
+words = len(doc.split())
+assert words <= 850, f"hc-dispatch.md exceeds 850 word cap: {words}"
+'
+check_py "hc-dispatch.md documents herdr-app right-then-down stacking, hc label fallback, and focus flash within 850 words" "$HC_DOC"
 
 echo "passed=$pass failed=$fail scratch=$T"
 [ "$fail" -eq 0 ]

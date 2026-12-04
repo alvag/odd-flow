@@ -8,9 +8,12 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 
 # Isolated mode omits the script directory. Always import sibling odd-flow scripts.
@@ -28,6 +31,10 @@ STDOUT_SNIPPET_LIMIT = 200
 DEFAULT_MAX_TAB_PANES = 4
 MAX_OVERFLOW_TABS = 16
 MAX_TAB_PANES_ENV = "ODD_FLOW_HC_MAX_TAB_PANES"
+HERDR_APP_CLI_ENV = "HERDR_APP_CLI_COMMAND"
+HERDR_APP_TIMEOUT_SECS = 5
+HERDR_APP_KEEP_TIMEOUT_SECS = 2.0
+HERDR_APP_KEEP_POLL_SECS = 0.1
 GIT_TOPLEVEL_TIMEOUT_SECS = 10
 MANIFEST_WORKER_KEYS = frozenset({"spec_file", "name", "role", "cwd", "report_file", "hidden"})
 HC_PARENT_REASONS = {
@@ -146,6 +153,296 @@ def run_hc(argv, action, *, worker_name=None):
         raise RuntimeError(base) from exc
     except OSError as exc:
         raise RuntimeError(f"hc {action} failed: {exc}") from exc
+
+
+def herdr_app_command():
+    """Command argv prefix for herdr-app, or None when disabled or missing."""
+    if HERDR_APP_CLI_ENV in os.environ:
+        raw = os.environ[HERDR_APP_CLI_ENV].strip()
+        if not raw:
+            return None
+        try:
+            parts = shlex.split(raw)
+        except ValueError:
+            return None
+        return parts or None
+    found = shutil.which("herdr-app")
+    return [found] if found else None
+
+
+def run_herdr_app(argv):
+    """Run a herdr-app command cleanly, returning (CompletedProcess | None, error_message | None)."""
+    try:
+        proc = subprocess.run(
+            argv,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=HERDR_APP_TIMEOUT_SECS,
+        )
+        return proc, None
+    except subprocess.TimeoutExpired as exc:
+        return None, f"herdr-app timed out (limit: {exc.timeout}s)"
+    except OSError as exc:
+        return None, f"herdr-app failed: {exc}"
+
+
+def _herdr_app_error(proc, err):
+    if err:
+        return err
+    return _proc_error_detail(proc)
+
+
+def _inspect_herdr_app_status(herdr_cmd, parent_space, parent_tab):
+    """Return (in_parent_tab, orig_pane, error_message)."""
+    proc, err = run_herdr_app([*herdr_cmd, "status"])
+    if err or proc.returncode != 0:
+        return False, None, f"herdr-app status failed: {_herdr_app_error(proc, err)}"
+    try:
+        data = json.loads(proc.stdout)
+    except ValueError as exc:
+        return False, None, f"herdr-app status returned invalid JSON: {exc}"
+    if not isinstance(data, dict):
+        return False, None, "herdr-app status returned non-object JSON"
+    if data.get("space") != parent_space or data.get("tab") != parent_tab:
+        return False, None, None
+    focused_pane = data.get("focused_pane")
+    if not isinstance(focused_pane, str) or not focused_pane.strip():
+        return False, None, "herdr-app status missing focused_pane"
+    return True, focused_pane.strip(), None
+
+
+def _read_herdr_app_ls(herdr_cmd):
+    proc, err = run_herdr_app([*herdr_cmd, "ls"])
+    if err or proc.returncode != 0:
+        return None, f"herdr-app ls failed: {_herdr_app_error(proc, err)}"
+    try:
+        data = json.loads(proc.stdout)
+    except ValueError as exc:
+        return None, f"herdr-app ls returned invalid JSON: {exc}"
+    if not isinstance(data, dict):
+        return None, "herdr-app ls returned non-object JSON"
+    return data, None
+
+
+def _find_tab_terminals(ls_data, parent_space, parent_tab):
+    spaces = ls_data.get("spaces") if isinstance(ls_data, dict) else None
+    if not isinstance(spaces, list):
+        return None
+    for space in spaces:
+        if not isinstance(space, dict):
+            continue
+        space_id = space.get("id") if isinstance(space.get("id"), str) else space.get("space")
+        if space_id != parent_space:
+            continue
+        tabs = space.get("tabs")
+        if not isinstance(tabs, list):
+            return None
+        for tab in tabs:
+            if not isinstance(tab, dict):
+                continue
+            tab_id = tab.get("id") if isinstance(tab.get("id"), str) else tab.get("tab")
+            if tab_id != parent_tab:
+                continue
+            terminals = tab.get("terminals")
+            return terminals if isinstance(terminals, list) else None
+    return None
+
+
+def _sub_agents_contain(sub_agents, address):
+    if not isinstance(sub_agents, list):
+        return False
+    for item in sub_agents:
+        if isinstance(item, str):
+            if item == address:
+                return True
+        elif isinstance(item, dict):
+            if item.get("terminal") == address or item.get("address") == address or item.get("id") == address:
+                return True
+            if _sub_agents_contain(item.get("sub_agents"), address):
+                return True
+    return False
+
+
+def _ls_contains_address(ls_data, address):
+    spaces = ls_data.get("spaces") if isinstance(ls_data, dict) else None
+    if not isinstance(spaces, list):
+        return False
+    for space in spaces:
+        if not isinstance(space, dict):
+            continue
+        tabs = space.get("tabs")
+        if not isinstance(tabs, list):
+            continue
+        for tab in tabs:
+            if not isinstance(tab, dict):
+                continue
+            terminals = tab.get("terminals")
+            if not isinstance(terminals, list):
+                continue
+            for entry in terminals:
+                if not isinstance(entry, dict):
+                    continue
+                if entry.get("terminal") == address or _sub_agents_contain(entry.get("sub_agents"), address):
+                    return True
+    return False
+
+
+class HerdrAppPlacer:
+    """Stack parent-tab workers right-then-down via herdr-app when that tab is active."""
+
+    def __init__(self, hc_cmd, tid, parent_space, parent_tab):
+        self.hc_cmd = hc_cmd
+        self.tid = tid
+        self.parent_space = parent_space
+        self.parent_tab = parent_tab
+        self.herdr_cmd = herdr_app_command()
+        self.right_col = None
+
+    def can_place_before_spawn(self, placement):
+        visible, space, tab, layout_warning = placement
+        if (
+            self.herdr_cmd is None
+            or not visible
+            or layout_warning is not None
+            or not self.parent_space
+            or not self.parent_tab
+            or space != self.parent_space
+            or tab != self.parent_tab
+        ):
+            return False, None
+
+        in_tab, orig_pane, _ = _inspect_herdr_app_status(
+            self.herdr_cmd, self.parent_space, self.parent_tab
+        )
+        if not in_tab:
+            return False, None
+
+        ls_data, ls_err = _read_herdr_app_ls(self.herdr_cmd)
+        if ls_err is not None:
+            return False, None
+        tab_terminals = _find_tab_terminals(ls_data, self.parent_space, self.parent_tab)
+        if not isinstance(tab_terminals, list):
+            return False, None
+        if not any(isinstance(entry, dict) and entry.get("terminal") == self.tid for entry in tab_terminals):
+            return False, None
+
+        discovered = [
+            entry["terminal"]
+            for entry in tab_terminals
+            if isinstance(entry, dict)
+            and isinstance(entry.get("terminal"), str)
+            and entry["terminal"].strip()
+            and entry["terminal"] != self.tid
+        ]
+        if self.right_col is None:
+            self.right_col = discovered
+        else:
+            for addr in discovered:
+                if addr not in self.right_col:
+                    self.right_col.append(addr)
+        return True, orig_pane
+
+    def _fallback_hc_label(self, result, warning):
+        argv = [
+            *self.hc_cmd,
+            "label",
+            "--json",
+            "--",
+            result["terminal"],
+            f"herdr.space={self.parent_space}",
+            f"herdr.tab={self.parent_tab}",
+        ]
+        try:
+            proc = run_hc(argv, "label")
+        except RuntimeError as exc:
+            label_err = str(exc)
+        else:
+            label_err = (
+                None
+                if proc.returncode == 0
+                else f"hc label failed (exit {proc.returncode}): {_proc_error_detail(proc)}"
+            )
+
+        if label_err is None:
+            result["visible"] = True
+            result["space"] = self.parent_space
+            result["tab"] = self.parent_tab
+        else:
+            result["visible"] = False
+            result["space"] = None
+            result["tab"] = None
+            warning = f"{warning}; {label_err}" if warning else label_err
+
+        if warning:
+            result["layout_warning"] = warning
+
+    def place(self, result, orig_pane):
+        address = result["terminal"]
+        anchor = self.right_col[-1] if self.right_col else self.tid
+        direction = "down" if self.right_col else "right"
+        deadline = time.monotonic() + HERDR_APP_KEEP_TIMEOUT_SECS
+
+        # Poll herdr-app ls without changing focus until the child is registered or deadline expires.
+        while True:
+            ls_data, _ = _read_herdr_app_ls(self.herdr_cmd)
+            if ls_data is not None and _ls_contains_address(ls_data, address):
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(HERDR_APP_KEEP_POLL_SECS, remaining))
+
+        needs_restore = False
+        user_left = False
+        warning = None
+        try:
+            while True:
+                in_tab, _, status_err = _inspect_herdr_app_status(
+                    self.herdr_cmd, self.parent_space, self.parent_tab
+                )
+                if not in_tab:
+                    if status_err is None:
+                        user_left = True
+                    else:
+                        warning = status_err
+                    break
+
+                needs_restore = True
+                focus_proc, focus_err = run_herdr_app(
+                    [*self.herdr_cmd, "do", "pane.focus", "--terminal", anchor]
+                )
+                if focus_err or focus_proc.returncode != 0:
+                    warning = f"herdr-app pane.focus failed: {_herdr_app_error(focus_proc, focus_err)}"
+                    break
+
+                keep_proc, keep_err = run_herdr_app(
+                    [*self.herdr_cmd, "do", "terminal.keep", "--terminal", address, "--place", direction]
+                )
+                if not keep_err and keep_proc.returncode == 0:
+                    self.right_col.append(address)
+                    result["visible"] = True
+                    result["space"] = self.parent_space
+                    result["tab"] = self.parent_tab
+                    return
+
+                detail = _herdr_app_error(keep_proc, keep_err)
+                remaining = deadline - time.monotonic()
+                if "no running terminal" in detail.lower() and remaining > 0:
+                    run_herdr_app([*self.herdr_cmd, "do", "pane.focus", "--pane", orig_pane])
+                    needs_restore = False
+                    time.sleep(min(HERDR_APP_KEEP_POLL_SECS, remaining))
+                    continue
+
+                warning = f"herdr-app terminal.keep failed: {detail}"
+                break
+        finally:
+            if needs_restore and not user_left:
+                run_herdr_app([*self.herdr_cmd, "do", "pane.focus", "--pane", orig_pane])
+
+        self._fallback_hc_label(result, warning)
 
 
 def resolve_max_tab_panes(cli_value):
@@ -353,7 +650,10 @@ class TabLayoutPlanner:
         return True, self.parent_space, None, warning
 
 
-def spawn_worker(worker, hc_cmd, tid, placement):
+def spawn_worker(worker, hc_cmd, tid, placement, *, placer=None):
+    use_herdr_app, orig_pane = (
+        placer.can_place_before_spawn(placement) if placer is not None else (False, None)
+    )
     visible, space, tab, layout_warning = placement
     abs_report_file = worker["abs_report_file"]
     try:
@@ -374,7 +674,7 @@ def spawn_worker(worker, hc_cmd, tid, placement):
         "--cwd",
         worker["abs_cwd"],
     ]
-    if visible:
+    if visible and not use_herdr_app:
         hc_argv += ["--label", f"herdr.space={space}"]
         if tab:
             hc_argv += ["--label", f"herdr.tab={tab}"]
@@ -421,6 +721,8 @@ def spawn_worker(worker, hc_cmd, tid, placement):
     }
     if layout_warning:
         result["layout_warning"] = layout_warning
+    if use_herdr_app:
+        placer.place(result, orig_pane)
     return result
 
 
@@ -450,7 +752,8 @@ def cmd_launch(args):
     allocate_report_files([worker], tid)
     planner = TabLayoutPlanner(hc_cmd, tid, parent_space, parent_tab, max_tab_panes)
     placement = planner.assign(worker["hidden"])
-    result = spawn_worker(worker, hc_cmd, tid, placement)
+    placer = HerdrAppPlacer(hc_cmd, tid, parent_space, parent_tab)
+    result = spawn_worker(worker, hc_cmd, tid, placement, placer=placer)
     if args.json:
         print(json.dumps(result))
     else:
@@ -649,11 +952,12 @@ def cmd_batch(args):
 
     planner = TabLayoutPlanner(hc_cmd, tid, parent_space, parent_tab, max_tab_panes)
     placements = [planner.assign(worker["hidden"]) for worker in workers]
+    placer = HerdrAppPlacer(hc_cmd, tid, parent_space, parent_tab)
 
     launched = []
     for idx, (worker, placement) in enumerate(zip(workers, placements)):
         try:
-            launched.append(spawn_worker(worker, hc_cmd, tid, placement))
+            launched.append(spawn_worker(worker, hc_cmd, tid, placement, placer=placer))
         except (OSError, RuntimeError) as exc:
             launched_addrs = ", ".join(item["terminal"] for item in launched)
             already = f" (already launched: {launched_addrs})" if launched_addrs else ""

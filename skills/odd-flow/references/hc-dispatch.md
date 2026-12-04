@@ -8,16 +8,16 @@ Load when `profile.py show` or `resolve --json` reports `hc_terminal` and Orca i
 2. Write spec body from `assets/spec-template.md` with file tool (never heredocs) outside worktree (e.g. `$TMPDIR/odd-flow/<session>/<task-id>.body.md`), then `python3 <skill-dir>/scripts/spec.py build --role <role> --body <body-file> --out <spec-file>` (`--role review` for `review-*`).
 3. Launch (macOS Antigravity: bypass the terminal sandbox):
    - Single: `python3 <skill-dir>/scripts/hc_worker.py launch --spec-file <spec-file> --name <worker-name> [--role <role>] --json`
-   - Batch: write JSON manifest outside worktree and run `python3 <skill-dir>/scripts/hc_worker.py batch --manifest <manifest.json> --json` (validates specs, live names, and disjoint writer surfaces per Git repo root before spawning—one writer batch per repo tree at a time).
-   Both validate writer `## Allowed edit surfaces`, read `herdr.space`/`herdr.tab` from `$HC_TERMINAL_ID`, and place each worker as a split pane in the parent's tab up to 4 panes (`--max-tab-panes` / `ODD_FLOW_HC_MAX_TAB_PANES`, default 4: parent + 3 workers) before overflowing to `odd-workers-<parent>-<k>` tabs in `herdr.space` (same cap; new tab in the space when `herdr.tab` is absent, hidden when `herdr.space` is absent; `--hidden` opts out). Both spawn the resolved agent (`--no-daemon`, Codex) with `# Role: <role>`, `<spec-file>`, and `<report-file>`, returning `terminal` and `report_file`.
+   - Batch: write JSON manifest and run `python3 <skill-dir>/scripts/hc_worker.py batch --manifest <manifest.json> --json` (validates specs, live names, and disjoint writer surfaces per Git repo root—one writer batch per repo at a time).
+   Both validate writer `## Allowed edit surfaces`, read `herdr.space`/`herdr.tab` from `$HC_TERMINAL_ID`, and place each worker as a split pane in the parent's tab up to 4 panes (`--max-tab-panes` / `ODD_FLOW_HC_MAX_TAB_PANES`, default 4: parent + 3 workers)—stacking right then down via `herdr-app` when that tab is active, falling back to `hc` labels otherwise—before overflowing past 4 panes to `odd-workers-<parent>-<k>` tabs in `herdr.space` (same cap; new tab in the space when `herdr.tab` is absent, hidden when `herdr.space` is absent; `--hidden` opts out). Both spawn the resolved agent (`--no-daemon`, Codex) with `# Role: <role>`, `<spec-file>`, and `<report-file>`, returning `terminal` and `report_file`.
 
 ## Dependent units
 
-Record dependencies inline as `(after T#)` / `(after T1, T2)` in the feature doc's `## Tasks` `Route` column (no new state files) plus each `in_progress` worker's `terminal` and `report_file`. Start a dependent only after every dependency is `done` (checks passed) and surfaces are disjoint from running writers; cite the feature doc or upstream commits in its spec. On dependency failure/drop, mark pending dependents `blocked (depends on T#)` unless relaunching it. Without a feature doc, run dependents sequentially.
+Record dependencies inline as `(after T#)` in the feature doc's `## Tasks` `Route` column (no new state files) plus each `in_progress` `terminal` and `report_file`. Start dependents only once dependencies are `done` and surfaces stay disjoint from running writers; cite the feature doc or commits in the spec. Mark failed-dependency dependents `blocked (depends on T#)` unless relaunching. Without a feature doc, run sequentially.
 
 ## Wait for completion
 
-Run `hc wait <terminal> --json` (single) or `hc wait --children any --json` (batch) — **one wait per tool call, never sleep or poll in a loop**. Because `hc` delivers child news once and argv-launched workers lack a launch task, key completion on `report_file`: on every return (including `timeout`), handle every `children` entry and check all outstanding `report_file`s.
+Run `hc wait <terminal> --json` (single) or `hc wait --children any --json` (batch) — **one wait per tool call, never sleep or poll in a loop**. Since `hc` delivers child news once and argv workers lack launch tasks, key completion on `report_file`: on every return (including `timeout`), handle `children` and check outstanding `report_file`s.
 
 - `reason: "timeout"` (180s): check `report_file` or `hc read <terminal> --lines 40`; re-wait while progressing. After 2 consecutive 180s `timeout` check-ins without screen, turn, or report progress: `hc read`, `hc interrupt <terminal>`, and apply [delegation.md](delegation.md#correction-bounds) correction bounds.
 - `reason: "message"`: end the tool call to receive the message; re-wait while active.
@@ -26,7 +26,7 @@ Run `hc wait <terminal> --json` (single) or `hc wait --children any --json` (bat
 
 ## Blocked prompts and questions
 
-- **Transient `agy` auth noise**: `agy` emits `blocked (auth)` at startup (`google-antigravity/antigravity-cli#2227`). Never escalate it on sight: ignore at startup while `hc read` confirms starting/working progress, up to 2 consecutive hits per terminal; escalate if `hc read` shows a real auth prompt/error or hits the bound.
+- **Transient `agy` auth noise**: `agy` emits `blocked (auth)` at startup (`google-antigravity/antigravity-cli#2227`). Never escalate it on sight: ignore while `hc read` confirms progress, up to 2 consecutive hits per terminal; escalate on a real auth prompt or past the bound.
 - **Permission prompts** (`status: "blocked"` / note): run `hc read <terminal> --lines 80` and classify via [escalation.md](escalation.md) ("The main session settles" / "Goes to the person"):
   - Pre-check: before `hc keys`, re-check `hc get <terminal> --json` (still `blocked`, same `turn` and `status_ms`); abort if changed.
   - Person-only (trust/hooks, settings, outside worktree/scratch, persist/always-allow): leave unanswered; give person terminal address and prompt.
@@ -51,3 +51,4 @@ Run `python3 <skill-dir>/scripts/hc_worker.py release <terminal> --json` (resolv
 - macOS Antigravity parent: bypass the terminal sandbox for `hc_worker.py`/`hc`.
 - Remote `--on` and Windows `hc` workers are not covered here.
 - Visible-pane race: `hc keys` targets the terminal, not a prompt ID, leaving a residual race in the visible pane.
+- Focus flash: `herdr-app` right-then-down placement briefly shifts pane focus in the active parent tab before restoring it.
