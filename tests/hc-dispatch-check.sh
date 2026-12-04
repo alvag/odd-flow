@@ -337,7 +337,27 @@ if sub == "status":
         mode = "ok" if count == 1 else "other-tab"
     elif mode == "switch-space-after-1":
         mode = "ok" if count == 1 else "other-space"
-    if mode == "ok":
+    if mode == "pending-settle":
+        keep_indices = [i for i, c in enumerate(calls[:-1]) if len(c) >= 2 and c[0] == "do" and c[1] == "terminal.keep"]
+        if not keep_indices:
+            pane_id = "p-orig"
+        else:
+            polls_after = sum(1 for c in calls[keep_indices[-1] + 1:-1] if c and c[0] == "status")
+            pane_id = "p-orig" if polls_after == 0 else "p-new"
+        print(json.dumps({"space": "space-alpha", "tab": "tab-9", "focused_pane": pane_id}))
+    elif mode == "pending-batch":
+        keep_indices = [i for i, c in enumerate(calls[:-1]) if len(c) >= 2 and c[0] == "do" and c[1] == "terminal.keep"]
+        if not keep_indices:
+            pane_id = "p-orig"
+        else:
+            knum = len(keep_indices)
+            polls_after = sum(1 for c in calls[keep_indices[-1] + 1:-1] if c and c[0] == "status")
+            if polls_after == 0:
+                pane_id = "p-orig" if knum == 1 else f"p-w{knum - 1}"
+            else:
+                pane_id = f"p-w{knum}"
+        print(json.dumps({"space": "space-alpha", "tab": "tab-9", "focused_pane": pane_id}))
+    elif mode == "ok":
         print(json.dumps({"space": "space-alpha", "tab": "tab-9", "focused_pane": "p-orig"}))
     elif mode == "other-tab":
         print(json.dumps({"space": "space-alpha", "tab": "tab-other", "focused_pane": "p-orig"}))
@@ -416,7 +436,12 @@ elif sub == "do":
         if kmode == "error":
             print(json.dumps({"error": "keep failed"}))
             sys.exit(1)
-        print(json.dumps({"pane": "p-new", "terminal": rest[1]}))
+        if kmode == "pending":
+            print(json.dumps({"pending": True, "pane": "p-new", "terminal": rest[1]}))
+        elif kmode == "pending-batch":
+            print(json.dumps({"pending": True, "pane": f"p-w{kcount}", "terminal": rest[1]}))
+        else:
+            print(json.dumps({"pane": "p-new", "terminal": rest[1]}))
     else:
         sys.stderr.write(f"unexpected herdr-app do command: {cmd}\n")
         sys.exit(99)
@@ -2158,6 +2183,65 @@ words = len(doc.split())
 assert words <= 850, f"hc-dispatch.md exceeds 850 word cap: {words}"
 '
 check_py "hc-dispatch.md forbids ending turn idle on reason:message and requires report/hc get check + fresh hc wait" "$HC_DOC"
+
+# 19e-10: Pending terminal.keep polls status until new pane appears before restoring p-orig
+out=$(override_hc_cli="$hc_cli" override_herdr_app_cli="$herdr_app_cli" override_tid="t37" \
+  hc_get_mode="space" herdr_app_status_mode="pending-settle" herdr_app_ls_mode="with-subagent" herdr_app_keep_mode="pending" \
+  run_hc launch --spec-file "$T/specs/explore.md" --name "ha-pending" --cwd "$T/work" --json)
+ec=$?
+CHECK_CODE='
+import json, sys
+ec, out, ha_log = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+assert ec == 0, f"ec={ec} out={out}"
+data = json.loads(out)
+assert data["visible"] is True and "layout_warning" not in data, data
+ha_calls = [json.loads(line) for line in open(ha_log, encoding="utf-8") if line.strip()]
+assert ha_calls == [
+    ["status"],
+    ["ls"],
+    ["ls"],
+    ["status"],
+    ["do", "pane.focus", "--terminal", "t37"],
+    ["do", "terminal.keep", "--terminal", "t99", "--place", "right"],
+    ["status"],
+    ["status"],
+    ["do", "pane.focus", "--pane", "p-orig"],
+], ha_calls
+'
+check_py "herdr-app pending terminal.keep polls status until new pane before restoring p-orig" "$ec" "$out" "$T/herdr-app.log"
+
+# 19e-11: Batch of 3 with pending terminal.keep and status reflecting newly-kept pane restores p-orig for all 3
+out=$(override_hc_cli="$hc_cli" override_herdr_app_cli="$herdr_app_cli" override_tid="t37" \
+  hc_get_mode="space" herdr_app_status_mode="pending-batch" herdr_app_ls_mode="with-subagent" herdr_app_keep_mode="pending-batch" \
+  run_hc batch --manifest "$T/manifests/three-explore.json" --cwd "$T/work" --json)
+ec=$?
+CHECK_CODE='
+import json, sys
+ec, out, ha_log = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+assert ec == 0, f"ec={ec} out={out}"
+data = json.loads(out)
+assert [w["tab"] for w in data["workers"]] == ["tab-9", "tab-9", "tab-9"], data
+assert all(w["visible"] is True and "layout_warning" not in w for w in data["workers"]), data["workers"]
+ha_calls = [json.loads(line) for line in open(ha_log, encoding="utf-8") if line.strip()]
+do_calls = [c for c in ha_calls if c[0] == "do"]
+assert do_calls == [
+    ["do", "pane.focus", "--terminal", "t37"],
+    ["do", "terminal.keep", "--terminal", "t99", "--place", "right"],
+    ["do", "pane.focus", "--pane", "p-orig"],
+    ["do", "pane.focus", "--terminal", "t99"],
+    ["do", "terminal.keep", "--terminal", "t100", "--place", "down"],
+    ["do", "pane.focus", "--pane", "p-orig"],
+    ["do", "pane.focus", "--terminal", "t100"],
+    ["do", "terminal.keep", "--terminal", "t101", "--place", "down"],
+    ["do", "pane.focus", "--pane", "p-orig"],
+], do_calls
+keep_indices = [i for i, c in enumerate(ha_calls) if c[:2] == ["do", "terminal.keep"]]
+restore_indices = [i for i, c in enumerate(ha_calls) if c == ["do", "pane.focus", "--pane", "p-orig"]]
+assert len(keep_indices) == 3 and len(restore_indices) == 3, ha_calls
+for ki, ri in zip(keep_indices, restore_indices):
+    assert ha_calls[ki + 1:ri] == [["status"], ["status"]], (ki, ri, ha_calls[ki:ri + 1])
+'
+check_py "herdr-app batch of 3 with pending terminal.keep restores p-orig for all 3 workers" "$ec" "$out" "$T/herdr-app.log"
 
 echo "passed=$pass failed=$fail scratch=$T"
 [ "$fail" -eq 0 ]

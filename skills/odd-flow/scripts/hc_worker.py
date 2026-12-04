@@ -35,6 +35,7 @@ HERDR_APP_CLI_ENV = "HERDR_APP_CLI_COMMAND"
 HERDR_APP_TIMEOUT_SECS = 5
 HERDR_APP_KEEP_TIMEOUT_SECS = 2.0
 HERDR_APP_KEEP_POLL_SECS = 0.1
+HERDR_APP_PENDING_SETTLE_SECS = 0.5
 GIT_TOPLEVEL_TIMEOUT_SECS = 10
 MANIFEST_WORKER_KEYS = frozenset({"spec_file", "name", "role", "cwd", "report_file", "hidden"})
 HC_PARENT_REASONS = {
@@ -300,6 +301,7 @@ class HerdrAppPlacer:
         self.parent_tab = parent_tab
         self.herdr_cmd = herdr_app_command()
         self.right_col = None
+        self.orig_pane = None
 
     def can_place_before_spawn(self, placement):
         visible, space, tab, layout_warning = placement
@@ -314,7 +316,7 @@ class HerdrAppPlacer:
         ):
             return False, None
 
-        in_tab, orig_pane, _ = _inspect_herdr_app_status(
+        in_tab, focused_pane, _ = _inspect_herdr_app_status(
             self.herdr_cmd, self.parent_space, self.parent_tab
         )
         if not in_tab:
@@ -343,7 +345,9 @@ class HerdrAppPlacer:
             for addr in discovered:
                 if addr not in self.right_col:
                     self.right_col.append(addr)
-        return True, orig_pane
+        if self.orig_pane is None:
+            self.orig_pane = focused_pane
+        return True, self.orig_pane
 
     def _fallback_hc_label(self, result, warning):
         argv = [
@@ -378,6 +382,35 @@ class HerdrAppPlacer:
 
         if warning:
             result["layout_warning"] = warning
+
+    def _wait_pending_keep_settle(self, stdout_text, orig_pane):
+        """Wait for async terminal.keep focus shift before restoring; return True if user left tab."""
+        try:
+            keep_data = json.loads(stdout_text)
+        except ValueError:
+            return False
+        if not isinstance(keep_data, dict) or keep_data.get("pending") is not True:
+            return False
+        raw_pane = keep_data.get("pane")
+        if not isinstance(raw_pane, str):
+            return False
+        new_pane = raw_pane.strip()
+        if not new_pane or new_pane == orig_pane:
+            return False
+
+        settle_deadline = time.monotonic() + HERDR_APP_PENDING_SETTLE_SECS
+        while True:
+            in_tab, current_pane, status_err = _inspect_herdr_app_status(
+                self.herdr_cmd, self.parent_space, self.parent_tab
+            )
+            if not in_tab:
+                return status_err is None
+            if current_pane == new_pane:
+                return False
+            remaining = settle_deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(HERDR_APP_KEEP_POLL_SECS, remaining))
 
     def place(self, result, orig_pane):
         address = result["terminal"]
@@ -422,6 +455,8 @@ class HerdrAppPlacer:
                     [*self.herdr_cmd, "do", "terminal.keep", "--terminal", address, "--place", direction]
                 )
                 if not keep_err and keep_proc.returncode == 0:
+                    if self._wait_pending_keep_settle(keep_proc.stdout, orig_pane):
+                        user_left = True
                     self.right_col.append(address)
                     result["visible"] = True
                     result["space"] = self.parent_space
