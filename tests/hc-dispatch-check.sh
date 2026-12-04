@@ -335,6 +335,8 @@ if sub == "status":
     count = sum(1 for c in calls if c and c[0] == "status")
     if mode == "switch-after-1":
         mode = "ok" if count == 1 else "other-tab"
+    elif mode == "switch-after-2":
+        mode = "ok" if count <= 2 else "other-tab"
     elif mode == "switch-space-after-1":
         mode = "ok" if count == 1 else "other-space"
     if mode == "pending-settle":
@@ -1653,14 +1655,28 @@ for ocase in \
 done
 
 # Git root grouping: same repo subdirs caught; separate Git worktrees allowed
-mkdir -p "$T/git-main/sub1" "$T/git-main/sub2" "$T/git-wt"
-git -C "$T/git-main" init -q
-git -C "$T/git-main" config user.email "test@example.com"
-git -C "$T/git-main" config user.name "Test"
-printf 'init\n' >"$T/git-main/README.md"
-git -C "$T/git-main" add README.md
-git -C "$T/git-main" commit -q -m "init"
-git -C "$T/git-main" worktree add -q -b wt-branch "$T/git-wt"
+run_isolated_git() {
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
+    git -c commit.gpgsign=false -c tag.gpgsign=false -c core.hooksPath=/dev/null "$@"
+}
+mkdir -p "$T/git-main/sub1" "$T/git-main/sub2"
+if run_isolated_git -C "$T/git-main" init -q \
+  && run_isolated_git -C "$T/git-main" config user.email "test@example.com" \
+  && run_isolated_git -C "$T/git-main" config user.name "Test" \
+  && printf 'init\n' >"$T/git-main/README.md" \
+  && run_isolated_git -C "$T/git-main" add README.md \
+  && run_isolated_git -C "$T/git-main" commit -q -m "init" \
+  && run_isolated_git -C "$T/git-main" worktree add -q -b wt-branch "$T/git-wt" \
+  && [[ -e "$T/git-wt/.git" ]] \
+  && wt_top=$(run_isolated_git -C "$T/git-wt" rev-parse --show-toplevel) \
+  && main_top=$(run_isolated_git -C "$T/git-main" rev-parse --show-toplevel) \
+  && [[ -n "$wt_top" && -n "$main_top" && "$wt_top" != "$main_top" ]]; then
+  pass=$((pass + 1))
+  echo "PASS git worktree fixture setup creates distinct worktree root"
+else
+  fail=$((fail + 1))
+  echo "FAIL git worktree fixture setup creates distinct worktree root"
+fi
 
 "$PYEXE" -I - "$T/manifests" "$T/specs" "$T/git-main" "$T/git-wt" <<'PY'
 import json, os, sys
@@ -1690,6 +1706,44 @@ out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
   run_hc batch --manifest "$T/manifests/diff-worktrees.json" --json)
 ec=$?
 assert_exit_and_contains "batch allows identical relative surfaces across separate Git worktrees" 0 "$ec" '"wt-2"' "$out"
+
+# Abnormal git rev-parse failures fail closed instead of falling back to per-subdir roots
+mkdir -p "$T/bad-git-bin" "$T/non-git-a" "$T/non-git-b"
+cat >"$T/bad-git-bin/git" <<'SH'
+#!/bin/sh
+echo "simulated git failure" >&2
+exit 1
+SH
+chmod +x "$T/bad-git-bin/git"
+if [[ "$platform" == win32 ]]; then
+  printf '@echo simulated git failure 1>&2\r\n@exit /b 1\r\n' >"$T/bad-git-bin/git.cmd"
+fi
+"$PYEXE" -I - "$T/manifests" "$T/specs" "$T/non-git-a" "$T/non-git-b" <<'PY'
+import json, os, sys
+mdir, sdir, dir_a, dir_b = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+with open(os.path.join(mdir, "non-git-siblings.json"), "w", encoding="utf-8") as fh:
+    json.dump([
+        {"spec_file": os.path.join(sdir, "w-a.md"), "name": "ng-1", "cwd": dir_a},
+        {"spec_file": os.path.join(sdir, "w-a.md"), "name": "ng-2", "cwd": dir_b},
+    ], fh)
+PY
+
+out=$(override_path="$T/bad-git-bin:$PATH" override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
+  run_hc batch --manifest "$T/manifests/same-repo-subdirs.json" --json)
+ec=$?
+assert_exit_and_contains "batch fails closed when git rev-parse exits non-zero" 2 "$ec" "cannot determine git repository root" "$out"
+assert_zero_run_calls "batch git rev-parse failure makes zero hc run calls"
+
+out=$(override_path="$T/empty-path" override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
+  run_hc batch --manifest "$T/manifests/same-repo-subdirs.json" --json)
+ec=$?
+assert_exit_and_contains "batch fails closed when git binary is missing inside git repo" 2 "$ec" "git executable is missing" "$out"
+assert_zero_run_calls "batch missing git inside repo makes zero hc run calls"
+
+out=$(override_path="$T/empty-path" override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
+  run_hc batch --manifest "$T/manifests/non-git-siblings.json" --json)
+ec=$?
+assert_exit_and_contains "batch allows separate non-git dirs when git binary is missing" 0 "$ec" '"ng-2"' "$out"
 
 # Partial failure in batch stops spawning remaining workers and outputs structured JSON + stderr
 override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
@@ -1978,6 +2032,7 @@ assert ha_calls == [
     ["status"],
     ["do", "pane.focus", "--terminal", "t37"],
     ["do", "terminal.keep", "--terminal", "t99", "--place", "right"],
+    ["status"],
     ["do", "pane.focus", "--pane", "p-orig"],
 ], ha_calls
 '
@@ -2082,6 +2137,30 @@ assert do_calls == [
 ], do_calls
 '
 check_py "herdr-app retries transient no running terminal and restores p-orig" "$ec" "$out" "$T/hc.log" "$T/herdr-app.log"
+
+# User switches tabs during retryable "no running terminal" error -> skips p-orig focus restore and falls back via hc label
+out=$(override_hc_cli="$hc_cli" override_herdr_app_cli="$herdr_app_cli" override_tid="t37" \
+  hc_get_mode="space" herdr_app_status_mode="switch-after-2" herdr_app_ls_mode="with-subagent" herdr_app_keep_mode="retry-once" \
+  run_hc launch --spec-file "$T/specs/explore.md" --name "ha-retry-switch" --cwd "$T/work" --json)
+ec=$?
+CHECK_CODE='
+import json, sys
+ec, out, hc_log, ha_log = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+assert ec == 0, f"ec={ec} out={out}"
+data = json.loads(out)
+assert data["visible"] is True and data["space"] == "space-alpha" and data["tab"] == "tab-9", data
+assert "layout_warning" not in data, data
+hc_calls = [json.loads(line) for line in open(hc_log, encoding="utf-8") if line.strip()]
+assert ["label", "--json", "--", "t99", "herdr.space=space-alpha", "herdr.tab=tab-9"] in hc_calls, hc_calls
+ha_calls = [json.loads(line) for line in open(ha_log, encoding="utf-8") if line.strip()]
+do_calls = [c for c in ha_calls if c[0] == "do"]
+assert ["do", "pane.focus", "--pane", "p-orig"] not in do_calls, do_calls
+assert do_calls == [
+    ["do", "pane.focus", "--terminal", "t37"],
+    ["do", "terminal.keep", "--terminal", "t99", "--place", "right"],
+], do_calls
+'
+check_py "herdr-app skips p-orig restore and falls back via hc label when user switches tab during retryable error" "$ec" "$out" "$T/hc.log" "$T/herdr-app.log"
 
 # 19e-6: Persistent no running terminal timeout and keep error fall back to hc label with layout_warning and restore p-orig
 for kmode in "no-running-always" "error"; do
@@ -2253,6 +2332,7 @@ assert ha_calls == [
     ["do", "terminal.keep", "--terminal", "t99", "--place", "right"],
     ["status"],
     ["status"],
+    ["status"],
     ["do", "pane.focus", "--pane", "p-orig"],
 ], ha_calls
 '
@@ -2287,7 +2367,7 @@ keep_indices = [i for i, c in enumerate(ha_calls) if c[:2] == ["do", "terminal.k
 restore_indices = [i for i, c in enumerate(ha_calls) if c == ["do", "pane.focus", "--pane", "p-orig"]]
 assert len(keep_indices) == 3 and len(restore_indices) == 3, ha_calls
 for ki, ri in zip(keep_indices, restore_indices):
-    assert ha_calls[ki + 1:ri] == [["status"], ["status"]], (ki, ri, ha_calls[ki:ri + 1])
+    assert ha_calls[ki + 1:ri] == [["status"], ["status"], ["status"]], (ki, ri, ha_calls[ki:ri + 1])
 '
 check_py "herdr-app batch of 3 with pending terminal.keep restores p-orig for all 3 workers" "$ec" "$out" "$T/herdr-app.log"
 

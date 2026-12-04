@@ -412,6 +412,16 @@ class HerdrAppPlacer:
                 return False
             time.sleep(min(HERDR_APP_KEEP_POLL_SECS, remaining))
 
+    def _restore_focus_if_in_tab(self, orig_pane):
+        """Restore orig_pane focus only when parent tab is active; return True if user left."""
+        in_tab, _, status_err = _inspect_herdr_app_status(
+            self.herdr_cmd, self.parent_space, self.parent_tab
+        )
+        if in_tab:
+            run_herdr_app([*self.herdr_cmd, "do", "pane.focus", "--pane", orig_pane])
+            return False
+        return status_err is None
+
     def place(self, result, orig_pane):
         address = result["terminal"]
         anchor = self.right_col[-1] if self.right_col else self.tid
@@ -466,7 +476,10 @@ class HerdrAppPlacer:
                 detail = _herdr_app_error(keep_proc, keep_err)
                 remaining = deadline - time.monotonic()
                 if "no running terminal" in detail.lower() and remaining > 0:
-                    run_herdr_app([*self.herdr_cmd, "do", "pane.focus", "--pane", orig_pane])
+                    if self._restore_focus_if_in_tab(orig_pane):
+                        user_left = True
+                        needs_restore = False
+                        break
                     needs_restore = False
                     time.sleep(min(HERDR_APP_KEEP_POLL_SECS, remaining))
                     continue
@@ -475,7 +488,7 @@ class HerdrAppPlacer:
                 break
         finally:
             if needs_restore and not user_left:
-                run_herdr_app([*self.herdr_cmd, "do", "pane.focus", "--pane", orig_pane])
+                self._restore_focus_if_in_tab(orig_pane)
 
         self._fallback_hc_label(result, warning)
 
@@ -865,11 +878,32 @@ def _git_toplevel(cwd):
             errors="replace",
             timeout=GIT_TOPLEVEL_TIMEOUT_SECS,
         )
-        if proc.returncode == 0 and proc.stdout.strip():
-            return os.path.realpath(proc.stdout.strip())
-    except (OSError, subprocess.SubprocessError):
-        pass
-    return os.path.realpath(cwd)
+    except FileNotFoundError as exc:
+        real_cwd = os.path.realpath(cwd)
+        cur = Path(real_cwd)
+        for ancestor in (cur, *cur.parents):
+            if os.path.lexists(ancestor / ".git"):
+                raise profile.ProfileError(
+                    f"cannot determine git repository root for {cwd!r}: git executable is missing"
+                ) from exc
+        return real_cwd
+    except subprocess.TimeoutExpired as exc:
+        raise profile.ProfileError(
+            f"cannot determine git repository root for {cwd!r}: git rev-parse timed out after {exc.timeout}s"
+        ) from exc
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise profile.ProfileError(
+            f"cannot determine git repository root for {cwd!r}: {exc}"
+        ) from exc
+
+    if proc.returncode == 0 and proc.stdout.strip():
+        return os.path.realpath(proc.stdout.strip())
+    if proc.returncode == 128 and "not a git repository" in proc.stderr.lower():
+        return os.path.realpath(cwd)
+    detail = _proc_error_detail(proc) if proc.returncode != 0 else "empty git rev-parse output"
+    raise profile.ProfileError(
+        f"cannot determine git repository root for {cwd!r}: {detail}"
+    )
 
 
 def _surface_fixed_prefix(entry):
