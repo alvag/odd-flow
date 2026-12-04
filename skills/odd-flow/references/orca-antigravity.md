@@ -12,9 +12,9 @@ Antigravity may ask for trust in a new worktree. If terminal step 3 of [Launch o
 
 ## Permission prompts
 
-An Antigravity worker can pause with `stopReason=needs-input`. The `orca orchestration` lifecycle commands (`send`, `check`, `ask`, `reply`, `task-update`) can run outside the terminal sandbox, which blocks Orca on Windows. Outside the sandbox, Auto mode's review sometimes approves these commands and sometimes asks. Declining a prompt ends the worker's turn before it can send `worker_done`.
+An Antigravity worker can pause with `stopReason=needs-input`. The `orca orchestration` lifecycle commands (`send`, `check`, `ask`, `reply`, `task-update`) can run outside the terminal sandbox, which blocks Orca on Windows. Outside it, Auto mode's review may approve or ask. On Orca 1.4.288+, these prompts carry an approval id: see [Worker permission prompts](escalation.md#worker-permission-prompts). `deny` mails its reason, so the worker sends `worker_done`; declining without mail ends its turn.
 
-When the escalation has no approval id (observed on macOS), the user answers in the worker's terminal: tell them which worker waits, the command and why, as [Worker permission prompts](escalation.md#worker-permission-prompts) says. They can approve once or fix the allow rule; never persist a rule for them. odd-flow's Antigravity hook does not auto-approve lifecycle commands; the user's allow rule is the fix.
+Without an approval id, the user answers in the worker's terminal: tell them which worker waits, the command and why. They can approve once or fix the allow rule; never persist a rule. odd-flow's Antigravity hook does not auto-approve lifecycle commands; the user's allow rule is the fix.
 
 ## Lifecycle allow rule
 
