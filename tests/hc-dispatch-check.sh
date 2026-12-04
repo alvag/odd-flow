@@ -860,5 +860,117 @@ assert calls == [["get", "--json", "--", "t99"]], calls
   check_py "release $owner_case makes zero kill/rm calls" "$T/hc.log"
 done
 
+# 20. Doc contract checks for hc-dispatch.md and escalation.md (S1-S3, S6-S7, S9)
+HC_DOC="$ROOT/skills/odd-flow/references/hc-dispatch.md"
+ESC_DOC="$ROOT/skills/odd-flow/references/escalation.md"
+
+# S6: orca_chat is absent (not null)
+CHECK_CODE='
+import sys
+doc = open(sys.argv[1], encoding="utf-8").read()
+assert "`orca_terminal` is null and `orca_chat` is absent" in doc, "missing orca_chat absent contract"
+assert "and `orca_chat` are null" not in doc, "stale orca_chat null claim still present"
+'
+check_py "hc-dispatch.md documents orca_terminal null and orca_chat absent (S6)" "$HC_DOC"
+
+# S9: herdr.tab split pane in parent tab with fallbacks
+CHECK_CODE='
+import sys
+doc = open(sys.argv[1], encoding="utf-8").read()
+for needle in (
+    "herdr.space",
+    "herdr.tab",
+    "split pane in the parent'\''s tab",
+    "new tab in the space when `herdr.tab` is absent",
+    "hidden when `herdr.space` is absent",
+    "`--hidden` opts out",
+):
+    assert needle in doc, f"missing S9 phrase: {needle}"
+'
+check_py "hc-dispatch.md documents herdr.tab split behavior and fallbacks (S9)" "$HC_DOC"
+
+# S1: report-file turn-end worker question channel
+CHECK_CODE='
+import sys
+doc = open(sys.argv[1], encoding="utf-8").read()
+for needle in (
+    "status: interaction_required",
+    "question:",
+    "interactive ask tools",
+    "hc send <terminal>",
+    "fresh per-turn `report_file`",
+    "hc wait <terminal> --json",
+):
+    assert needle in doc, f"missing S1 phrase: {needle}"
+'
+check_py "hc-dispatch.md documents turn-end report_file worker questions (S1)" "$HC_DOC"
+
+# S2: Blocked prompts section, hc keys, no --force, escalation.md pointer and word cap
+CHECK_CODE='
+import sys
+hc_doc = open(sys.argv[1], encoding="utf-8").read()
+esc_doc = open(sys.argv[2], encoding="utf-8").read()
+assert "## Blocked prompts and questions" in hc_doc, "missing ## Blocked prompts and questions"
+for needle in (
+    "hc read <terminal> --lines 80",
+    "The main session settles",
+    "Goes to the person",
+    "hc keys <terminal>",
+    "never `hc send --force`",
+    "always-allow",
+    "Record every answered prompt",
+):
+    assert needle in hc_doc, f"missing S2 phrase in hc-dispatch.md: {needle}"
+assert "In Orca," in esc_doc and "hc-dispatch.md" in esc_doc, "escalation.md missing Orca scope + hc-dispatch.md pointer"
+words = len(esc_doc.split())
+assert words <= 552, f"escalation.md exceeds 552 word cap: {words}"
+'
+check_py "hc-dispatch.md and escalation.md document hc keys prompt handling within word cap (S2)" "$HC_DOC" "$ESC_DOC"
+
+# S3: 2 consecutive 180s timeout stall bound + hc interrupt + correction bounds
+CHECK_CODE='
+import sys
+doc = open(sys.argv[1], encoding="utf-8").read()
+for needle in (
+    "2 consecutive 180s `timeout` check-ins",
+    "hc interrupt <terminal>",
+    "correction bounds",
+):
+    assert needle in doc, f"missing S3 phrase: {needle}"
+'
+check_py "hc-dispatch.md documents 2-check-in stall bound and hc interrupt (S3)" "$HC_DOC"
+
+# S7: agy transient blocked (auth) noise
+CHECK_CODE='
+import sys
+doc = open(sys.argv[1], encoding="utf-8").read()
+for needle in (
+    "blocked (auth)",
+    "google-antigravity/antigravity-cli#2227",
+    "Never escalate it",
+):
+    assert needle in doc, f"missing S7 phrase: {needle}"
+'
+check_py "hc-dispatch.md documents agy transient blocked (auth) noise (S7)" "$HC_DOC"
+
+# Preservation: existing hc-dispatch.md working rules remain intact
+CHECK_CODE='
+import sys
+doc = open(sys.argv[1], encoding="utf-8").read()
+for needle in (
+    "one wait per tool call",
+    "reason: \"message\"",
+    "turn == 0",
+    "hc read <terminal> --lines 100",
+    "worker_done",
+    "hc_worker.py release",
+    "--no-daemon",
+    "bypass the terminal sandbox",
+    "single sequential worker",
+):
+    assert needle in doc, f"missing preserved rule: {needle}"
+'
+check_py "hc-dispatch.md preserves all existing working rules" "$HC_DOC"
+
 echo "passed=$pass failed=$fail scratch=$T"
 [ "$fail" -eq 0 ]
