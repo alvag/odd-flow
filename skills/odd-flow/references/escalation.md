@@ -32,7 +32,7 @@ Waiting on the person stops only the work that needs the answer.
 Answer a permission prompt only with Orca's `approve` or `deny`; never send keystrokes to the worker's pane.
 
 1. **Detect.** An escalation carries `stopReason=needs-input`. Check both `ORCA agent list --state waiting` and `--state blocked`: the state depends on the agent.
-2. **Read** the tool, the exact command and `approval.approvalId` from the escalation. Without an approval id (observed for Antigravity), only a person can answer, in the worker's terminal: tell the person which worker waits, the command and why, and carry on with other work.
+2. **Read** the tool, the exact command and `approval.approvalId` from the escalation. Without an approval id, only a person can answer, in the worker's terminal: tell the person which worker waits, the command and why, and carry on with other work.
 3. **Decide** by the two lists above:
    - A command the main session settles: approve it.
    - A command outside the worker's spec or the brief's scope: deny it and say what to do instead. If the work cannot finish without it, ask the person.
