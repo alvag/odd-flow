@@ -147,6 +147,12 @@ case "$sub" in
       child-finished)
         printf '{"id":"%s","address":"%s","state":"finished","parent":"t37"}\n' "$4" "$4"
         ;;
+      child-alias)
+        printf '{"id":"t99","address":"t99","state":"working","parent":"t37"}\n'
+        ;;
+      bad-address)
+        printf '{"id":"t99","address":"bad$addr","state":"working","parent":"t37"}\n'
+        ;;
       other-parent)
         printf '{"id":"%s","address":"%s","state":"working","parent":"t999"}\n' "$4" "$4"
         ;;
@@ -178,9 +184,25 @@ case "$sub" in
     esac
     ;;
   run)
-    case "${HC_RUN_MODE:-ok}" in
+    run_mode=$("$HC_PYEXE" -I - "${HC_LOG:-}" "${HC_RUN_MODE:-ok}" "${HC_RUN_FAIL_AT:-}" <<'PY'
+import json, sys
+log_path, mode, fail_at = sys.argv[1], sys.argv[2], sys.argv[3]
+run_idx = 1
+if log_path:
+    with open(log_path, encoding="utf-8") as fh:
+        calls = [json.loads(line) for line in fh if line.strip()]
+    run_idx = sum(1 for c in calls if c and c[0] == "run")
+if fail_at and str(run_idx) != fail_at:
+    mode = "ok"
+print(f"{mode}|{run_idx}")
+PY
+)
+    eff_mode="${run_mode%|*}"
+    run_idx="${run_mode#*|}"
+    case "$eff_mode" in
       ok)
-        printf '{"id":"t99","address":"t99","state":"running"}\n'
+        addr_num=$((98 + run_idx))
+        printf '{"id":"t%s","address":"t%s","state":"running"}\n' "$addr_num" "$addr_num"
         ;;
       fail)
         echo "spawn rejected by core" >&2
@@ -203,6 +225,49 @@ case "$sub" in
         sleep 2
         ;;
     esac
+    ;;
+  ls)
+    shift
+    "$HC_PYEXE" -I - "$@" <<'PY'
+import json, os, sys
+args = sys.argv[1:]
+mode = os.environ.get("HC_LS_MODE", "ok")
+labels = {}
+i = 0
+while i < len(args):
+    if args[i] == "--label" and i + 1 < len(args) and "=" in args[i + 1]:
+        k, v = args[i + 1].split("=", 1)
+        labels[k] = v
+        i += 2
+    else:
+        i += 1
+if mode == "fail":
+    sys.stderr.write("ls failed\n")
+    sys.exit(1)
+if mode == "overflow-fail" and labels.get("herdr.tab", "").startswith("odd-workers-"):
+    sys.stderr.write("ls overflow failed\n")
+    sys.exit(1)
+if mode == "bad-json":
+    print("not-json")
+    sys.exit(0)
+if mode == "no-terminals":
+    print('{"items":[]}')
+    sys.exit(0)
+tab = labels.get("herdr.tab")
+if tab is not None:
+    counts = json.loads(os.environ.get("HC_LS_COUNTS", "{}"))
+    if tab in counts:
+        n = counts[tab]
+    elif tab == "tab-9":
+        n = 1
+    else:
+        n = 0
+    terms = [{"id": f"p{idx}", "address": f"p{idx}", "name": f"pane-{idx}"} for idx in range(n)]
+else:
+    names = json.loads(os.environ.get("HC_LS_NAMES", "[]"))
+    terms = [{"id": f"live-{idx}", "address": f"live-{idx}", "name": nm} for idx, nm in enumerate(names)]
+print(json.dumps({"terminals": terms}))
+PY
     ;;
   kill)
     case "${HC_KILL_MODE:-ok}" in
@@ -265,9 +330,44 @@ run_hc() {
     ${override_tid+HC_TERMINAL_ID="$override_tid"} \
     ${hc_get_mode+HC_GET_MODE="$hc_get_mode"} \
     ${hc_run_mode+HC_RUN_MODE="$hc_run_mode"} \
+    ${hc_run_fail_at+HC_RUN_FAIL_AT="$hc_run_fail_at"} \
     ${hc_kill_mode+HC_KILL_MODE="$hc_kill_mode"} \
     ${hc_rm_mode+HC_RM_MODE="$hc_rm_mode"} \
+    ${hc_ls_mode+HC_LS_MODE="$hc_ls_mode"} \
+    ${hc_ls_counts+HC_LS_COUNTS="$hc_ls_counts"} \
+    ${hc_ls_names+HC_LS_NAMES="$hc_ls_names"} \
+    ${override_max_tab_panes+ODD_FLOW_HC_MAX_TAB_PANES="$override_max_tab_panes"} \
     "$PYEXE" -I "$W" "$@" 2>&1
+}
+
+run_hc_split() {
+  : >"$T/hc.log"
+  : >"$T/stdout.log"
+  : >"$T/stderr.log"
+  env -i \
+    HOME="$T/home" \
+    USERPROFILE="$T/home" \
+    PATH="${override_path-$PATH}" \
+    TMPDIR="$T/tmp" \
+    TEMP="$T/tmp" \
+    TMP="$T/tmp" \
+    ODD_FLOW_HOME="$T/odd" \
+    ANTIGRAVITY_CONVERSATION_ID="conv-test" \
+    HC_PYEXE="$PYEXE" \
+    HC_LOG="$T/hc.log" \
+    ${override_profile+ODD_PROFILE="$override_profile"} \
+    ${override_hc_cli+HC_CLI_COMMAND="$override_hc_cli"} \
+    ${override_tid+HC_TERMINAL_ID="$override_tid"} \
+    ${hc_get_mode+HC_GET_MODE="$hc_get_mode"} \
+    ${hc_run_mode+HC_RUN_MODE="$hc_run_mode"} \
+    ${hc_run_fail_at+HC_RUN_FAIL_AT="$hc_run_fail_at"} \
+    ${hc_kill_mode+HC_KILL_MODE="$hc_kill_mode"} \
+    ${hc_rm_mode+HC_RM_MODE="$hc_rm_mode"} \
+    ${hc_ls_mode+HC_LS_MODE="$hc_ls_mode"} \
+    ${hc_ls_counts+HC_LS_COUNTS="$hc_ls_counts"} \
+    ${hc_ls_names+HC_LS_NAMES="$hc_ls_names"} \
+    ${override_max_tab_panes+ODD_FLOW_HC_MAX_TAB_PANES="$override_max_tab_panes"} \
+    "$PYEXE" -I "$W" "$@" >"$T/stdout.log" 2>"$T/stderr.log"
 }
 
 check_py() {
@@ -477,6 +577,7 @@ assert ec == 0, f"ec={ec} out={out}"
 data = json.loads(out)
 assert data["visible"] is False and data["space"] is None and data["tab"] is None, data
 calls = [json.loads(line) for line in open(log_path, encoding="utf-8") if line.strip()]
+assert [c for c in calls if c[0] == "ls"] == [], calls
 rc = [c for c in calls if c[0] == "run"][0]
 hc_part = rc[:rc.index("--")]
 assert "--label" not in hc_part, hc_part
@@ -495,6 +596,7 @@ assert ec == 0, f"ec={ec} out={out}"
 data = json.loads(out)
 assert data["visible"] is True and data["space"] == "space-alpha" and data["tab"] is None, data
 calls = [json.loads(line) for line in open(log_path, encoding="utf-8") if line.strip()]
+assert [c for c in calls if c[0] == "ls"] == [], calls
 rc = [c for c in calls if c[0] == "run"][0]
 hc_part = rc[:rc.index("--")]
 assert hc_part == ["run", "--bg", "--json", "--name", name, "--cwd", os.path.abspath(cwd_path), "--label", "herdr.space=space-alpha"], hc_part
@@ -512,6 +614,7 @@ assert ec == 0, f"ec={ec} out={out}"
 data = json.loads(out)
 assert data["visible"] is False and data["space"] is None and data["tab"] is None, data
 calls = [json.loads(line) for line in open(log_path, encoding="utf-8") if line.strip()]
+assert [c for c in calls if c[0] == "ls"] == [], calls
 rc = [c for c in calls if c[0] == "run"][0]
 hc_part = rc[:rc.index("--")]
 assert "--label" not in hc_part, hc_part
@@ -599,7 +702,7 @@ for bad_name in "Upper" "-dash" "bad space" "a12345678901234567890123456789012";
   out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
     run_hc launch --spec-file "$T/specs/explore.md" --name="$bad_name" --cwd "$T/work" --json)
   ec=$?
-  assert_exit_and_contains "launch rejects invalid --name ($bad_name)" 2 "$ec" "odd-flow:" "$out"
+  assert_exit_and_contains "launch rejects invalid --name ($bad_name)" 2 "$ec" "invalid worker --name" "$out"
   assert_zero_run_calls "launch invalid --name ($bad_name) makes zero hc run calls"
 done
 
@@ -747,7 +850,13 @@ check_py "release treats kill exit 11 on finished child as already finished and 
 out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="child" hc_kill_mode="ok" hc_rm_mode="ok" \
   run_hc release t99)
 ec=$?
-assert_exit_and_contains "release text output reports terminal" 0 "$ec" "t99" "$out"
+assert_exit_and_contains "release text output reports released state" 0 "$ec" "released: t99 (killed, removed)" "$out"
+CHECK_CODE='
+import json, sys
+calls = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
+assert calls == [["get", "--json", "--", "t99"], ["kill", "--json", "--", "t99"], ["rm", "--json", "--", "t99"]], calls
+'
+check_py "release text output runs get, kill, rm in order" "$T/hc.log"
 
 # 16. release: unexpected kill error (exit 3) aborts without rm
 out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="child" hc_kill_mode="error" hc_rm_mode="ok" \
@@ -766,11 +875,17 @@ out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="child" hc_kill_m
   run_hc release t99 --json)
 ec=$?
 assert_exit_and_contains "release fails on rm error" 1 "$ec" "cannot remove" "$out"
+CHECK_CODE='
+import json, sys
+calls = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
+assert calls == [["get", "--json", "--", "t99"], ["kill", "--json", "--", "t99"], ["rm", "--json", "--", "t99"]], calls
+'
+check_py "release rm error ran get, kill, rm in order" "$T/hc.log"
 
 # 18. release: invalid terminal id exits 2; missing hc CLI exits 1
 out=$(override_hc_cli="$hc_cli" run_hc release 'bad$tid' --json)
 ec=$?
-assert_exit_and_contains "release rejects invalid terminal id" 2 "$ec" "odd-flow:" "$out"
+assert_exit_and_contains "release rejects invalid terminal id" 2 "$ec" "invalid hc terminal id" "$out"
 CHECK_CODE='
 import json, sys
 calls = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
@@ -780,7 +895,7 @@ check_py "release invalid terminal id makes zero hc calls" "$T/hc.log"
 
 out=$(override_hc_cli="$hc_cli" run_hc release --json -- --all)
 ec=$?
-assert_exit_and_contains "release rejects leading-dash terminal id" 2 "$ec" "odd-flow:" "$out"
+assert_exit_and_contains "release rejects leading-dash terminal id" 2 "$ec" "invalid hc terminal id" "$out"
 CHECK_CODE='
 import json, sys
 calls = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
@@ -790,12 +905,12 @@ check_py "release leading-dash terminal id makes zero hc calls" "$T/hc.log"
 
 out=$(override_path="$T/empty-path" override_tid="t37" run_hc release t99 --json)
 ec=$?
-assert_exit_and_contains "release fails when hc CLI is missing" 1 "$ec" "missing" "$out"
+assert_exit_and_contains "release fails when hc CLI is missing" 1 "$ec" "hc CLI is missing" "$out"
 
 # 19. release: caller validation, self-release refusal, and child ownership enforcement (R1-003)
 out=$(override_hc_cli="$hc_cli" run_hc release t99 --json)
 ec=$?
-assert_exit_and_contains "release rejects unset HC_TERMINAL_ID" 2 "$ec" "HC_TERMINAL_ID" "$out"
+assert_exit_and_contains "release rejects unset HC_TERMINAL_ID" 2 "$ec" "HC_TERMINAL_ID is unset" "$out"
 CHECK_CODE='
 import json, sys
 calls = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
@@ -805,7 +920,7 @@ check_py "release unset HC_TERMINAL_ID makes zero hc calls" "$T/hc.log"
 
 out=$(override_hc_cli="$hc_cli" override_tid='bad$id' run_hc release t99 --json)
 ec=$?
-assert_exit_and_contains "release rejects malformed HC_TERMINAL_ID" 2 "$ec" "HC_TERMINAL_ID" "$out"
+assert_exit_and_contains "release rejects malformed HC_TERMINAL_ID" 2 "$ec" "HC_TERMINAL_ID is malformed" "$out"
 CHECK_CODE='
 import json, sys
 calls = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
@@ -815,7 +930,7 @@ check_py "release malformed HC_TERMINAL_ID makes zero hc calls" "$T/hc.log"
 
 out=$(override_hc_cli="$hc_cli" override_tid="t37" run_hc release t37 --json)
 ec=$?
-assert_exit_and_contains "release refuses releasing parent itself" 2 "$ec" "t37" "$out"
+assert_exit_and_contains "release refuses releasing parent itself" 2 "$ec" "refusing to release parent terminal 't37'" "$out"
 CHECK_CODE='
 import json, sys
 calls = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
@@ -823,11 +938,16 @@ assert calls == [], calls
 '
 check_py "release self-release makes zero hc calls" "$T/hc.log"
 
-for get_case in "fail" "bad-json" "non-object" "no-address"; do
-  out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="$get_case" \
+for get_case in \
+  "fail|core offline" \
+  "bad-json|invalid JSON" \
+  "non-object|expected an object" \
+  "no-address|missing 'address'"; do
+  IFS='|' read -r gmode want_msg <<<"$get_case"
+  out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="$gmode" \
     run_hc release t99 --json)
   ec=$?
-  assert_exit_and_contains "release fails cleanly when hc get returns $get_case" 1 "$ec" "odd-flow:" "$out"
+  assert_exit_and_contains "release fails cleanly when hc get returns $get_case" 1 "$ec" "$want_msg" "$out"
   CHECK_CODE='
 import json, sys
 calls = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
@@ -839,7 +959,7 @@ done
 out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="alias-self" \
   run_hc release parent-alias --json)
 ec=$?
-assert_exit_and_contains "release refuses parent alias resolved via hc get address" 2 "$ec" "t37" "$out"
+assert_exit_and_contains "release refuses parent alias resolved via hc get address" 2 "$ec" "refusing to release parent terminal 't37'" "$out"
 CHECK_CODE='
 import json, sys
 calls = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
@@ -851,7 +971,7 @@ for owner_case in "other-parent" "no-parent" "non-string-parent"; do
   out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="$owner_case" \
     run_hc release t99 --json)
   ec=$?
-  assert_exit_and_contains "release refuses non-child ($owner_case)" 2 "$ec" "not a child" "$out"
+  assert_exit_and_contains "release refuses non-child ($owner_case)" 2 "$ec" "not a child of 't37'" "$out"
   CHECK_CODE='
 import json, sys
 calls = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
@@ -859,6 +979,560 @@ assert calls == [["get", "--json", "--", "t99"]], calls
 '
   check_py "release $owner_case makes zero kill/rm calls" "$T/hc.log"
 done
+
+# 19b. release: resolved address used for kill/rm and invalid resolved address rejected
+out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="child-alias" hc_kill_mode="ok" hc_rm_mode="ok" \
+  run_hc release my-worker --json)
+ec=$?
+CHECK_CODE='
+import json, sys
+ec, out, log_path = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+assert ec == 0, f"ec={ec} out={out}"
+data = json.loads(out)
+assert data == {"terminal": "t99", "killed": True, "removed": True}, data
+calls = [json.loads(line) for line in open(log_path, encoding="utf-8") if line.strip()]
+assert calls == [["get", "--json", "--", "my-worker"], ["kill", "--json", "--", "t99"], ["rm", "--json", "--", "t99"]], calls
+'
+check_py "release alias resolves to child address t99 for kill and rm" "$ec" "$out" "$T/hc.log"
+
+out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="child-alias" hc_kill_mode="ok" hc_rm_mode="ok" \
+  run_hc release my-worker)
+ec=$?
+assert_exit_and_contains "release alias text output reports resolved address" 0 "$ec" "released: t99 (killed, removed)" "$out"
+
+out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="bad-address" \
+  run_hc release my-worker --json)
+ec=$?
+assert_exit_and_contains "release rejects invalid resolved address" 1 "$ec" "invalid address" "$out"
+CHECK_CODE='
+import json, sys
+calls = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
+assert calls == [["get", "--json", "--", "my-worker"]], calls
+'
+check_py "release invalid resolved address makes zero kill/rm calls" "$T/hc.log"
+
+# 19c. Tab layout cap & overflow on launch and batch
+mkdir -p "$T/manifests"
+"$PYEXE" -I - "$T/manifests" "$T/specs" "$T/work" <<'PY'
+import json, os, sys
+mdir, sdir, wdir = sys.argv[1], sys.argv[2], sys.argv[3]
+
+def spec(name):
+    return os.path.join(sdir, name)
+
+with open(os.path.join(mdir, "three-explore.json"), "w", encoding="utf-8") as fh:
+    json.dump([
+        {"spec_file": spec("explore.md"), "name": f"b3-{i}"}
+        for i in range(1, 4)
+    ], fh)
+
+with open(os.path.join(mdir, "five-explore.json"), "w", encoding="utf-8") as fh:
+    json.dump({"workers": [
+        {"spec_file": spec("explore.md"), "name": f"b5-{i}"}
+        for i in range(1, 6)
+    ]}, fh)
+
+with open(os.path.join(mdir, "two-explore.json"), "w", encoding="utf-8") as fh:
+    json.dump([
+        {"spec_file": spec("explore.md"), "name": "b2-1"},
+        {"spec_file": spec("explore.md"), "name": "b2-2"},
+    ], fh)
+PY
+
+# Parent alone + 3-worker batch -> all 3 in parent_tab (tab-9), zero overflow probes
+out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
+  run_hc batch --manifest "$T/manifests/three-explore.json" --cwd "$T/work" --json)
+ec=$?
+CHECK_CODE='
+import json, sys
+ec, out, log_path = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+assert ec == 0, f"ec={ec} out={out}"
+data = json.loads(out)
+assert data["parent"] == "t37" and data["max_tab_panes"] == 4, data
+tabs = [w["tab"] for w in data["workers"]]
+assert tabs == ["tab-9", "tab-9", "tab-9"], tabs
+assert all("layout_warning" not in w for w in data["workers"]), data["workers"]
+calls = [json.loads(line) for line in open(log_path, encoding="utf-8") if line.strip()]
+ls_calls = [c for c in calls if c[0] == "ls"]
+assert ls_calls == [["ls", "--json"], ["ls", "--json", "--label", "herdr.space=space-alpha", "--label", "herdr.tab=tab-9"]], ls_calls
+run_calls = [c for c in calls if c[0] == "run"]
+assert len(run_calls) == 3, run_calls
+'
+check_py "batch of 3 with parent alone places all 3 in parent_tab with single layout probe" "$ec" "$out" "$T/hc.log"
+
+# Parent alone + 5-worker batch -> 3 in tab-9, 2 in odd-workers-t37-1
+out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
+  run_hc batch --manifest "$T/manifests/five-explore.json" --cwd "$T/work" --json)
+ec=$?
+CHECK_CODE='
+import json, sys
+ec, out, log_path = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+assert ec == 0, f"ec={ec} out={out}"
+data = json.loads(out)
+assert [w["tab"] for w in data["workers"]] == ["tab-9", "tab-9", "tab-9", "odd-workers-t37-1", "odd-workers-t37-1"], data
+assert [w["terminal"] for w in data["workers"]] == ["t99", "t100", "t101", "t102", "t103"], data
+calls = [json.loads(line) for line in open(log_path, encoding="utf-8") if line.strip()]
+ls_calls = [c for c in calls if c[0] == "ls"]
+assert ls_calls == [
+    ["ls", "--json"],
+    ["ls", "--json", "--label", "herdr.space=space-alpha", "--label", "herdr.tab=tab-9"],
+    ["ls", "--json", "--label", "herdr.space=space-alpha", "--label", "herdr.tab=odd-workers-t37-1"],
+], ls_calls
+'
+check_py "batch of 5 places 3 in parent_tab and 2 in odd-workers-t37-1 without re-probing" "$ec" "$out" "$T/hc.log"
+
+# Filling odd-workers-t37-1 overflows to odd-workers-t37-2
+out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
+  hc_ls_counts='{"tab-9":4,"odd-workers-t37-1":3}' \
+  run_hc batch --manifest "$T/manifests/two-explore.json" --cwd "$T/work" --json)
+ec=$?
+CHECK_CODE='
+import json, sys
+ec, out = int(sys.argv[1]), sys.argv[2]
+assert ec == 0, f"ec={ec} out={out}"
+data = json.loads(out)
+assert [w["tab"] for w in data["workers"]] == ["odd-workers-t37-1", "odd-workers-t37-2"], data
+'
+check_py "overflow packs remaining slot in odd-workers-t37-1 then advances to odd-workers-t37-2" "$ec" "$out"
+
+# Existing panes in parent_tab reduce remaining slots (3 existing -> 1 in parent_tab, 1 in overflow)
+out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
+  hc_ls_counts='{"tab-9":3}' \
+  run_hc batch --manifest "$T/manifests/two-explore.json" --cwd "$T/work" --json)
+ec=$?
+CHECK_CODE='
+import json, sys
+ec, out = int(sys.argv[1]), sys.argv[2]
+assert ec == 0, f"ec={ec} out={out}"
+data = json.loads(out)
+assert [w["tab"] for w in data["workers"]] == ["tab-9", "odd-workers-t37-1"], data
+'
+check_py "existing panes in parent_tab reduce remaining slots" "$ec" "$out"
+
+# Single launch overflows when parent_tab is full
+out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
+  hc_ls_counts='{"tab-9":4}' \
+  run_hc launch --spec-file "$T/specs/explore.md" --name "ovf-single" --cwd "$T/work" --json)
+ec=$?
+CHECK_CODE='
+import json, sys
+ec, out = int(sys.argv[1]), sys.argv[2]
+assert ec == 0, f"ec={ec} out={out}"
+data = json.loads(out)
+assert data["tab"] == "odd-workers-t37-1" and "layout_warning" not in data, data
+'
+check_py "single launch overflows to odd-workers-t37-1 when parent_tab is full" "$ec" "$out"
+
+# All 16 overflow tabs full -> omits herdr.tab with layout_warning
+full_counts='{"tab-9":4'
+for k in $(seq 1 16); do
+  full_counts="$full_counts,\"odd-workers-t37-$k\":4"
+done
+full_counts="$full_counts}"
+out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
+  hc_ls_counts="$full_counts" \
+  run_hc launch --spec-file "$T/specs/explore.md" --name "ovf-max" --cwd "$T/work" --json)
+ec=$?
+CHECK_CODE='
+import json, sys
+ec, out, log_path = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+assert ec == 0, f"ec={ec} out={out}"
+data = json.loads(out)
+assert data["visible"] is True and data["space"] == "space-alpha" and data["tab"] is None, data
+assert "layout_warning" in data and "16" in data["layout_warning"], data
+calls = [json.loads(line) for line in open(log_path, encoding="utf-8") if line.strip()]
+rc = [c for c in calls if c[0] == "run"][0]
+hc_part = rc[:rc.index("--")]
+assert "herdr.space=space-alpha" in hc_part and all(not a.startswith("herdr.tab=") for a in hc_part), hc_part
+'
+check_py "full 16 overflow tabs falls back to space-only with layout_warning" "$ec" "$out" "$T/hc.log"
+
+# --max-tab-panes and ODD_FLOW_HC_MAX_TAB_PANES override cap (CLI wins over env)
+out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
+  override_max_tab_panes="2" \
+  run_hc batch --manifest "$T/manifests/three-explore.json" --cwd "$T/work" --json)
+ec=$?
+CHECK_CODE='
+import json, sys
+ec, out = int(sys.argv[1]), sys.argv[2]
+assert ec == 0, f"ec={ec} out={out}"
+data = json.loads(out)
+assert data["max_tab_panes"] == 2, data
+assert [w["tab"] for w in data["workers"]] == ["tab-9", "odd-workers-t37-1", "odd-workers-t37-1"], data
+'
+check_py "ODD_FLOW_HC_MAX_TAB_PANES=2 overrides default cap" "$ec" "$out"
+
+out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
+  override_max_tab_panes="2" \
+  run_hc batch --manifest "$T/manifests/three-explore.json" --max-tab-panes 5 --cwd "$T/work" --json)
+ec=$?
+CHECK_CODE='
+import json, sys
+ec, out = int(sys.argv[1]), sys.argv[2]
+assert ec == 0, f"ec={ec} out={out}"
+data = json.loads(out)
+assert data["max_tab_panes"] == 5, data
+assert [w["tab"] for w in data["workers"]] == ["tab-9", "tab-9", "tab-9"], data
+'
+check_py "--max-tab-panes CLI flag overrides ODD_FLOW_HC_MAX_TAB_PANES env var" "$ec" "$out"
+
+# Invalid --max-tab-panes / ODD_FLOW_HC_MAX_TAB_PANES exits 2 with zero hc run calls
+for bad_cap in "0" "-2" "abc"; do
+  out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
+    run_hc launch --spec-file "$T/specs/explore.md" --name "bad-cap" --max-tab-panes "$bad_cap" --cwd "$T/work" --json)
+  ec=$?
+  assert_exit_and_contains "launch rejects invalid --max-tab-panes ($bad_cap)" 2 "$ec" "positive integer" "$out"
+  assert_zero_run_calls "launch invalid --max-tab-panes ($bad_cap) makes zero hc run calls"
+
+  out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
+    override_max_tab_panes="$bad_cap" \
+    run_hc batch --manifest "$T/manifests/two-explore.json" --cwd "$T/work" --json)
+  ec=$?
+  assert_exit_and_contains "batch rejects invalid ODD_FLOW_HC_MAX_TAB_PANES ($bad_cap)" 2 "$ec" "positive integer" "$out"
+  assert_zero_run_calls "batch invalid ODD_FLOW_HC_MAX_TAB_PANES ($bad_cap) makes zero hc run calls"
+done
+
+# hc ls failure degrades cleanly to parent_tab with layout_warning
+for lmode in "fail" "bad-json" "no-terminals"; do
+  out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" hc_ls_mode="$lmode" \
+    run_hc launch --spec-file "$T/specs/explore.md" --name "ls-$lmode" --cwd "$T/work" --json)
+  ec=$?
+  CHECK_CODE='
+import json, sys
+ec, out = int(sys.argv[1]), sys.argv[2]
+assert ec == 0, f"ec={ec} out={out}"
+data = json.loads(out)
+assert data["tab"] == "tab-9" and data.get("layout_warning"), data
+'
+  check_py "launch degrades to parent_tab with layout_warning when hc ls $lmode" "$ec" "$out"
+done
+
+# 19d. batch subcommand: mixed roles, manifests, text output, validation errors, disjoint surfaces, partial failure
+cat >"$T/specs/w-a.md" <<'MD'
+# Role: write
+
+## Task
+Edit file A.
+
+## Allowed edit surfaces
+skills/a.py
+MD
+
+cat >"$T/specs/w-b.md" <<'MD'
+# Role: write
+
+## Task
+Edit file B.
+
+## Allowed edit surfaces
+skills/b.py
+MD
+
+cat >"$T/specs/w-dir.md" <<'MD'
+# Role: write
+
+## Task
+Edit dir.
+
+## Allowed edit surfaces
+skills
+MD
+
+cat >"$T/specs/w-glob-py.md" <<'MD'
+# Role: write
+
+## Task
+Edit py globs.
+
+## Allowed edit surfaces
+skills/*.py
+MD
+
+cat >"$T/specs/w-glob-md.md" <<'MD'
+# Role: write
+
+## Task
+Edit md globs.
+
+## Allowed edit surfaces
+skills/*.md
+MD
+
+cat >"$T/specs/w-sub-a.md" <<'MD'
+# Role: write
+
+## Task
+Edit subdir A.
+
+## Allowed edit surfaces
+skills/a/*.py
+MD
+
+cat >"$T/specs/w-sub-b.md" <<'MD'
+# Role: write
+
+## Task
+Edit subdir B.
+
+## Allowed edit surfaces
+skills/b/*.py
+MD
+
+cat >"$T/specs/w-case.md" <<'MD'
+# Role: write
+
+## Task
+Edit case variant.
+
+## Allowed edit surfaces
+Skills/A.py
+MD
+
+cat >"$T/specs/w-bslash.md" <<'MD'
+# Role: write
+
+## Task
+Edit backslash variant.
+
+## Allowed edit surfaces
+skills\a.py
+MD
+
+"$PYEXE" -I - "$T/manifests" "$T/specs" "$T/reports" <<'PY'
+import json, os, sys
+mdir, sdir, rdir = sys.argv[1], sys.argv[2], sys.argv[3]
+def spec(n):
+    return os.path.join(sdir, n)
+
+with open(os.path.join(mdir, "mixed-ok.json"), "w", encoding="utf-8") as fh:
+    json.dump({
+        "workers": [
+            {"spec_file": spec("explore.md"), "name": "mix-exp"},
+            {"spec_file": spec("w-a.md"), "name": "mix-wa"},
+            {"spec_file": spec("w-b.md"), "name": "mix-wb", "hidden": True},
+            {"spec_file": spec("review.md"), "name": "mix-rev", "role": "review-second"},
+        ]
+    }, fh)
+
+with open(os.path.join(mdir, "empty-arr.json"), "w", encoding="utf-8") as fh:
+    json.dump([], fh)
+with open(os.path.join(mdir, "empty-obj.json"), "w", encoding="utf-8") as fh:
+    json.dump({"workers": []}, fh)
+with open(os.path.join(mdir, "bad-key.json"), "w", encoding="utf-8") as fh:
+    json.dump([{"spec_file": spec("explore.md"), "name": "bk-1", "extra": 1}], fh)
+with open(os.path.join(mdir, "bad-hidden.json"), "w", encoding="utf-8") as fh:
+    json.dump([{"spec_file": spec("explore.md"), "name": "bh-1", "hidden": "yes"}], fh)
+with open(os.path.join(mdir, "dup-name.json"), "w", encoding="utf-8") as fh:
+    json.dump([
+        {"spec_file": spec("explore.md"), "name": "same-n"},
+        {"spec_file": spec("verify.md"), "name": "same-n"},
+    ], fh)
+with open(os.path.join(mdir, "dup-report.json"), "w", encoding="utf-8") as fh:
+    rf1 = os.path.join(rdir, "shared.md")
+    rf2 = os.path.join(rdir, ".", "shared.md")
+    json.dump([
+        {"spec_file": spec("explore.md"), "name": "dr-1", "report_file": rf1},
+        {"spec_file": spec("verify.md"), "name": "dr-2", "report_file": rf2},
+    ], fh)
+with open(os.path.join(mdir, "disjoint-globs.json"), "w", encoding="utf-8") as fh:
+    json.dump([
+        {"spec_file": spec("w-sub-a.md"), "name": "dg-1"},
+        {"spec_file": spec("w-sub-b.md"), "name": "dg-2"},
+    ], fh)
+with open(os.path.join(mdir, "overlap-exact.json"), "w", encoding="utf-8") as fh:
+    json.dump([
+        {"spec_file": spec("w-a.md"), "name": "ov-e1"},
+        {"spec_file": spec("w-a.md"), "name": "ov-e2"},
+    ], fh)
+with open(os.path.join(mdir, "overlap-dir.json"), "w", encoding="utf-8") as fh:
+    json.dump([
+        {"spec_file": spec("w-dir.md"), "name": "ov-d1"},
+        {"spec_file": spec("w-a.md"), "name": "ov-d2"},
+    ], fh)
+with open(os.path.join(mdir, "overlap-glob.json"), "w", encoding="utf-8") as fh:
+    json.dump([
+        {"spec_file": spec("w-glob-py.md"), "name": "ov-g1"},
+        {"spec_file": spec("w-glob-md.md"), "name": "ov-g2"},
+    ], fh)
+with open(os.path.join(mdir, "overlap-case.json"), "w", encoding="utf-8") as fh:
+    json.dump([
+        {"spec_file": spec("w-a.md"), "name": "ov-c1"},
+        {"spec_file": spec("w-case.md"), "name": "ov-c2"},
+    ], fh)
+with open(os.path.join(mdir, "mixed-invalid.json"), "w", encoding="utf-8") as fh:
+    json.dump([
+        {"spec_file": spec("explore.md"), "name": "mi-ok"},
+        {"spec_file": spec("write-missing-surface.md"), "name": "mi-bad"},
+    ], fh)
+with open(os.path.join(mdir, "non-writer-and-writer.json"), "w", encoding="utf-8") as fh:
+    json.dump([
+        {"spec_file": spec("explore.md"), "name": "nw-1"},
+        {"spec_file": spec("w-a.md"), "name": "nw-2"},
+    ], fh)
+with open(os.path.join(mdir, "overlap-bslash.json"), "w", encoding="utf-8") as fh:
+    json.dump([
+        {"spec_file": spec("w-a.md"), "name": "ov-b1"},
+        {"spec_file": spec("w-bslash.md"), "name": "ov-b2"},
+    ], fh)
+PY
+
+# Batch happy path mixed roles JSON
+out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
+  run_hc batch --manifest "$T/manifests/mixed-ok.json" --cwd "$T/work" --json)
+ec=$?
+CHECK_CODE='
+import json, sys
+ec, out = int(sys.argv[1]), sys.argv[2]
+assert ec == 0, f"ec={ec} out={out}"
+data = json.loads(out)
+workers = data["workers"]
+assert len(workers) == 4, workers
+assert [w["role"] for w in workers] == ["explore", "write", "write", "review-second"], workers
+assert [w["visible"] for w in workers] == [True, True, False, True], workers
+assert [w["tab"] for w in workers] == ["tab-9", "tab-9", None, "tab-9"], workers
+'
+check_py "batch mixed roles supports per-worker hidden and review-* role" "$ec" "$out"
+
+# Batch happy path text output
+out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
+  run_hc batch --manifest "$T/manifests/two-explore.json" --cwd "$T/work")
+ec=$?
+assert_exit_and_contains "batch text output shows first worker terminal/tab" 0 "$ec" "terminal: t99 (name: b2-1, visible: yes), tab: tab-9" "$out"
+assert_exit_and_contains "batch text output shows second worker terminal/tab" 0 "$ec" "terminal: t100 (name: b2-2, visible: yes), tab: tab-9" "$out"
+assert_exit_and_contains "batch text output shows report_file" 0 "$ec" "report_file: " "$out"
+
+# Batch validation errors (all exit 2, zero hc run calls)
+for vcase in \
+  "empty-arr.json|empty" \
+  "empty-obj.json|empty" \
+  "bad-key.json|unknown" \
+  "bad-hidden.json|hidden" \
+  "dup-name.json|duplicate worker name" \
+  "dup-report.json|duplicate report_file" \
+  "mixed-invalid.json|missing ## Allowed edit surfaces"; do
+  IFS='|' read -r mfile want_sub <<<"$vcase"
+  out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
+    run_hc batch --manifest "$T/manifests/$mfile" --cwd "$T/work" --json)
+  ec=$?
+  assert_exit_and_contains "batch rejects $mfile" 2 "$ec" "$want_sub" "$out"
+  assert_zero_run_calls "batch $mfile makes zero hc run calls"
+done
+
+# Non-writers ignored by disjoint surface check alongside a writer
+out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
+  run_hc batch --manifest "$T/manifests/non-writer-and-writer.json" --cwd "$T/work" --json)
+ec=$?
+assert_exit_and_contains "batch allows non-writer alongside writer" 0 "$ec" '"nw-2"' "$out"
+
+# Live terminal name collision via hc ls
+out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
+  hc_ls_names='["b2-2"]' \
+  run_hc batch --manifest "$T/manifests/two-explore.json" --cwd "$T/work" --json)
+ec=$?
+assert_exit_and_contains "batch rejects live terminal name collision" 2 "$ec" "b2-2" "$out"
+assert_zero_run_calls "batch live name collision makes zero hc run calls"
+
+# Disjoint writer surfaces allowed
+out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
+  run_hc batch --manifest "$T/manifests/disjoint-globs.json" --cwd "$T/work" --json)
+ec=$?
+assert_exit_and_contains "batch allows disjoint subdir globs" 0 "$ec" '"dg-2"' "$out"
+
+# Overlapping writer surfaces rejected
+for ocase in \
+  "overlap-exact.json|ov-e1|ov-e2|skills/a.py" \
+  "overlap-dir.json|ov-d1|ov-d2|skills" \
+  "overlap-glob.json|ov-g1|ov-g2|skills/*.py" \
+  "overlap-case.json|ov-c1|ov-c2|Skills/A.py" \
+  'overlap-bslash.json|ov-b1|ov-b2|skills\\a.py'; do
+  IFS='|' read -r mfile n1 n2 e1 <<<"$ocase"
+  out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
+    run_hc batch --manifest "$T/manifests/$mfile" --cwd "$T/work" --json)
+  ec=$?
+  assert_exit_and_contains "batch rejects $mfile (names $n1)" 2 "$ec" "$n1" "$out"
+  assert_exit_and_contains "batch rejects $mfile (names $n2)" 2 "$ec" "$n2" "$out"
+  assert_exit_and_contains "batch rejects $mfile (names $e1)" 2 "$ec" "$e1" "$out"
+  assert_zero_run_calls "batch $mfile makes zero hc run calls"
+done
+
+# Git root grouping: same repo subdirs caught; separate Git worktrees allowed
+mkdir -p "$T/git-main/sub1" "$T/git-main/sub2" "$T/git-wt"
+git -C "$T/git-main" init -q
+git -C "$T/git-main" config user.email "test@example.com"
+git -C "$T/git-main" config user.name "Test"
+printf 'init\n' >"$T/git-main/README.md"
+git -C "$T/git-main" add README.md
+git -C "$T/git-main" commit -q -m "init"
+git -C "$T/git-main" worktree add -q -b wt-branch "$T/git-wt"
+
+"$PYEXE" -I - "$T/manifests" "$T/specs" "$T/git-main" "$T/git-wt" <<'PY'
+import json, os, sys
+mdir, sdir, gmain, gwt = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+def spec(n):
+    return os.path.join(sdir, n)
+with open(os.path.join(mdir, "same-repo-subdirs.json"), "w", encoding="utf-8") as fh:
+    json.dump([
+        {"spec_file": spec("w-a.md"), "name": "sr-1", "cwd": os.path.join(gmain, "sub1")},
+        {"spec_file": spec("w-a.md"), "name": "sr-2", "cwd": os.path.join(gmain, "sub2")},
+    ], fh)
+with open(os.path.join(mdir, "diff-worktrees.json"), "w", encoding="utf-8") as fh:
+    json.dump([
+        {"spec_file": spec("w-a.md"), "name": "wt-1", "cwd": gmain},
+        {"spec_file": spec("w-a.md"), "name": "wt-2", "cwd": gwt},
+    ], fh)
+PY
+
+out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
+  run_hc batch --manifest "$T/manifests/same-repo-subdirs.json" --json)
+ec=$?
+assert_exit_and_contains "batch catches overlapping writers in different subdirs of same Git repo" 2 "$ec" "sr-1" "$out"
+assert_exit_and_contains "batch catches overlapping writers in same Git repo (second worker)" 2 "$ec" "sr-2" "$out"
+assert_zero_run_calls "batch same-repo-subdirs makes zero hc run calls"
+
+out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
+  run_hc batch --manifest "$T/manifests/diff-worktrees.json" --json)
+ec=$?
+assert_exit_and_contains "batch allows identical relative surfaces across separate Git worktrees" 0 "$ec" '"wt-2"' "$out"
+
+# Partial failure in batch stops spawning remaining workers and outputs structured JSON + stderr
+override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
+  hc_run_mode="fail" hc_run_fail_at="2" \
+  run_hc_split batch --manifest "$T/manifests/three-explore.json" --cwd "$T/work" --json
+ec=$?
+CHECK_CODE='
+import json, sys
+ec, out_path, err_path, log_path = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+assert ec == 1, f"ec={ec}"
+out = open(out_path, encoding="utf-8").read()
+err = open(err_path, encoding="utf-8").read()
+data = json.loads(out)
+assert "spawn rejected by core" in data["error"], data
+assert len(data["launched"]) == 1 and data["launched"][0]["terminal"] == "t99", data
+assert data["failed"]["name"] == "b3-2" and data["failed"]["role"] == "explore", data
+assert "spec_file" in data["failed"] and "report_file" in data["failed"], data
+assert data["not_started"] == ["b3-3"], data
+assert "odd-flow:" in err and "b3-2" in err and "t99" in err, err
+calls = [json.loads(line) for line in open(log_path, encoding="utf-8") if line.strip()]
+run_calls = [c for c in calls if c[0] == "run"]
+assert len(run_calls) == 2, run_calls
+'
+check_py "batch partial failure stops remaining spawns and emits structured JSON + stderr" "$ec" "$T/stdout.log" "$T/stderr.log" "$T/hc.log"
+
+override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
+  hc_run_mode="bad-json" hc_run_fail_at="2" \
+  run_hc_split batch --manifest "$T/manifests/three-explore.json" --cwd "$T/work" --json
+ec=$?
+CHECK_CODE='
+import json, sys
+ec, out_path, err_path = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+assert ec == 1, f"ec={ec}"
+data = json.loads(open(out_path, encoding="utf-8").read())
+assert "hc ls --all" in data["error"] and "b3-2" in data["error"], data
+assert len(data["launched"]) == 1 and data["not_started"] == ["b3-3"], data
+err = open(err_path, encoding="utf-8").read()
+assert "odd-flow:" in err and "hc ls --all" in err, err
+'
+check_py "batch partial bad-json preserves orphan diagnostic in error and stderr" "$ec" "$T/stdout.log" "$T/stderr.log"
 
 # 20. Doc contract checks for hc-dispatch.md and escalation.md (S1-S3, S6-S7, S9)
 HC_DOC="$ROOT/skills/odd-flow/references/hc-dispatch.md"

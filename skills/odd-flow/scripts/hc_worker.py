@@ -2,6 +2,7 @@
 """Launch and release odd-flow role workers on herdr-core (hc)."""
 
 import argparse
+import glob
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 
 # Isolated mode omits the script directory. Always import sibling odd-flow scripts.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -23,6 +25,11 @@ NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$", re.ASCII)
 HC_TIMEOUT_SECS = 30
 HC_EXIT_FINISHED = 11
 STDOUT_SNIPPET_LIMIT = 200
+DEFAULT_MAX_TAB_PANES = 4
+MAX_OVERFLOW_TABS = 16
+MAX_TAB_PANES_ENV = "ODD_FLOW_HC_MAX_TAB_PANES"
+GIT_TOPLEVEL_TIMEOUT_SECS = 10
+MANIFEST_WORKER_KEYS = frozenset({"spec_file", "name", "role", "cwd", "report_file", "hidden"})
 HC_PARENT_REASONS = {
     "unset": "HC_TERMINAL_ID is unset",
     "malformed": "HC_TERMINAL_ID is malformed",
@@ -141,91 +148,221 @@ def run_hc(argv, action, *, worker_name=None):
         raise RuntimeError(f"hc {action} failed: {exc}") from exc
 
 
-def cmd_launch(args):
-    if not NAME_RE.fullmatch(args.name):
+def resolve_max_tab_panes(cli_value):
+    if cli_value is not None:
+        source, raw = "--max-tab-panes", cli_value
+    else:
+        env_raw = os.environ.get(MAX_TAB_PANES_ENV, "").strip()
+        if not env_raw:
+            return DEFAULT_MAX_TAB_PANES
+        source, raw = MAX_TAB_PANES_ENV, env_raw
+    if isinstance(raw, bool):
+        raise profile.ProfileError(f"{source} must be a positive integer (>= 1)")
+    if isinstance(raw, int):
+        val = raw
+    elif isinstance(raw, str):
+        text = raw.strip()
+        if not re.fullmatch(r"[+-]?\d+", text):
+            raise profile.ProfileError(f"{source} must be a positive integer (>= 1), got {raw!r}")
+        val = int(text)
+    else:
+        raise profile.ProfileError(f"{source} must be a positive integer (>= 1)")
+    if val < 1:
+        raise profile.ProfileError(f"{source} must be a positive integer (>= 1), got {raw!r}")
+    return val
+
+
+def prepare_worker(spec_file, name, *, role=None, cwd=None, report_file=None, hidden=False, profiles=None):
+    if not NAME_RE.fullmatch(name):
         raise profile.ProfileError(
-            f"invalid worker --name {args.name!r} (must match ^[a-z0-9][a-z0-9_-]{{0,31}}$)"
+            f"invalid worker --name {name!r} (must match ^[a-z0-9][a-z0-9_-]{{0,31}}$)"
         )
 
-    abs_cwd = os.path.abspath(args.cwd if args.cwd is not None else os.getcwd())
-    abs_spec_file = os.path.abspath(args.spec_file)
+    abs_cwd = os.path.abspath(cwd if cwd is not None else os.getcwd())
+    abs_spec_file = os.path.abspath(spec_file)
 
     abs_report_file = None
-    if args.report_file is not None:
-        if not args.report_file.strip():
+    if report_file is not None:
+        if not report_file.strip():
             raise profile.ProfileError("--report-file must not be empty")
-        abs_report_file = os.path.abspath(args.report_file)
+        abs_report_file = os.path.abspath(report_file)
         if is_inside_dir(abs_report_file, abs_cwd):
             raise profile.ProfileError(
-                f"--report-file {args.report_file!r} must be outside --cwd {abs_cwd!r}"
+                f"--report-file {report_file!r} must be outside --cwd {abs_cwd!r}"
             )
         if os.path.isdir(abs_report_file):
-            raise profile.ProfileError(f"--report-file {args.report_file!r} is a directory")
+            raise profile.ProfileError(f"--report-file {report_file!r} is a directory")
         if os.path.lexists(abs_report_file):
             raise profile.ProfileError(
-                f"--report-file {args.report_file!r} already exists; a fresh per-turn path is required"
+                f"--report-file {report_file!r} already exists; a fresh per-turn path is required"
             )
 
-    role_name = pane.resolve_open_role(args)
+    role_name = pane.resolve_open_role(SimpleNamespace(role=role, spec_file=spec_file))
     base_role = pane.role_base(role_name)
 
     try:
         spec_text = Path(abs_spec_file).read_text(encoding="utf-8")
     except (OSError, ValueError) as exc:
-        raise profile.ProfileError(f"cannot read spec file {args.spec_file!r}: {exc}") from exc
+        raise profile.ProfileError(f"cannot read spec file {spec_file!r}: {exc}") from exc
 
-    if base_role == "write" or surface.is_writer(spec_text):
+    is_writer = base_role == "write" or surface.is_writer(spec_text)
+    surface_entries = []
+    if is_writer:
         try:
-            surface.check(spec_text)
+            surface_entries = surface.check(spec_text)
         except surface.SurfaceError as exc:
             raise profile.ProfileError(str(exc)) from exc
 
-    role = profile.resolve_role(profile.load_profiles(), role_name, _hc_tid=None)
-    if not role.get("configured", True):
+    if profiles is None:
+        profiles = profile.load_profiles()
+    resolved = profile.resolve_role(profiles, role_name, _hc_tid=None)
+    if not resolved.get("configured", True):
         raise profile.ProfileError(
-            f"role '{role_name}' is not configured in profile '{role['profile'] or 'none'}'"
+            f"role '{role_name}' is not configured in profile '{resolved['profile'] or 'none'}'"
         )
 
-    agent = role["agent"]
-    model = role["model"]
-    effort = role["effort"]
+    agent = resolved["agent"]
+    model = resolved["model"]
+    effort = resolved["effort"]
     # Validate agent/model/effort compatibility before probing hc or creating directories.
     build_child_argv(agent, model, effort, "")
 
+    return {
+        "name": name,
+        "abs_cwd": abs_cwd,
+        "abs_spec_file": abs_spec_file,
+        "abs_report_file": abs_report_file,
+        "hidden": bool(hidden),
+        "role_name": role_name,
+        "base_role": base_role,
+        "is_writer": is_writer,
+        "surface_entries": surface_entries,
+        "agent": agent,
+        "model": model,
+        "effort": effort,
+        "notice": resolved["notice"],
+    }
+
+
+def resolve_parent_context():
     tid, reason, info = profile.hc_status()
     if tid is None:
         detail = HC_PARENT_REASONS.get(reason, reason)
         raise RuntimeError(f"no active hc parent terminal ({reason}: {detail})")
-
     hc_cmd = profile.hc_command()
     if hc_cmd is None:
         raise RuntimeError("hc CLI is missing")
-
     labels = info.get("labels") if isinstance(info, dict) else None
     parent_space = _stripped_label(labels, "herdr.space")
     parent_tab = _stripped_label(labels, "herdr.tab")
+    return tid, hc_cmd, parent_space, parent_tab
 
-    if abs_report_file is None:
-        report_name = f"{args.name}-{secrets.token_hex(4)}-report.md"
+
+def allocate_report_files(workers, tid):
+    for worker in workers:
+        if worker["abs_report_file"] is not None:
+            continue
+        report_name = f"{worker['name']}-{secrets.token_hex(4)}-report.md"
         abs_report_file = os.path.abspath(
             os.path.join(tempfile.gettempdir(), "odd-flow", f"hc-{tid}", report_name)
         )
-        if is_inside_dir(abs_report_file, abs_cwd):
+        if is_inside_dir(abs_report_file, worker["abs_cwd"]):
             raise profile.ProfileError(
-                f"allocated report file {abs_report_file!r} is inside --cwd {abs_cwd!r}; pass --report-file outside --cwd"
+                f"allocated report file {abs_report_file!r} is inside --cwd {worker['abs_cwd']!r}; pass --report-file outside --cwd"
             )
+        worker["abs_report_file"] = abs_report_file
 
+
+class TabLayoutPlanner:
+    """Assign herdr.space and herdr.tab labels within a configurable per-tab pane cap."""
+
+    def __init__(self, hc_cmd, tid, parent_space, parent_tab, max_tab_panes):
+        self.hc_cmd = hc_cmd
+        self.tid = tid
+        self.parent_space = parent_space
+        self.parent_tab = parent_tab
+        self.max_tab_panes = max_tab_panes
+        self.tab_counts = {}
+        self.probe_error = None
+
+    def _probe_tab(self, tab, *, floor_one=False):
+        if tab in self.tab_counts:
+            return self.tab_counts[tab]
+        if self.probe_error is not None:
+            return None
+        argv = [
+            *self.hc_cmd,
+            "ls",
+            "--json",
+            "--label",
+            f"herdr.space={self.parent_space}",
+            "--label",
+            f"herdr.tab={tab}",
+        ]
+        try:
+            proc = run_hc(argv, "ls")
+        except RuntimeError as exc:
+            self.probe_error = str(exc)
+            return None
+        if proc.returncode != 0:
+            self.probe_error = f"hc ls failed (exit {proc.returncode}): {_proc_error_detail(proc)}"
+            return None
+        try:
+            data = json.loads(proc.stdout)
+        except ValueError as exc:
+            detail = proc.stderr.strip() or str(exc)
+            self.probe_error = f"hc ls returned invalid JSON: {detail}"
+            return None
+        terminals = data.get("terminals") if isinstance(data, dict) else None
+        if not isinstance(terminals, list):
+            self.probe_error = "hc ls response missing 'terminals' list"
+            return None
+        count = len(terminals)
+        if floor_one:
+            count = max(1, count)
+        self.tab_counts[tab] = count
+        return count
+
+    def assign(self, hidden):
+        visible = bool(self.parent_space and not hidden)
+        if not visible:
+            return False, None, None, None
+        if not self.parent_tab:
+            return True, self.parent_space, None, None
+
+        parent_count = self._probe_tab(self.parent_tab, floor_one=True)
+        if parent_count is None:
+            return True, self.parent_space, self.parent_tab, self.probe_error
+        if parent_count < self.max_tab_panes:
+            self.tab_counts[self.parent_tab] = parent_count + 1
+            return True, self.parent_space, self.parent_tab, None
+
+        for idx in range(1, MAX_OVERFLOW_TABS + 1):
+            overflow_tab = f"odd-workers-{self.tid}-{idx}"
+            count = self._probe_tab(overflow_tab)
+            if count is None:
+                return True, self.parent_space, self.parent_tab, self.probe_error
+            if count < self.max_tab_panes:
+                self.tab_counts[overflow_tab] = count + 1
+                return True, self.parent_space, overflow_tab, None
+
+        warning = (
+            f"all {MAX_OVERFLOW_TABS} overflow tabs reached max_tab_panes={self.max_tab_panes}; "
+            "omitted herdr.tab to open a new tab"
+        )
+        return True, self.parent_space, None, warning
+
+
+def spawn_worker(worker, hc_cmd, tid, placement):
+    visible, space, tab, layout_warning = placement
+    abs_report_file = worker["abs_report_file"]
     try:
         os.makedirs(os.path.dirname(abs_report_file), exist_ok=True)
     except OSError as exc:
         raise RuntimeError(f"cannot create report directory for {abs_report_file!r}: {exc}") from exc
 
-    prompt = build_prompt(base_role, abs_spec_file, abs_report_file)
-    child_argv = build_child_argv(agent, model, effort, prompt)
-
-    visible = bool(parent_space and not args.hidden)
-    space = parent_space if visible else None
-    tab = parent_tab if visible else None
+    prompt = build_prompt(worker["base_role"], worker["abs_spec_file"], abs_report_file)
+    child_argv = build_child_argv(worker["agent"], worker["model"], worker["effort"], prompt)
 
     hc_argv = [
         *hc_cmd,
@@ -233,9 +370,9 @@ def cmd_launch(args):
         "--bg",
         "--json",
         "--name",
-        args.name,
+        worker["name"],
         "--cwd",
-        abs_cwd,
+        worker["abs_cwd"],
     ]
     if visible:
         hc_argv += ["--label", f"herdr.space={space}"]
@@ -243,7 +380,7 @@ def cmd_launch(args):
             hc_argv += ["--label", f"herdr.tab={tab}"]
     hc_argv += ["--", *child_argv]
 
-    proc = run_hc(hc_argv, "run", worker_name=args.name)
+    proc = run_hc(hc_argv, "run", worker_name=worker["name"])
     if proc.returncode != 0:
         raise RuntimeError(f"hc run failed (exit {proc.returncode}): {_proc_error_detail(proc)}")
 
@@ -252,42 +389,298 @@ def cmd_launch(args):
     except ValueError as exc:
         detail = proc.stderr.strip() or str(exc)
         raise RuntimeError(
-            _orphan_diagnostic(f"hc run returned invalid JSON: {detail}", args.name, proc.stdout)
+            _orphan_diagnostic(f"hc run returned invalid JSON: {detail}", worker["name"], proc.stdout)
         ) from exc
 
     if not isinstance(data, dict):
         raise RuntimeError(
-            _orphan_diagnostic("hc run returned invalid JSON: expected an object", args.name, proc.stdout)
+            _orphan_diagnostic("hc run returned invalid JSON: expected an object", worker["name"], proc.stdout)
         )
     address = data.get("address")
     if not isinstance(address, str) or not address.strip():
         raise RuntimeError(
-            _orphan_diagnostic("hc run response missing 'address'", args.name, proc.stdout)
+            _orphan_diagnostic("hc run response missing 'address'", worker["name"], proc.stdout)
         )
     address = address.strip()
 
     result = {
         "terminal": address,
-        "name": args.name,
+        "name": worker["name"],
         "parent": tid,
-        "role": role_name,
-        "agent": agent,
-        "model": model,
-        "effort": effort,
-        "notice": role["notice"],
-        "spec_file": abs_spec_file,
+        "role": worker["role_name"],
+        "agent": worker["agent"],
+        "model": worker["model"],
+        "effort": worker["effort"],
+        "notice": worker["notice"],
+        "spec_file": worker["abs_spec_file"],
         "report_file": abs_report_file,
         "visible": visible,
         "space": space,
         "tab": tab,
         "argv": child_argv,
     }
+    if layout_warning:
+        result["layout_warning"] = layout_warning
+    return result
+
+
+def print_worker_text(result):
+    print(result["notice"])
+    tab_suffix = f", tab: {result['tab']}" if result["tab"] else ""
+    print(
+        f"terminal: {result['terminal']} "
+        f"(name: {result['name']}, visible: {'yes' if result['visible'] else 'no'}){tab_suffix}"
+    )
+    if result.get("layout_warning"):
+        print(f"layout_warning: {result['layout_warning']}")
+    print(f"report_file: {result['report_file']}")
+
+
+def cmd_launch(args):
+    max_tab_panes = resolve_max_tab_panes(args.max_tab_panes)
+    worker = prepare_worker(
+        args.spec_file,
+        args.name,
+        role=args.role,
+        cwd=args.cwd,
+        report_file=args.report_file,
+        hidden=args.hidden,
+    )
+    tid, hc_cmd, parent_space, parent_tab = resolve_parent_context()
+    allocate_report_files([worker], tid)
+    planner = TabLayoutPlanner(hc_cmd, tid, parent_space, parent_tab, max_tab_panes)
+    placement = planner.assign(worker["hidden"])
+    result = spawn_worker(worker, hc_cmd, tid, placement)
     if args.json:
         print(json.dumps(result))
     else:
-        print(result["notice"])
-        print(f"terminal: {address} (name: {args.name}, visible: {'yes' if visible else 'no'})")
-        print(f"report_file: {abs_report_file}")
+        print_worker_text(result)
+    return 0
+
+
+def _require_non_empty_str(entry, key, index):
+    val = entry.get(key)
+    if not isinstance(val, str) or not val.strip():
+        raise profile.ProfileError(f"manifest worker[{index}] '{key}' must be a non-empty string")
+    return val
+
+
+def load_manifest(manifest_path, default_cwd, default_hidden):
+    try:
+        raw_text = Path(manifest_path).read_text(encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        raise profile.ProfileError(f"cannot read manifest {manifest_path!r}: {exc}") from exc
+    try:
+        doc = json.loads(raw_text)
+    except ValueError as exc:
+        raise profile.ProfileError(f"invalid manifest JSON {manifest_path!r}: {exc}") from exc
+
+    if isinstance(doc, dict):
+        extra_top = set(doc) - {"workers"}
+        if extra_top or "workers" not in doc:
+            raise profile.ProfileError(
+                f"manifest {manifest_path!r} object must contain only 'workers'"
+            )
+        items = doc["workers"]
+    else:
+        items = doc
+
+    if not isinstance(items, list) or not items:
+        raise profile.ProfileError(f"manifest {manifest_path!r} must contain a non-empty worker list")
+
+    entries = []
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            raise profile.ProfileError(f"manifest worker[{idx}] must be an object")
+        extra = set(item) - MANIFEST_WORKER_KEYS
+        if extra:
+            raise profile.ProfileError(f"manifest worker[{idx}] has unknown keys: {sorted(extra)}")
+        spec_file = _require_non_empty_str(item, "spec_file", idx)
+        name = _require_non_empty_str(item, "name", idx)
+        role = _require_non_empty_str(item, "role", idx) if "role" in item else None
+        cwd = _require_non_empty_str(item, "cwd", idx) if "cwd" in item else default_cwd
+        report_file = _require_non_empty_str(item, "report_file", idx) if "report_file" in item else None
+        if "hidden" in item:
+            if type(item["hidden"]) is not bool:
+                raise profile.ProfileError(f"manifest worker[{idx}] 'hidden' must be a boolean")
+            hidden = item["hidden"]
+        else:
+            hidden = bool(default_hidden)
+        entries.append({
+            "spec_file": spec_file,
+            "name": name,
+            "role": role,
+            "cwd": cwd,
+            "report_file": report_file,
+            "hidden": hidden,
+        })
+    return entries
+
+
+def _git_toplevel(cwd):
+    try:
+        proc = subprocess.run(
+            ["git", "-C", cwd, "rev-parse", "--show-toplevel"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=GIT_TOPLEVEL_TIMEOUT_SECS,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return os.path.realpath(proc.stdout.strip())
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return os.path.realpath(cwd)
+
+
+def _surface_fixed_prefix(entry):
+    parts = [
+        part.casefold()
+        for part in re.split(r"[/\\]", entry)
+        if part not in {"", "."}
+    ]
+    prefix = []
+    for seg in parts:
+        if glob.has_magic(seg):
+            break
+        prefix.append(seg)
+    return tuple(prefix)
+
+
+def _prefixes_overlap(p1, p2):
+    n = min(len(p1), len(p2))
+    return p1[:n] == p2[:n]
+
+
+def check_disjoint_writer_surfaces(workers):
+    groups = {}
+    root_cache = {}
+    for worker in workers:
+        if not worker["is_writer"]:
+            continue
+        cwd = worker["abs_cwd"]
+        if cwd not in root_cache:
+            root_cache[cwd] = _git_toplevel(cwd)
+        root = root_cache[cwd]
+        groups.setdefault(root, []).append(worker)
+
+    for root, writers in groups.items():
+        if len(writers) < 2:
+            continue
+        prefixed = [
+            (w, [(entry, _surface_fixed_prefix(entry)) for entry in w["surface_entries"]])
+            for w in writers
+        ]
+        for i in range(len(prefixed)):
+            w1, entries1 = prefixed[i]
+            for j in range(i + 1, len(prefixed)):
+                w2, entries2 = prefixed[j]
+                for e1, p1 in entries1:
+                    for e2, p2 in entries2:
+                        if _prefixes_overlap(p1, p2):
+                            raise profile.ProfileError(
+                                f"overlapping writer surfaces in {root!r}: "
+                                f"{w1['name']!r} ({e1!r}) conflicts with {w2['name']!r} ({e2!r})"
+                            )
+
+
+def check_live_names(hc_cmd, workers):
+    try:
+        proc = run_hc([*hc_cmd, "ls", "--json"], "ls")
+    except RuntimeError:
+        return
+    if proc.returncode != 0:
+        return
+    try:
+        data = json.loads(proc.stdout)
+    except ValueError:
+        return
+    terminals = data.get("terminals") if isinstance(data, dict) else None
+    if not isinstance(terminals, list):
+        return
+    live_names = {
+        term["name"]
+        for term in terminals
+        if isinstance(term, dict) and isinstance(term.get("name"), str) and term["name"]
+    }
+    for worker in workers:
+        if worker["name"] in live_names:
+            raise profile.ProfileError(
+                f"worker name {worker['name']!r} collides with an existing live hc terminal"
+            )
+
+
+def cmd_batch(args):
+    max_tab_panes = resolve_max_tab_panes(args.max_tab_panes)
+    raw_entries = load_manifest(args.manifest, args.cwd, args.hidden)
+
+    profiles = profile.load_profiles()
+    workers = []
+    seen_names = set()
+    seen_reports = set()
+    for entry in raw_entries:
+        worker = prepare_worker(
+            entry["spec_file"],
+            entry["name"],
+            role=entry["role"],
+            cwd=entry["cwd"],
+            report_file=entry["report_file"],
+            hidden=entry["hidden"],
+            profiles=profiles,
+        )
+        if worker["name"] in seen_names:
+            raise profile.ProfileError(f"duplicate worker name {worker['name']!r} in manifest")
+        seen_names.add(worker["name"])
+        if worker["abs_report_file"] is not None:
+            real_rf = os.path.realpath(worker["abs_report_file"])
+            if real_rf in seen_reports:
+                raise profile.ProfileError(
+                    f"duplicate report_file {worker['abs_report_file']!r} in manifest"
+                )
+            seen_reports.add(real_rf)
+        workers.append(worker)
+
+    check_disjoint_writer_surfaces(workers)
+    tid, hc_cmd, parent_space, parent_tab = resolve_parent_context()
+    check_live_names(hc_cmd, workers)
+    allocate_report_files(workers, tid)
+
+    planner = TabLayoutPlanner(hc_cmd, tid, parent_space, parent_tab, max_tab_panes)
+    placements = [planner.assign(worker["hidden"]) for worker in workers]
+
+    launched = []
+    for idx, (worker, placement) in enumerate(zip(workers, placements)):
+        try:
+            launched.append(spawn_worker(worker, hc_cmd, tid, placement))
+        except (OSError, RuntimeError) as exc:
+            launched_addrs = ", ".join(item["terminal"] for item in launched)
+            already = f" (already launched: {launched_addrs})" if launched_addrs else ""
+            print(
+                f"odd-flow: batch failed at worker {worker['name']!r}{already}: {exc}",
+                file=sys.stderr,
+            )
+            if args.json:
+                payload = {
+                    "error": str(exc),
+                    "launched": launched,
+                    "failed": {
+                        "name": worker["name"],
+                        "role": worker["role_name"],
+                        "spec_file": worker["abs_spec_file"],
+                        "report_file": worker["abs_report_file"],
+                    },
+                    "not_started": [rem["name"] for rem in workers[idx + 1:]],
+                }
+                print(json.dumps(payload))
+            return 1
+
+    if args.json:
+        print(json.dumps({"parent": tid, "max_tab_panes": max_tab_panes, "workers": launched}))
+    else:
+        for result in launched:
+            print_worker_text(result)
     return 0
 
 
@@ -321,30 +714,33 @@ def cmd_release(args):
     address = data.get("address")
     if not isinstance(address, str) or not address.strip():
         raise RuntimeError(f"hc get {terminal} response missing 'address'")
-    if address.strip() == caller_tid:
+    resolved = address.strip()
+    if not profile.HC_TERMINAL_RE.fullmatch(resolved):
+        raise RuntimeError(f"hc get {terminal} returned invalid address {resolved!r}")
+    if resolved == caller_tid:
         raise profile.ProfileError(f"refusing to release parent terminal {caller_tid!r}")
     parent = data.get("parent")
     if not isinstance(parent, str) or parent.strip() != caller_tid:
-        raise profile.ProfileError(f"refusing to release {terminal!r}: not a child of {caller_tid!r}")
+        raise profile.ProfileError(f"refusing to release {resolved!r}: not a child of {caller_tid!r}")
 
-    kill_proc = run_hc([*hc_cmd, "kill", "--json", "--", terminal], "kill")
+    kill_proc = run_hc([*hc_cmd, "kill", "--json", "--", resolved], "kill")
     if kill_proc.returncode == 0:
         killed = True
     elif kill_proc.returncode == HC_EXIT_FINISHED:
         killed = False
     else:
-        raise RuntimeError(f"hc kill {terminal} failed (exit {kill_proc.returncode}): {_proc_error_detail(kill_proc)}")
+        raise RuntimeError(f"hc kill {resolved} failed (exit {kill_proc.returncode}): {_proc_error_detail(kill_proc)}")
 
-    rm_proc = run_hc([*hc_cmd, "rm", "--json", "--", terminal], "rm")
+    rm_proc = run_hc([*hc_cmd, "rm", "--json", "--", resolved], "rm")
     if rm_proc.returncode != 0:
-        raise RuntimeError(f"hc rm {terminal} failed (exit {rm_proc.returncode}): {_proc_error_detail(rm_proc)}")
+        raise RuntimeError(f"hc rm {resolved} failed (exit {rm_proc.returncode}): {_proc_error_detail(rm_proc)}")
 
-    result = {"terminal": terminal, "killed": killed, "removed": True}
+    result = {"terminal": resolved, "killed": killed, "removed": True}
     if args.json:
         print(json.dumps(result))
     else:
         state = "killed" if killed else "already finished"
-        print(f"released: {terminal} ({state}, removed)")
+        print(f"released: {resolved} ({state}, removed)")
     return 0
 
 
@@ -360,8 +756,17 @@ def main(argv=None):
     launch.add_argument("--cwd", help="working directory for the child terminal (default: current directory)")
     launch.add_argument("--report-file", help="scratch report file path outside --cwd")
     launch.add_argument("--hidden", action="store_true", help="do not attach parent herdr.space or herdr.tab labels")
+    launch.add_argument("--max-tab-panes", help=f"max live panes per tab before overflow (default: {DEFAULT_MAX_TAB_PANES})")
     launch.add_argument("--json", action="store_true", help="emit JSON on stdout")
     launch.set_defaults(func=cmd_launch)
+
+    batch = sub.add_parser("batch", help="validate and start multiple role workers as hc child terminals")
+    batch.add_argument("--manifest", required=True, help="JSON manifest file listing workers")
+    batch.add_argument("--cwd", help="default working directory for workers (default: current directory)")
+    batch.add_argument("--hidden", action="store_true", help="default hidden mode for workers")
+    batch.add_argument("--max-tab-panes", help=f"max live panes per tab before overflow (default: {DEFAULT_MAX_TAB_PANES})")
+    batch.add_argument("--json", action="store_true", help="emit JSON on stdout")
+    batch.set_defaults(func=cmd_batch)
 
     release = sub.add_parser("release", help="kill and remove a finished or running hc worker terminal")
     release.add_argument("terminal", help="hc terminal address or id")
