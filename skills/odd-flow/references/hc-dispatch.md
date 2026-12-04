@@ -32,6 +32,7 @@ Run `hc wait <terminal> --json` — **one wait per tool call, never sleep or pol
 
 - **Transient `agy` auth noise**: `agy` emits a transient `blocked (auth)` at startup even with valid credentials (`google-antigravity/antigravity-cli#2227`). Never escalate it; re-read with `hc read` to confirm it is starting or working and wait again.
 - **Permission prompts** (`status: "blocked"` or blocked note): run `hc read <terminal> --lines 80` and classify the prompt/command using [escalation.md](escalation.md)'s "The main session settles" and "Goes to the person" lists:
+  - Pre-check: right before sending `hc keys`, re-check `hc get <terminal> --json` (still `blocked`, same `turn` and `status_ms`) and abort if the state changed.
   - Person-only (trust/hooks menus, settings, outside worktree/scratch, persist/always-allow): leave unanswered and tell the person the terminal address and exact prompt.
   - In-scope: send the exact allow-once key(s) shown on screen (never always-allow/persist) via `hc keys <terminal> ...` — **never `hc send --force`**; re-read/wait to confirm cleared.
   - Out-of-scope: dismiss/deny once with the exact deny/cancel key shown on screen (e.g. `esc` or deny-once) via `hc keys <terminal> ...`, then re-read/wait; if "what to do instead" guidance is needed once idle, send plain `hc send <terminal>` (no `--force`) with a fresh per-turn `report_file` path if starting a new turn.
@@ -53,3 +54,4 @@ Run `python3 <skill-dir>/scripts/hc_worker.py release <terminal> --json` to kill
 - Codex runs with `--no-daemon`.
 - Antigravity parent on macOS must bypass the terminal sandbox for `hc_worker.py` and `hc` commands.
 - Minimum path only: single sequential worker; parallel batches, remote `--on` and Windows `hc` workers are not covered here.
+- Visible-pane race: `hc keys` targets the terminal, not a prompt ID, leaving a residual race if the person answers a prompt in the visible pane.

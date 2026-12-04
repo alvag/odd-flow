@@ -972,5 +972,18 @@ for needle in (
 '
 check_py "hc-dispatch.md preserves all existing working rules" "$HC_DOC"
 
+# Pre-check before hc keys and visible-pane residual race in Limits
+CHECK_CODE='
+import sys
+doc = open(sys.argv[1], encoding="utf-8").read()
+blocked_sec = doc.split("## Blocked prompts and questions", 1)[1].split("## ", 1)[0]
+limits_sec = doc.split("## Limits", 1)[1]
+for needle in ("hc get <terminal> --json", "blocked", "turn", "status_ms", "hc keys", "abort"):
+    assert needle in blocked_sec, f"missing pre-check phrase in Blocked prompts and questions: {needle}"
+for needle in ("hc keys", "prompt ID", "visible pane", "residual race"):
+    assert needle in limits_sec, f"missing visible-pane race phrase in Limits: {needle}"
+'
+check_py "hc-dispatch.md documents hc get pre-check before hc keys and visible-pane race" "$HC_DOC"
+
 echo "passed=$pass failed=$fail scratch=$T"
 [ "$fail" -eq 0 ]
