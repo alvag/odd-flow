@@ -29,7 +29,7 @@ Waiting on the person stops only the work that needs the answer.
 
 ## Worker permission prompts
 
-Answer a permission prompt only with Orca's `approve` or `deny`; never send keystrokes to the worker's pane.
+In Orca, answer a permission prompt only with `approve` or `deny`; never send keystrokes to the worker's pane. For `hc` workers, see [hc-dispatch.md](hc-dispatch.md#blocked-prompts-and-questions).
 
 1. **Detect.** An escalation carries `stopReason=needs-input`. Check both `ORCA agent list --state waiting` and `--state blocked`: the state depends on the agent.
 2. **Read** the tool, the exact command and `approval.approvalId` from the escalation. Without an approval id, only a person can answer, in the worker's terminal: tell the person which worker waits, the command and why, and carry on with other work.
@@ -43,7 +43,7 @@ Answer a permission prompt only with Orca's `approve` or `deny`; never send keys
 
    `ORCA orchestration deny --environment local --dispatch <dispatch_id> --prompt <approvalId> --reason "<what to do instead>"`
 
-   Orca picks allow-once or refuse-once, never a standing rule; the person still sees the prompt, and the first answer wins.
-5. **A refused approve.** `approve` needs the person's Orca setting "Let coordinators approve worker permission prompts" on the worker's machine; `deny` does not. With it off, or on a person-only prompt, `approve` returns `approval_requires_person`: tell the person as in step 2.
-6. **After a deny**, read the worker's next message or screen before acting again: the command can print `approval_not_open` although the deny took effect. Never retry it blindly.
-7. **Record** each prompt you answer (worker, command, approve or deny, reason) for the close report.
+   Orca picks allow-once or refuse-once, never a standing rule; the person still sees it, and the first answer wins.
+5. **Refused approve.** `approve` needs Orca's setting "Let coordinators approve worker permission prompts" on the worker's machine; `deny` does not. When off or person-only, `approve` returns `approval_requires_person`: tell the person (step 2).
+6. **After a deny**, read the next message or screen before acting again: it may print `approval_not_open` even when `deny` succeeded. Never retry blindly.
+7. **Record** each answered prompt (worker, command, approve/deny, reason) for the close report.
