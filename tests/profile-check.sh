@@ -885,6 +885,12 @@ case "${HC_FAKE_MODE:-ok}" in
   no_address)
     printf '{"id":"%s","address":"","state":"working"}\n' "$4"
     ;;
+  bad_json)
+    echo "not-json"
+    ;;
+  non_object)
+    printf '["%s"]\n' "$4"
+    ;;
   fail)
     echo "core offline" >&2
     exit 1
@@ -973,16 +979,56 @@ if [[ "$ec" == 0 && "$out" != *hc_terminal* ]]; then pass=$((pass+1)); echo "PAS
 ARGS="resolve verify --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$HC_HOME" HC_TERMINAL_ID='bad`id' HC_CLI_COMMAND="$hc_cli"); ec=$?
 if [[ "$ec" == 0 && "$out" != *hc_terminal* ]]; then pass=$((pass+1)); echo "PASS hc malformed: resolve --json omits hc_terminal"; else fail=$((fail+1)); echo "FAIL hc malformed: resolve --json: $out"; fi
 
-# HC_TERMINAL_ID set + stub hc unavailable (non-zero exit, state finished, missing address)
-for fake_mode in fail finished no_address; do
+# HC_TERMINAL_ID set + stub hc failures (distinct reasons for exit_error, finished, invalid, exec_error, timeout)
+for case_spec in \
+  "fail|exit_error" \
+  "finished|finished" \
+  "no_address|invalid" \
+  "bad_json|invalid" \
+  "non_object|invalid"; do
+  IFS='|' read -r fake_mode want_reason <<<"$case_spec"
   ARGS="show"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$HC_HOME" HC_TERMINAL_ID=t42 HC_CLI_COMMAND="$hc_cli" HC_FAKE_MODE="$fake_mode"); ec=$?
-  expect "hc $fake_mode: show reports ignored (unavailable)" "hc: HC_TERMINAL_ID ignored (unavailable); workers fall back to subagents or inline" "$out" 0 $ec
+  expect "hc $fake_mode: show reports ignored ($want_reason)" "hc: HC_TERMINAL_ID ignored ($want_reason); workers fall back to subagents or inline" "$out" 0 $ec
   expect "hc $fake_mode: orca line keeps fallback" "orca: no Orca terminal (ORCA_TERMINAL_HANDLE unset); workers fall back to subagents or inline" "$out" 0 $ec
   ARGS="show --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$HC_HOME" HC_TERMINAL_ID=t42 HC_CLI_COMMAND="$hc_cli" HC_FAKE_MODE="$fake_mode"); ec=$?
   if [[ "$ec" == 0 && "$out" != *hc_terminal* ]]; then pass=$((pass+1)); echo "PASS hc $fake_mode: show --json omits hc_terminal"; else fail=$((fail+1)); echo "FAIL hc $fake_mode: show --json: $out"; fi
   ARGS="resolve verify --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$HC_HOME" HC_TERMINAL_ID=t42 HC_CLI_COMMAND="$hc_cli" HC_FAKE_MODE="$fake_mode"); ec=$?
   if [[ "$ec" == 0 && "$out" != *hc_terminal* ]]; then pass=$((pass+1)); echo "PASS hc $fake_mode: resolve --json omits hc_terminal"; else fail=$((fail+1)); echo "FAIL hc $fake_mode: resolve --json: $out"; fi
 done
+
+# HC_TERMINAL_ID set + non-existent HC_CLI_COMMAND (OSError -> exec_error)
+ARGS="show"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$HC_HOME" HC_TERMINAL_ID=t42 HC_CLI_COMMAND="$T/hc-bin/does-not-exist"); ec=$?
+expect "hc exec_error: show reports ignored (exec_error)" "hc: HC_TERMINAL_ID ignored (exec_error); workers fall back to subagents or inline" "$out" 0 $ec
+expect "hc exec_error: orca line keeps fallback" "orca: no Orca terminal (ORCA_TERMINAL_HANDLE unset); workers fall back to subagents or inline" "$out" 0 $ec
+ARGS="show --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$HC_HOME" HC_TERMINAL_ID=t42 HC_CLI_COMMAND="$T/hc-bin/does-not-exist"); ec=$?
+if [[ "$ec" == 0 && "$out" != *hc_terminal* ]]; then pass=$((pass+1)); echo "PASS hc exec_error: show --json omits hc_terminal"; else fail=$((fail+1)); echo "FAIL hc exec_error: show --json: $out"; fi
+ARGS="resolve verify --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$HC_HOME" HC_TERMINAL_ID=t42 HC_CLI_COMMAND="$T/hc-bin/does-not-exist"); ec=$?
+if [[ "$ec" == 0 && "$out" != *hc_terminal* ]]; then pass=$((pass+1)); echo "PASS hc exec_error: resolve --json omits hc_terminal"; else fail=$((fail+1)); echo "FAIL hc exec_error: resolve --json: $out"; fi
+
+# HC_TERMINAL_ID set + hc get TimeoutExpired (timeout)
+out=$(set -o pipefail; env -i HOME="$HOME" USERPROFILE="$USERPROFILE" PATH="$PATH" ODD_FLOW_HOME="$HC_HOME" CLAUDE_CONFIG_DIR="$CLAUDE_CONFIG_DIR" CODEX_HOME="$CODEX_HOME" CLAUDE_CODE_SESSION_ID=s1 HC_TERMINAL_ID=t42 HC_CLI_COMMAND="$hc_cli" "$PYEXE" -I - "$P" <<'PY' 2>&1 | tr -d '\r'
+import runpy, subprocess, sys
+from unittest.mock import patch
+
+script = sys.argv[1]
+sys.argv = [script, "show"]
+with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired(["hc", "get"], 3)):
+    runpy.run_path(script, run_name="__main__")
+PY
+); ec=$?
+expect "hc timeout: show reports ignored (timeout)" "hc: HC_TERMINAL_ID ignored (timeout); workers fall back to subagents or inline" "$out" 0 $ec
+expect "hc timeout: orca line keeps fallback" "orca: no Orca terminal (ORCA_TERMINAL_HANDLE unset); workers fall back to subagents or inline" "$out" 0 $ec
+out=$(set -o pipefail; env -i HOME="$HOME" USERPROFILE="$USERPROFILE" PATH="$PATH" ODD_FLOW_HOME="$HC_HOME" CLAUDE_CONFIG_DIR="$CLAUDE_CONFIG_DIR" CODEX_HOME="$CODEX_HOME" CLAUDE_CODE_SESSION_ID=s1 HC_TERMINAL_ID=t42 HC_CLI_COMMAND="$hc_cli" "$PYEXE" -I - "$P" <<'PY' 2>&1 | tr -d '\r'
+import runpy, subprocess, sys
+from unittest.mock import patch
+
+script = sys.argv[1]
+sys.argv = [script, "show", "--json"]
+with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired(["hc", "get"], 3)):
+    runpy.run_path(script, run_name="__main__")
+PY
+); ec=$?
+if [[ "$ec" == 0 && "$out" != *hc_terminal* ]]; then pass=$((pass+1)); echo "PASS hc timeout: show --json omits hc_terminal"; else fail=$((fail+1)); echo "FAIL hc timeout: show --json: $out"; fi
 
 # HC_TERMINAL_ID set + missing HC_CLI_COMMAND / empty PATH
 out=$(set -o pipefail; env -i HOME="$HOME" USERPROFILE="$USERPROFILE" PATH="$T/hc-empty-path" ODD_FLOW_HOME="$HC_HOME" CLAUDE_CONFIG_DIR="$CLAUDE_CONFIG_DIR" CODEX_HOME="$CODEX_HOME" CLAUDE_CODE_SESSION_ID=s1 HC_TERMINAL_ID=t42 "$PYEXE" -I "$P" show 2>&1 | tr -d '\r'); ec=$?

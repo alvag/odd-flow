@@ -144,21 +144,23 @@ def hc_status():
             errors="replace",
             timeout=3,
         )
-    except (OSError, subprocess.TimeoutExpired):
-        return None, "unavailable", None
+    except subprocess.TimeoutExpired:
+        return None, "timeout", None
+    except OSError:
+        return None, "exec_error", None
     if proc.returncode != 0:
-        return None, "unavailable", None
+        return None, "exit_error", None
     try:
         data = json.loads(proc.stdout)
     except ValueError:
-        return None, "unavailable", None
+        return None, "invalid", None
     if not isinstance(data, dict):
-        return None, "unavailable", None
+        return None, "invalid", None
     address = data.get("address")
     if not isinstance(address, str) or not address.strip():
-        return None, "unavailable", None
+        return None, "invalid", None
     if data.get("state") == "finished":
-        return None, "unavailable", None
+        return None, "finished", None
     return tid, "ok", data
 
 

@@ -27,7 +27,11 @@ HC_PARENT_REASONS = {
     "unset": "HC_TERMINAL_ID is unset",
     "malformed": "HC_TERMINAL_ID is malformed",
     "missing": "hc CLI is missing",
-    "unavailable": "hc terminal is unavailable",
+    "exec_error": "failed to execute hc CLI",
+    "timeout": "hc get timed out",
+    "exit_error": "hc get exited non-zero",
+    "invalid": "hc get returned an invalid response",
+    "finished": "hc terminal is already finished",
 }
 
 
@@ -45,7 +49,8 @@ def build_prompt(base_role, spec_file, report_file):
         f"# Role: {base_role}\n\n"
         f"Read {spec_file} and follow it completely.\n"
         f"Write your full final report in the role's Return format to {report_file} using your file tool (never heredocs).\n"
-        "Do not run `orca orchestration` or `hc send`; end your turn normally once the report file is written."
+        f"If you need an answer mid-turn (ambiguity, missing edit surface, or a decision), write `status: interaction_required` and `question:` (a closed set of options with labels and descriptions) to {report_file} and end your turn.\n"
+        f"Do not run `orca orchestration`, `hc send`, or interactive ask tools; end your turn normally once {report_file} is written."
     )
 
 
@@ -94,6 +99,15 @@ def _stdout_snippet(raw, limit=STDOUT_SNIPPET_LIMIT):
     if len(text) > limit:
         return text[:limit] + "..."
     return text
+
+
+def _proc_error_detail(proc):
+    return proc.stderr.strip() or proc.stdout.strip() or f"exit status {proc.returncode}"
+
+
+def _stripped_label(labels, key):
+    raw = labels.get(key) if isinstance(labels, dict) else None
+    return raw.strip() if isinstance(raw, str) and raw.strip() else None
 
 
 def _orphan_diagnostic(reason, worker_name, raw_stdout=None):
@@ -188,8 +202,8 @@ def cmd_launch(args):
         raise RuntimeError("hc CLI is missing")
 
     labels = info.get("labels") if isinstance(info, dict) else None
-    raw_space = labels.get("herdr.space") if isinstance(labels, dict) else None
-    parent_space = raw_space.strip() if isinstance(raw_space, str) and raw_space.strip() else None
+    parent_space = _stripped_label(labels, "herdr.space")
+    parent_tab = _stripped_label(labels, "herdr.tab")
 
     if abs_report_file is None:
         report_name = f"{args.name}-{secrets.token_hex(4)}-report.md"
@@ -211,6 +225,7 @@ def cmd_launch(args):
 
     visible = bool(parent_space and not args.hidden)
     space = parent_space if visible else None
+    tab = parent_tab if visible else None
 
     hc_argv = [
         *hc_cmd,
@@ -224,12 +239,13 @@ def cmd_launch(args):
     ]
     if visible:
         hc_argv += ["--label", f"herdr.space={space}"]
+        if tab:
+            hc_argv += ["--label", f"herdr.tab={tab}"]
     hc_argv += ["--", *child_argv]
 
     proc = run_hc(hc_argv, "run", worker_name=args.name)
     if proc.returncode != 0:
-        detail = proc.stderr.strip() or proc.stdout.strip() or f"exit status {proc.returncode}"
-        raise RuntimeError(f"hc run failed (exit {proc.returncode}): {detail}")
+        raise RuntimeError(f"hc run failed (exit {proc.returncode}): {_proc_error_detail(proc)}")
 
     try:
         data = json.loads(proc.stdout)
@@ -263,6 +279,7 @@ def cmd_launch(args):
         "report_file": abs_report_file,
         "visible": visible,
         "space": space,
+        "tab": tab,
         "argv": child_argv,
     }
     if args.json:
@@ -279,9 +296,36 @@ def cmd_release(args):
     if not profile.HC_TERMINAL_RE.fullmatch(terminal):
         raise profile.ProfileError(f"invalid hc terminal id {terminal!r}")
 
+    caller_tid = os.environ.get("HC_TERMINAL_ID", "").strip()
+    if not caller_tid:
+        raise profile.ProfileError("HC_TERMINAL_ID is unset")
+    if not profile.HC_TERMINAL_RE.fullmatch(caller_tid):
+        raise profile.ProfileError(f"HC_TERMINAL_ID is malformed {caller_tid!r}")
+    if terminal == caller_tid:
+        raise profile.ProfileError(f"refusing to release parent terminal {caller_tid!r}")
+
     hc_cmd = profile.hc_command()
     if hc_cmd is None:
         raise RuntimeError("hc CLI is missing")
+
+    get_proc = run_hc([*hc_cmd, "get", "--json", "--", terminal], "get")
+    if get_proc.returncode != 0:
+        raise RuntimeError(f"hc get {terminal} failed (exit {get_proc.returncode}): {_proc_error_detail(get_proc)}")
+    try:
+        data = json.loads(get_proc.stdout)
+    except ValueError as exc:
+        detail = get_proc.stderr.strip() or str(exc)
+        raise RuntimeError(f"hc get {terminal} returned invalid JSON: {detail}") from exc
+    if not isinstance(data, dict):
+        raise RuntimeError(f"hc get {terminal} returned invalid JSON: expected an object")
+    address = data.get("address")
+    if not isinstance(address, str) or not address.strip():
+        raise RuntimeError(f"hc get {terminal} response missing 'address'")
+    if address.strip() == caller_tid:
+        raise profile.ProfileError(f"refusing to release parent terminal {caller_tid!r}")
+    parent = data.get("parent")
+    if not isinstance(parent, str) or parent.strip() != caller_tid:
+        raise profile.ProfileError(f"refusing to release {terminal!r}: not a child of {caller_tid!r}")
 
     kill_proc = run_hc([*hc_cmd, "kill", "--json", "--", terminal], "kill")
     if kill_proc.returncode == 0:
@@ -289,13 +333,11 @@ def cmd_release(args):
     elif kill_proc.returncode == HC_EXIT_FINISHED:
         killed = False
     else:
-        detail = kill_proc.stderr.strip() or kill_proc.stdout.strip() or f"exit status {kill_proc.returncode}"
-        raise RuntimeError(f"hc kill {terminal} failed (exit {kill_proc.returncode}): {detail}")
+        raise RuntimeError(f"hc kill {terminal} failed (exit {kill_proc.returncode}): {_proc_error_detail(kill_proc)}")
 
     rm_proc = run_hc([*hc_cmd, "rm", "--json", "--", terminal], "rm")
     if rm_proc.returncode != 0:
-        detail = rm_proc.stderr.strip() or rm_proc.stdout.strip() or f"exit status {rm_proc.returncode}"
-        raise RuntimeError(f"hc rm {terminal} failed (exit {rm_proc.returncode}): {detail}")
+        raise RuntimeError(f"hc rm {terminal} failed (exit {rm_proc.returncode}): {_proc_error_detail(rm_proc)}")
 
     result = {"terminal": terminal, "killed": killed, "removed": True}
     if args.json:
@@ -317,7 +359,7 @@ def main(argv=None):
     launch.add_argument("--role", help="worker role (required for review-* roles)")
     launch.add_argument("--cwd", help="working directory for the child terminal (default: current directory)")
     launch.add_argument("--report-file", help="scratch report file path outside --cwd")
-    launch.add_argument("--hidden", action="store_true", help="do not attach parent herdr.space label")
+    launch.add_argument("--hidden", action="store_true", help="do not attach parent herdr.space or herdr.tab labels")
     launch.add_argument("--json", action="store_true", help="emit JSON on stdout")
     launch.set_defaults(func=cmd_launch)
 
