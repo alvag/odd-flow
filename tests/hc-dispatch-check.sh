@@ -2138,5 +2138,26 @@ assert words <= 850, f"hc-dispatch.md exceeds 850 word cap: {words}"
 '
 check_py "hc-dispatch.md documents herdr-app right-then-down stacking, hc label fallback, and focus flash within 850 words" "$HC_DOC"
 
+# 19e-9: Doc contract for reason: "message" non-idle re-wait rule in ## Wait for completion
+CHECK_CODE='
+import sys
+doc = open(sys.argv[1], encoding="utf-8").read()
+wait_sec = doc.split("## Wait for completion", 1)[1].split("\n## ", 1)[0]
+msg_line = next((line for line in wait_sec.splitlines() if "reason: \"message\"" in line), "")
+assert msg_line, "missing reason: \"message\" rule in ## Wait for completion"
+for needle in (
+    "end only the shell tool call",
+    "never end your turn idle while workers remain active",
+    "unless waiting on the person",
+    "report_file",
+    "hc get <terminal> --json",
+    "fresh `hc wait`",
+):
+    assert needle in msg_line, f"missing reason:message rule phrase: {needle}"
+words = len(doc.split())
+assert words <= 850, f"hc-dispatch.md exceeds 850 word cap: {words}"
+'
+check_py "hc-dispatch.md forbids ending turn idle on reason:message and requires report/hc get check + fresh hc wait" "$HC_DOC"
+
 echo "passed=$pass failed=$fail scratch=$T"
 [ "$fail" -eq 0 ]
