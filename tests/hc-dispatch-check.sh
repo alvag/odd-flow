@@ -795,8 +795,16 @@ check_py "launch --hidden omits herdr.space and herdr.tab labels even when paren
 out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
   run_hc launch --spec-file "$T/specs/explore.md" --name "txt-1" --cwd "$T/work")
 ec=$?
-assert_exit_and_contains "launch text output shows terminal and visible: yes" 0 "$ec" "terminal: t99 (name: txt-1, visible: yes)" "$out"
-assert_exit_and_contains "launch text output shows report_file" 0 "$ec" "report_file: " "$out"
+CHECK_CODE='
+import sys
+ec, out = int(sys.argv[1]), sys.argv[2]
+assert ec == 0, f"ec={ec} out={out}"
+lines = out.splitlines()
+assert "terminal: t99 (name: txt-1, visible: yes)" in lines, lines
+assert ", tab:" not in out, out
+assert any(line.startswith("report_file: ") for line in lines), lines
+'
+check_py "launch text output shows exact terminal line without tab suffix and report_file" "$ec" "$out"
 
 # 9. Writer surface validation rejects invalid writer specs (exit 2, zero hc run calls)
 out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
@@ -918,7 +926,7 @@ assert_zero_run_calls "launch exec_error parent makes zero hc run calls"
 : >"$T/hc.log"
 out=$(env -i HOME="$T/home" USERPROFILE="$T/home" PATH="$PATH" TMPDIR="$T/tmp" TEMP="$T/tmp" TMP="$T/tmp" \
   ODD_FLOW_HOME="$T/odd" ANTIGRAVITY_CONVERSATION_ID="conv-test" HC_PYEXE="$PYEXE" HC_LOG="$T/hc.log" \
-  HC_CLI_COMMAND="$hc_cli" HC_TERMINAL_ID="t37" \
+  HERDR_APP_CLI_COMMAND="" HC_CLI_COMMAND="$hc_cli" HC_TERMINAL_ID="t37" \
   "$PYEXE" -I - "$W" "$T/specs/explore.md" "$T/work" 2>&1 <<'PY'
 import importlib.util, subprocess, sys
 from unittest.mock import patch
@@ -973,7 +981,7 @@ check_py "launch invalid JSON truncates raw stdout snippet at 200 chars" "$ec" "
 : >"$T/hc.log"
 out=$(env -i HOME="$T/home" USERPROFILE="$T/home" PATH="$PATH" TMPDIR="$T/tmp" TEMP="$T/tmp" TMP="$T/tmp" \
   ODD_FLOW_HOME="$T/odd" ANTIGRAVITY_CONVERSATION_ID="conv-test" HC_PYEXE="$PYEXE" HC_LOG="$T/hc.log" \
-  HC_CLI_COMMAND="$hc_cli" HC_TERMINAL_ID="t37" HC_GET_MODE="space" HC_RUN_MODE="timeout" \
+  HERDR_APP_CLI_COMMAND="" HC_CLI_COMMAND="$hc_cli" HC_TERMINAL_ID="t37" HC_GET_MODE="space" HC_RUN_MODE="timeout" \
   "$PYEXE" -I - "$W" "$T/specs/explore.md" "$T/work" 2>&1 <<'PY'
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location("hc_worker", sys.argv[1])
@@ -1563,13 +1571,32 @@ assert [w["tab"] for w in workers] == ["tab-9", "tab-9", None, "tab-9"], workers
 '
 check_py "batch mixed roles supports per-worker hidden and review-* role" "$ec" "$out"
 
-# Batch happy path text output
+# Batch happy path text output and --manifest help schema
 out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
   run_hc batch --manifest "$T/manifests/two-explore.json" --cwd "$T/work")
 ec=$?
-assert_exit_and_contains "batch text output shows first worker terminal/tab" 0 "$ec" "terminal: t99 (name: b2-1, visible: yes), tab: tab-9" "$out"
-assert_exit_and_contains "batch text output shows second worker terminal/tab" 0 "$ec" "terminal: t100 (name: b2-2, visible: yes), tab: tab-9" "$out"
-assert_exit_and_contains "batch text output shows report_file" 0 "$ec" "report_file: " "$out"
+CHECK_CODE='
+import sys
+ec, out = int(sys.argv[1]), sys.argv[2]
+assert ec == 0, f"ec={ec} out={out}"
+lines = out.splitlines()
+assert "terminal: t99 (name: b2-1, visible: yes)" in lines, lines
+assert "terminal: t100 (name: b2-2, visible: yes)" in lines, lines
+assert ", tab:" not in out, out
+assert any(line.startswith("report_file: ") for line in lines), lines
+'
+check_py "batch text output shows exact worker terminal lines without tab suffix" "$ec" "$out"
+
+out=$(run_hc batch --help)
+ec=$?
+CHECK_CODE='
+import sys
+ec, out = int(sys.argv[1]), " ".join(sys.argv[2].split())
+assert ec == 0, f"ec={ec} out={out}"
+want = "JSON manifest file (array or {\"workers\": [...]}; keys: spec_file, name, optional role, cwd, report_file, hidden)"
+assert want in out, out
+'
+check_py "batch --help documents manifest schema keys" "$ec" "$out"
 
 # Batch validation errors (all exit 2, zero hc run calls)
 for vcase in \
@@ -1879,20 +1906,41 @@ for needle in (
 '
 check_py "hc-dispatch.md documents 4-pane cap and overflow tabs" "$HC_DOC"
 
-# Follow-ups: status null at turn == 0, bounded agy auth noise, orphan cleanup, and word cap
+# Follow-ups: status null at turn == 0, bounded agy auth noise, orphan cleanup, restored qualifiers, and word cap
 CHECK_CODE='
 import sys
 doc = open(sys.argv[1], encoding="utf-8").read()
-blocked_sec = doc.split("## Blocked prompts and questions", 1)[1].split("## ", 1)[0]
+launch_sec = doc.split("## Launch workers", 1)[1].split("\n## ", 1)[0]
+wait_sec = doc.split("## Wait for completion", 1)[1].split("\n## ", 1)[0]
+blocked_sec = doc.split("## Blocked prompts and questions", 1)[1].split("\n## ", 1)[0]
+collect_sec = doc.split("## Collect report and verify", 1)[1].split("\n## ", 1)[0]
+release_sec = doc.split("## Release and cleanup", 1)[1].split("\n## ", 1)[0]
 assert "status: null" in doc and "turn == 0" in doc, "missing status: null at turn == 0 handling"
-for needle in ("2 consecutive hits", "per terminal", "real auth"):
-    assert needle in blocked_sec, f"missing bounded auth noise phrase: {needle}"
-for needle in ("hc ls --all", "parent", "$HC_TERMINAL_ID", "hc_worker.py release"):
-    assert needle in doc, f"missing orphan cleanup phrase: {needle}"
+assert "right after launch" in wait_sec, "missing turn == 0 right after launch qualifier"
+assert "stop and report error" in launch_sec, "missing resolve stop and report error qualifier"
+assert "pass `--role <role>` for `review-*`" in launch_sec, "missing launch --role <role> for review-* guidance"
+assert "`role`" in launch_sec and "review-*" in launch_sec, "missing manifest role for review-* note"
+assert "screen/turn/report progress" in wait_sec, "missing timeout screen/turn/report progress qualifier"
+assert "stop once" in wait_sec and "hc interrupt" in wait_sec, "missing stop once / hc interrupt qualifier"
+for needle in (
+    "right before `hc keys`",
+    "exact prompt",
+    "exact on-screen allow-once key(s)",
+    "always-allow/persist",
+    "exact on-screen deny/cancel key(s)",
+    "if guidance is needed once idle",
+    "2 consecutive hits",
+    "per terminal",
+    "real auth",
+):
+    assert needle in blocked_sec, f"missing blocked-prompts qualifier: {needle}"
+assert "within a worker'\''s bound" in collect_sec, "missing corrections within a workers bound qualifier"
+for needle in ("hc ls --all", "parent", "$HC_TERMINAL_ID", "hc_worker.py release", "before retrying", "never kill or remove non-children"):
+    assert needle in release_sec, f"missing release/cleanup phrase: {needle}"
 words = len(doc.split())
 assert words <= 850, f"hc-dispatch.md exceeds 850 word cap: {words}"
 '
-check_py "hc-dispatch.md documents status null turn 0, bounded auth noise, orphan cleanup, and <= 850 word cap" "$HC_DOC"
+check_py "hc-dispatch.md documents status null turn 0, bounded auth noise, orphan cleanup, restored qualifiers, and <= 850 word cap" "$HC_DOC"
 
 # 19e. herdr-app right-then-down placement in active parent tab + fallback
 "$PYEXE" -I - "$T/manifests" "$T/specs" <<'PY'

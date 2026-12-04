@@ -763,10 +763,9 @@ def spawn_worker(worker, hc_cmd, tid, placement, *, placer=None):
 
 def print_worker_text(result):
     print(result["notice"])
-    tab_suffix = f", tab: {result['tab']}" if result["tab"] else ""
     print(
         f"terminal: {result['terminal']} "
-        f"(name: {result['name']}, visible: {'yes' if result['visible'] else 'no'}){tab_suffix}"
+        f"(name: {result['name']}, visible: {'yes' if result['visible'] else 'no'})"
     )
     if result.get("layout_warning"):
         print(f"layout_warning: {result['layout_warning']}")
@@ -1100,7 +1099,11 @@ def main(argv=None):
     launch.set_defaults(func=cmd_launch)
 
     batch = sub.add_parser("batch", help="validate and start multiple role workers as hc child terminals")
-    batch.add_argument("--manifest", required=True, help="JSON manifest file listing workers")
+    batch.add_argument(
+        "--manifest",
+        required=True,
+        help='JSON manifest file (array or {"workers": [...]}; keys: spec_file, name, optional role, cwd, report_file, hidden)',
+    )
     batch.add_argument("--cwd", help="default working directory for workers (default: current directory)")
     batch.add_argument("--hidden", action="store_true", help="default hidden mode for workers")
     batch.add_argument("--max-tab-panes", help=f"max live panes per tab before overflow (default: {DEFAULT_MAX_TAB_PANES})")
