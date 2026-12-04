@@ -9,6 +9,8 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-04
+
 ### Added
 
 - Hook opt-out: `scripts/session-start.py`, `scripts/prompt-submit.py` and `scripts/pre-tool-use.py` exit 0 with no output under `PI_CODING_AGENT=true` or `ODD_FLOW_DISABLE=1` for Claude Code, Codex and Antigravity (`scripts/optout.py`).
