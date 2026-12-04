@@ -871,15 +871,19 @@ cat > "$T/hc-bin/hc" <<'SH'
 if [ -n "${HC_LOG:-}" ]; then
   printf '%s\n' "$*" >> "$HC_LOG"
 fi
+if [ "${1:-}" != "get" ] || [ "${2:-}" != "--json" ] || [ "${3:-}" != "--" ] || [ -z "${4:-}" ]; then
+  echo "unexpected hc get argv: $*" >&2
+  exit 98
+fi
 case "${HC_FAKE_MODE:-ok}" in
   ok)
-    printf '{"id":"%s","address":"%s","state":"working"}\n' "$2" "$2"
+    printf '{"id":"%s","address":"%s","state":"working"}\n' "$4" "$4"
     ;;
   finished)
-    printf '{"id":"%s","address":"%s","state":"finished"}\n' "$2" "$2"
+    printf '{"id":"%s","address":"%s","state":"finished"}\n' "$4" "$4"
     ;;
   no_address)
-    printf '{"id":"%s","address":"","state":"working"}\n' "$2"
+    printf '{"id":"%s","address":"","state":"working"}\n' "$4"
     ;;
   fail)
     echo "core offline" >&2
@@ -912,6 +916,8 @@ expect "hc active, no Orca: show orca line routes to hc" "orca: no Orca terminal
 expect "hc active, no Orca: show prints hc line" "hc: terminal t42; workers launch through hc" "$out" 0 $ec
 hc_calls=$(wc -l < "$T/hc.log" | tr -d ' ')
 expect "hc active: show probes hc once" "1" "$hc_calls" 0 0 exact
+hc_logged=$(cat "$T/hc.log")
+expect "hc active: get passes -- before terminal id" "get --json -- t42" "$hc_logged" 0 0 exact
 
 ARGS="show"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$HC_HOME" ORCA_TERMINAL_HANDLE='bad`handle' HC_TERMINAL_ID=t42 HC_CLI_COMMAND="$hc_cli"); ec=$?
 expect "hc active, malformed Orca: show orca line routes to hc" "orca: ORCA_TERMINAL_HANDLE is malformed (ignored); workers launch through hc" "$out" 0 $ec
@@ -953,6 +959,10 @@ ARGS="show"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$HC_HOME" HC_TER
 expect "hc malformed: show reports ignored (malformed)" "hc: HC_TERMINAL_ID ignored (malformed); workers fall back to subagents or inline" "$out" 0 $ec
 expect "hc malformed: orca line keeps fallback" "orca: no Orca terminal (ORCA_TERMINAL_HANDLE unset); workers fall back to subagents or inline" "$out" 0 $ec
 if [[ "$out" != *injected* && ! -s "$T/hc.log" ]]; then pass=$((pass+1)); echo "PASS hc malformed: not leaked and zero hc calls"; else fail=$((fail+1)); echo "FAIL hc malformed: leaked or invoked hc: $out"; fi
+: > "$T/hc.log"
+ARGS="show"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$HC_HOME" HC_TERMINAL_ID=--help HC_CLI_COMMAND="$hc_cli" HC_LOG="$T/hc.log"); ec=$?
+expect "hc leading-dash id: show reports ignored (malformed)" "hc: HC_TERMINAL_ID ignored (malformed); workers fall back to subagents or inline" "$out" 0 $ec
+if [[ ! -s "$T/hc.log" ]]; then pass=$((pass+1)); echo "PASS hc leading-dash id: zero hc calls"; else fail=$((fail+1)); echo "FAIL hc leading-dash id: invoked hc: $(cat "$T/hc.log")"; fi
 ARGS="show"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$HC_HOME" ODD_ORCHESTRATOR_MODE=full-delegation HC_TERMINAL_ID='bad`id' HC_CLI_COMMAND="$hc_cli"); ec=$?
 expect "hc malformed in full-delegation: falls back to subagents" "hc: HC_TERMINAL_ID ignored (malformed); workers fall back to subagents" "$out" 0 $ec
 if [[ "$out" != *"or inline"* ]]; then pass=$((pass+1)); echo "PASS hc malformed in full-delegation: omits or inline"; else fail=$((fail+1)); echo "FAIL hc malformed in full-delegation: printed or inline: $out"; fi

@@ -22,6 +22,7 @@ import surface
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$", re.ASCII)
 HC_TIMEOUT_SECS = 30
 HC_EXIT_FINISHED = 11
+STDOUT_SNIPPET_LIMIT = 200
 HC_PARENT_REASONS = {
     "unset": "HC_TERMINAL_ID is unset",
     "malformed": "HC_TERMINAL_ID is malformed",
@@ -82,7 +83,31 @@ def build_child_argv(agent, model, effort, prompt):
     return [agent, prompt]
 
 
-def run_hc(argv, action):
+def _stdout_snippet(raw, limit=STDOUT_SNIPPET_LIMIT):
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", errors="replace")
+    if not isinstance(raw, str):
+        return ""
+    text = raw.strip()
+    if not text:
+        return ""
+    if len(text) > limit:
+        return text[:limit] + "..."
+    return text
+
+
+def _orphan_diagnostic(reason, worker_name, raw_stdout=None):
+    snippet = _stdout_snippet(raw_stdout)
+    msg = (
+        f"{reason}; check `hc ls --all` for worker {worker_name!r} "
+        "and release any spawned orphan terminal before retrying"
+    )
+    if snippet:
+        msg += f" (raw stdout: {snippet})"
+    return msg
+
+
+def run_hc(argv, action, *, worker_name=None):
     try:
         return subprocess.run(
             argv,
@@ -94,7 +119,10 @@ def run_hc(argv, action):
             timeout=HC_TIMEOUT_SECS,
         )
     except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(f"hc {action} timed out (limit: {exc.timeout}s)") from exc
+        base = f"hc {action} timed out (limit: {exc.timeout}s)"
+        if action == "run" and worker_name:
+            raise RuntimeError(_orphan_diagnostic(base, worker_name, exc.stdout)) from exc
+        raise RuntimeError(base) from exc
     except OSError as exc:
         raise RuntimeError(f"hc {action} failed: {exc}") from exc
 
@@ -119,6 +147,10 @@ def cmd_launch(args):
             )
         if os.path.isdir(abs_report_file):
             raise profile.ProfileError(f"--report-file {args.report_file!r} is a directory")
+        if os.path.lexists(abs_report_file):
+            raise profile.ProfileError(
+                f"--report-file {args.report_file!r} already exists; a fresh per-turn path is required"
+            )
 
     role_name = pane.resolve_open_role(args)
     base_role = pane.role_base(role_name)
@@ -128,7 +160,7 @@ def cmd_launch(args):
     except (OSError, ValueError) as exc:
         raise profile.ProfileError(f"cannot read spec file {args.spec_file!r}: {exc}") from exc
 
-    if surface.is_writer(spec_text):
+    if base_role == "write" or surface.is_writer(spec_text):
         try:
             surface.check(spec_text)
         except surface.SurfaceError as exc:
@@ -194,7 +226,7 @@ def cmd_launch(args):
         hc_argv += ["--label", f"herdr.space={space}"]
     hc_argv += ["--", *child_argv]
 
-    proc = run_hc(hc_argv, "run")
+    proc = run_hc(hc_argv, "run", worker_name=args.name)
     if proc.returncode != 0:
         detail = proc.stderr.strip() or proc.stdout.strip() or f"exit status {proc.returncode}"
         raise RuntimeError(f"hc run failed (exit {proc.returncode}): {detail}")
@@ -202,14 +234,20 @@ def cmd_launch(args):
     try:
         data = json.loads(proc.stdout)
     except ValueError as exc:
-        detail = proc.stderr.strip() or proc.stdout.strip() or str(exc)
-        raise RuntimeError(f"hc run returned invalid JSON: {detail}") from exc
+        detail = proc.stderr.strip() or str(exc)
+        raise RuntimeError(
+            _orphan_diagnostic(f"hc run returned invalid JSON: {detail}", args.name, proc.stdout)
+        ) from exc
 
     if not isinstance(data, dict):
-        raise RuntimeError("hc run returned invalid JSON: expected an object")
+        raise RuntimeError(
+            _orphan_diagnostic("hc run returned invalid JSON: expected an object", args.name, proc.stdout)
+        )
     address = data.get("address")
     if not isinstance(address, str) or not address.strip():
-        raise RuntimeError("hc run response missing 'address'")
+        raise RuntimeError(
+            _orphan_diagnostic("hc run response missing 'address'", args.name, proc.stdout)
+        )
     address = address.strip()
 
     result = {
@@ -245,7 +283,7 @@ def cmd_release(args):
     if hc_cmd is None:
         raise RuntimeError("hc CLI is missing")
 
-    kill_proc = run_hc([*hc_cmd, "kill", terminal, "--json"], "kill")
+    kill_proc = run_hc([*hc_cmd, "kill", "--json", "--", terminal], "kill")
     if kill_proc.returncode == 0:
         killed = True
     elif kill_proc.returncode == HC_EXIT_FINISHED:
@@ -254,7 +292,7 @@ def cmd_release(args):
         detail = kill_proc.stderr.strip() or kill_proc.stdout.strip() or f"exit status {kill_proc.returncode}"
         raise RuntimeError(f"hc kill {terminal} failed (exit {kill_proc.returncode}): {detail}")
 
-    rm_proc = run_hc([*hc_cmd, "rm", terminal, "--json"], "rm")
+    rm_proc = run_hc([*hc_cmd, "rm", "--json", "--", terminal], "rm")
     if rm_proc.returncode != 0:
         detail = rm_proc.stderr.strip() or rm_proc.stdout.strip() or f"exit status {rm_proc.returncode}"
         raise RuntimeError(f"hc rm {terminal} failed (exit {rm_proc.returncode}): {detail}")

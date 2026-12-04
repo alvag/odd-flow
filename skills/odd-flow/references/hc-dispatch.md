@@ -17,6 +17,7 @@ Load when `profile.py show` or `resolve --json` reports `hc_terminal` and Orca i
    - reads `herdr.space` from `$HC_TERMINAL_ID` to show the worker as a tab in the parent's Herdr space (falls back to hidden when absent; `--hidden` opts out);
    - starts the resolved agent interactively with its model and effort (`--no-daemon` for Codex) and an initial `# Role: <role>` prompt pointing to `<spec-file>` and the allocated `<report-file>` outside the worktree;
    - returns JSON with `terminal` and `report_file`.
+   If `hc_worker.py launch` times out or fails after invoking `hc run`, check `hc ls --all` for `<worker-name>` and release any orphan before retrying.
 
 ## Wait for completion
 

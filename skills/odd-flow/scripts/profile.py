@@ -40,7 +40,7 @@ WORKFLOW_FIELDS = ("orchestratorMode",)
 CLAUDE_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 ORCA_HANDLE_RE = re.compile(r"[A-Za-z0-9_:.-]{1,200}")
-HC_TERMINAL_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,200}$")
+HC_TERMINAL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$")
 RECORD_NAME_RE = re.compile(r"[0-9a-f]{64}")
 _UNSET = object()
 CODEX_LAUNCHER_WINDOWS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "codex-worker.ps1")
@@ -136,7 +136,7 @@ def hc_status():
         return None, "missing", None
     try:
         proc = subprocess.run(
-            [*cmd, "get", tid, "--json"],
+            [*cmd, "get", "--json", "--", tid],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,

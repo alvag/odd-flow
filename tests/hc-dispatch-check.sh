@@ -80,6 +80,18 @@ Implement with traversal.
 ../outside.py
 MD
 
+cat >"$T/specs/write-multispace-bad-surface.md" <<'MD'
+# Role:  write
+
+## Task
+Implement with multi-space role header and invalid surface.
+
+## Allowed edit surfaces
+../outside.py
+MD
+
+printf '# Role:\twrite\n\n## Task\nImplement with tab role header and missing surface.\n' >"$T/specs/write-tab-missing-surface.md"
+
 cat >"$T/specs/verify.md" <<'MD'
 # Role: verify
 
@@ -101,19 +113,27 @@ if [ -n "${HC_LOG:-}" ]; then
 fi
 sub="${1:-}"
 case "$sub" in
+  get|kill|rm)
+    if [ "${2:-}" != "--json" ] || [ "${3:-}" != "--" ] || [ -z "${4:-}" ]; then
+      echo "unexpected hc $sub argv: $*" >&2
+      exit 98
+    fi
+    ;;
+esac
+case "$sub" in
   get)
     case "${HC_GET_MODE:-space}" in
       space)
-        printf '{"id":"%s","address":"%s","state":"working","labels":{"herdr.space":"space-alpha","herdr.tab":"tab-9"}}\n' "$2" "$2"
+        printf '{"id":"%s","address":"%s","state":"working","labels":{"herdr.space":"space-alpha","herdr.tab":"tab-9"}}\n' "$4" "$4"
         ;;
       no-space)
-        printf '{"id":"%s","address":"%s","state":"working","labels":{}}\n' "$2" "$2"
+        printf '{"id":"%s","address":"%s","state":"working","labels":{}}\n' "$4" "$4"
         ;;
       empty-space)
-        printf '{"id":"%s","address":"%s","state":"working","labels":{"herdr.space":"   "}}\n' "$2" "$2"
+        printf '{"id":"%s","address":"%s","state":"working","labels":{"herdr.space":"   "}}\n' "$4" "$4"
         ;;
       finished)
-        printf '{"id":"%s","address":"%s","state":"finished"}\n' "$2" "$2"
+        printf '{"id":"%s","address":"%s","state":"finished"}\n' "$4" "$4"
         ;;
       fail)
         echo "core offline" >&2
@@ -133,15 +153,25 @@ case "$sub" in
       bad-json)
         echo "not-json"
         ;;
+      bad-json-long)
+        "$HC_PYEXE" -I -c 'print("A" * 210 + "TAIL_BEYOND_LIMIT")'
+        ;;
+      non-object)
+        printf '["t99"]\n'
+        ;;
       no-address)
         printf '{"id":"t99","state":"running"}\n'
+        ;;
+      timeout)
+        printf 'partial-stdout-before-timeout\n'
+        sleep 2
         ;;
     esac
     ;;
   kill)
     case "${HC_KILL_MODE:-ok}" in
       ok)
-        printf '{"address":"%s","state":"finished"}\n' "$2"
+        printf '{"address":"%s","state":"finished"}\n' "$4"
         ;;
       finished)
         printf '{"error":"already finished"}\n' >&2
@@ -156,7 +186,7 @@ case "$sub" in
   rm)
     case "${HC_RM_MODE:-ok}" in
       ok)
-        printf '{"address":"%s","removed":true}\n' "$2"
+        printf '{"address":"%s","removed":true}\n' "$4"
         ;;
       error)
         echo "cannot remove" >&2
@@ -443,6 +473,18 @@ ec=$?
 assert_exit_and_contains "launch rejects writer traversal Allowed edit surfaces" 2 "$ec" "parent segment" "$out"
 assert_zero_run_calls "launch traversal surface makes zero hc run calls"
 
+out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
+  run_hc launch --spec-file "$T/specs/write-multispace-bad-surface.md" --name "bad-w3" --cwd "$T/work" --json)
+ec=$?
+assert_exit_and_contains "launch rejects multi-space write role header with invalid surface" 2 "$ec" "parent segment" "$out"
+assert_zero_run_calls "launch multi-space write invalid surface makes zero hc run calls"
+
+out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
+  run_hc launch --spec-file "$T/specs/write-tab-missing-surface.md" --name "bad-w4" --cwd "$T/work" --json)
+ec=$?
+assert_exit_and_contains "launch rejects tab write role header with missing surface" 2 "$ec" "missing ## Allowed edit surfaces" "$out"
+assert_zero_run_calls "launch tab write missing surface makes zero hc run calls"
+
 # 10. --report-file outside --cwd works; inside --cwd rejected (exit 2, zero hc run calls)
 explicit_report="$T/reports/nested/custom-report.md"
 out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
@@ -477,6 +519,15 @@ if [[ "$platform" != win32 ]]; then
   assert_exit_and_contains "launch rejects symlinked --report-file pointing inside --cwd" 2 "$ec" "outside" "$out"
   assert_zero_run_calls "launch symlinked --report-file makes zero hc run calls"
 fi
+
+existing_report="$T/reports/pre-existing-report.md"
+mkdir -p "$(dirname "$existing_report")"
+printf 'prior turn report\n' >"$existing_report"
+out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" \
+  run_hc launch --spec-file "$T/specs/explore.md" --name "rep-exist" --cwd "$T/work" --report-file "$existing_report" --json)
+ec=$?
+assert_exit_and_contains "launch rejects pre-existing --report-file" 2 "$ec" "already exists" "$out"
+assert_zero_run_calls "launch pre-existing --report-file makes zero hc run calls"
 
 # 11. Invalid --name and mismatched --role
 for bad_name in "Upper" "-dash" "bad space" "a12345678901234567890123456789012"; do
@@ -524,15 +575,47 @@ assert len(run_calls) == 1, f"expected 1 hc run call (no retry/fallback), got {r
 '
 check_py "launch does not retry or switch agent/model on hc run failure" "$T/hc.log"
 
-out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" hc_run_mode="bad-json" \
-  run_hc launch --spec-file "$T/specs/explore.md" --name "run-badjson" --cwd "$T/work" --json)
-ec=$?
-assert_exit_and_contains "launch fails on invalid JSON from hc run" 1 "$ec" "invalid JSON" "$out"
+for case_spec in \
+  'bad-json|run-badjson|invalid JSON|not-json' \
+  'non-object|run-nonobj|invalid JSON|["t99"]' \
+  'no-address|run-noaddr|address|{"id":"t99","state":"running"}'; do
+  IFS='|' read -r mode wname want_reason want_snip <<<"$case_spec"
+  out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" hc_run_mode="$mode" \
+    run_hc launch --spec-file "$T/specs/explore.md" --name "$wname" --cwd "$T/work" --json)
+  ec=$?
+  for sub in "$want_reason" "$wname" "hc ls --all" "$want_snip"; do
+    assert_exit_and_contains "launch $mode diagnostic includes $sub" 1 "$ec" "$sub" "$out"
+  done
+done
 
-out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" hc_run_mode="no-address" \
-  run_hc launch --spec-file "$T/specs/explore.md" --name "run-noaddr" --cwd "$T/work" --json)
+out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" hc_run_mode="bad-json-long" \
+  run_hc launch --spec-file "$T/specs/explore.md" --name "run-longjson" --cwd "$T/work" --json)
 ec=$?
-assert_exit_and_contains "launch fails on hc run JSON missing address" 1 "$ec" "address" "$out"
+CHECK_CODE='
+import sys
+ec, out = int(sys.argv[1]), sys.argv[2]
+assert ec == 1 and "run-longjson" in out and "hc ls --all" in out, (ec, out)
+assert ("A" * 200 + "...") in out and "TAIL_BEYOND_LIMIT" not in out, out
+'
+check_py "launch invalid JSON truncates raw stdout snippet at 200 chars" "$ec" "$out"
+
+: >"$T/hc.log"
+out=$(env -i HOME="$T/home" USERPROFILE="$T/home" PATH="$PATH" TMPDIR="$T/tmp" TEMP="$T/tmp" TMP="$T/tmp" \
+  ODD_FLOW_HOME="$T/odd" ANTIGRAVITY_CONVERSATION_ID="conv-test" HC_PYEXE="$PYEXE" HC_LOG="$T/hc.log" \
+  HC_CLI_COMMAND="$hc_cli" HC_TERMINAL_ID="t37" HC_GET_MODE="space" HC_RUN_MODE="timeout" \
+  "$PYEXE" -I - "$W" "$T/specs/explore.md" "$T/work" 2>&1 <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("hc_worker", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.HC_TIMEOUT_SECS = 0.2
+sys.exit(mod.main(["launch", "--spec-file", sys.argv[2], "--name", "run-timeout", "--cwd", sys.argv[3], "--json"]))
+PY
+)
+ec=$?
+for sub in "timed out" "run-timeout" "hc ls --all"; do
+  assert_exit_and_contains "launch timeout diagnostic includes $sub" 1 "$ec" "$sub" "$out"
+done
 
 # 13. release: normal kill + rm
 out=$(override_hc_cli="$hc_cli" hc_kill_mode="ok" hc_rm_mode="ok" \
@@ -544,7 +627,7 @@ ec, out, log_path = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 assert ec == 0, f"ec={ec} out={out}"
 assert json.loads(out) == {"terminal": "t99", "killed": True, "removed": True}, out
 calls = [json.loads(line) for line in open(log_path, encoding="utf-8") if line.strip()]
-assert calls == [["kill", "t99", "--json"], ["rm", "t99", "--json"]], calls
+assert calls == [["kill", "--json", "--", "t99"], ["rm", "--json", "--", "t99"]], calls
 '
 check_py "release kills and removes active terminal" "$ec" "$out" "$T/hc.log"
 
@@ -558,7 +641,7 @@ ec, out, log_path = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 assert ec == 0, f"ec={ec} out={out}"
 assert json.loads(out) == {"terminal": "t99", "killed": False, "removed": True}, out
 calls = [json.loads(line) for line in open(log_path, encoding="utf-8") if line.strip()]
-assert calls == [["kill", "t99", "--json"], ["rm", "t99", "--json"]], calls
+assert calls == [["kill", "--json", "--", "t99"], ["rm", "--json", "--", "t99"]], calls
 '
 check_py "release treats kill exit 11 as already finished and still removes" "$ec" "$out" "$T/hc.log"
 
@@ -576,7 +659,7 @@ assert_exit_and_contains "release fails on unexpected kill error (exit 3)" 1 "$e
 CHECK_CODE='
 import json, sys
 calls = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
-assert calls == [["kill", "t99", "--json"]], calls
+assert calls == [["kill", "--json", "--", "t99"]], calls
 '
 check_py "release does not run rm after unexpected kill error" "$T/hc.log"
 
@@ -596,6 +679,16 @@ calls = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if lin
 assert calls == [], calls
 '
 check_py "release invalid terminal id makes zero hc calls" "$T/hc.log"
+
+out=$(override_hc_cli="$hc_cli" run_hc release --json -- --all)
+ec=$?
+assert_exit_and_contains "release rejects leading-dash terminal id" 2 "$ec" "odd-flow:" "$out"
+CHECK_CODE='
+import json, sys
+calls = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
+assert calls == [], calls
+'
+check_py "release leading-dash terminal id makes zero hc calls" "$T/hc.log"
 
 out=$(override_path="$T/empty-path" run_hc release t99 --json)
 ec=$?
