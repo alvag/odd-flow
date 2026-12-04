@@ -863,5 +863,125 @@ printf '%s\n' '{"profiles":{"bad-advise":{"advise":{"effort":"high"}}}}' > "$AD/
 ARGS="list"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$AD"); ec=$?
 expect "advise effort without model rejected" "role 'advise': 'effort' requires 'model'" "$out" 2 $ec
 
+# --- herdr-core (hc) host detection ---
+HC_HOME="$T/hc"; mkdir -p "$HC_HOME" "$T/hc-bin" "$T/hc-empty-path"
+cp "$EX" "$HC_HOME/profiles.json"
+cat > "$T/hc-bin/hc" <<'SH'
+#!/bin/sh
+if [ -n "${HC_LOG:-}" ]; then
+  printf '%s\n' "$*" >> "$HC_LOG"
+fi
+case "${HC_FAKE_MODE:-ok}" in
+  ok)
+    printf '{"id":"%s","address":"%s","state":"working"}\n' "$2" "$2"
+    ;;
+  finished)
+    printf '{"id":"%s","address":"%s","state":"finished"}\n' "$2" "$2"
+    ;;
+  no_address)
+    printf '{"id":"%s","address":"","state":"working"}\n' "$2"
+    ;;
+  fail)
+    echo "core offline" >&2
+    exit 1
+    ;;
+esac
+SH
+chmod +x "$T/hc-bin/hc"
+hc_cli="$T/hc-bin/hc"
+if [[ "$platform" == win32 ]]; then
+  printf '@"%s" "%s" %%*\r\n' "$(cygpath -w "$(command -v sh)")" "$(cygpath -w "$T/hc-bin/hc")" > "$T/hc-bin/hc.cmd"
+  hc_cli=$(cygpath -w "$T/hc-bin/hc.cmd")
+fi
+PYEXE=$(python3 -I -c 'import sys; print(sys.executable)')
+
+# HC_TERMINAL_ID unset: zero hc calls, hc_terminal omitted, no hc: line
+: > "$T/hc.log"
+ARGS="show"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$HC_HOME" HC_CLI_COMMAND="$hc_cli" HC_LOG="$T/hc.log"); ec=$?
+expect "hc unset: show keeps default orca fallback" "orca: no Orca terminal (ORCA_TERMINAL_HANDLE unset); workers fall back to subagents or inline" "$out" 0 $ec
+if [[ "$out" != *"hc:"* && ! -s "$T/hc.log" ]]; then pass=$((pass+1)); echo "PASS hc unset: no hc line and zero hc calls"; else fail=$((fail+1)); echo "FAIL hc unset: unexpected hc line or call: $out"; fi
+ARGS="show --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$HC_HOME" HC_CLI_COMMAND="$hc_cli" HC_LOG="$T/hc.log"); ec=$?
+if [[ "$ec" == 0 && "$out" != *hc_terminal* && ! -s "$T/hc.log" ]]; then pass=$((pass+1)); echo "PASS hc unset: show --json omits hc_terminal with zero hc calls"; else fail=$((fail+1)); echo "FAIL hc unset: show --json: $out"; fi
+ARGS="resolve verify --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$HC_HOME" HC_CLI_COMMAND="$hc_cli" HC_LOG="$T/hc.log"); ec=$?
+if [[ "$ec" == 0 && "$out" != *hc_terminal* && ! -s "$T/hc.log" ]]; then pass=$((pass+1)); echo "PASS hc unset: resolve --json omits hc_terminal with zero hc calls"; else fail=$((fail+1)); echo "FAIL hc unset: resolve --json: $out"; fi
+
+# HC_TERMINAL_ID set + working stub hc + no Orca
+: > "$T/hc.log"
+ARGS="show"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$HC_HOME" HC_TERMINAL_ID=t42 HC_CLI_COMMAND="$hc_cli" HC_LOG="$T/hc.log"); ec=$?
+expect "hc active, no Orca: show orca line routes to hc" "orca: no Orca terminal (ORCA_TERMINAL_HANDLE unset); workers launch through hc" "$out" 0 $ec
+expect "hc active, no Orca: show prints hc line" "hc: terminal t42; workers launch through hc" "$out" 0 $ec
+hc_calls=$(wc -l < "$T/hc.log" | tr -d ' ')
+expect "hc active: show probes hc once" "1" "$hc_calls" 0 0 exact
+
+ARGS="show"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$HC_HOME" ORCA_TERMINAL_HANDLE='bad`handle' HC_TERMINAL_ID=t42 HC_CLI_COMMAND="$hc_cli"); ec=$?
+expect "hc active, malformed Orca: show orca line routes to hc" "orca: ORCA_TERMINAL_HANDLE is malformed (ignored); workers launch through hc" "$out" 0 $ec
+expect "hc active, malformed Orca: show prints hc line" "hc: terminal t42; workers launch through hc" "$out" 0 $ec
+
+: > "$T/hc.log"
+ARGS="show --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$HC_HOME" HC_TERMINAL_ID=t42 HC_CLI_COMMAND="$hc_cli" HC_LOG="$T/hc.log"); ec=$?
+expect "hc active: show --json includes hc_terminal" '"hc_terminal": "t42"' "$out" 0 $ec
+hc_calls=$(wc -l < "$T/hc.log" | tr -d ' ')
+expect "hc active: show --json probes hc once" "1" "$hc_calls" 0 0 exact
+
+ARGS="resolve verify --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$HC_HOME" HC_TERMINAL_ID=t42 HC_CLI_COMMAND="$hc_cli"); ec=$?
+expect "hc active: resolve --json includes hc_terminal" '"hc_terminal": "t42"' "$out" 0 $ec
+expect "hc active: resolve --json keeps orca_terminal null" '"orca_terminal": null' "$out" 0 $ec
+
+ARGS="resolve advise --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$HC_HOME" HC_TERMINAL_ID=t42 HC_CLI_COMMAND="$hc_cli"); ec=$?
+expect "hc active: resolve unset advise --json includes hc_terminal" '"hc_terminal": "t42"' "$out" 0 $ec
+
+# HC_TERMINAL_ID set + working hc found via PATH (no HC_CLI_COMMAND)
+ARGS="show --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$HC_HOME" PATH="$T/hc-bin:$PATH" HC_TERMINAL_ID=t42); ec=$?
+expect "hc active via PATH: show --json includes hc_terminal" '"hc_terminal": "t42"' "$out" 0 $ec
+
+# HC_TERMINAL_ID set + working stub hc + ORCA_TERMINAL_HANDLE set: Orca wins
+ARGS="show"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$HC_HOME" ORCA_TERMINAL_HANDLE=term_abc HC_TERMINAL_ID=t42 HC_CLI_COMMAND="$hc_cli"); ec=$?
+expect "hc + Orca: show orca line launches through Orca" "orca: terminal term_abc; workers launch through Orca" "$out" 0 $ec
+expect "hc + Orca: show hc line defers to Orca" "hc: terminal t42; Orca is active so workers launch through Orca" "$out" 0 $ec
+
+ARGS="show --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$HC_HOME" ORCA_TERMINAL_HANDLE=term_abc HC_TERMINAL_ID=t42 HC_CLI_COMMAND="$hc_cli"); ec=$?
+expect "hc + Orca: show --json has orca_terminal" '"orca_terminal": "term_abc"' "$out" 0 $ec
+expect "hc + Orca: show --json has hc_terminal" '"hc_terminal": "t42"' "$out" 0 $ec
+
+ARGS="resolve verify --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$HC_HOME" ORCA_TERMINAL_HANDLE=term_abc HC_TERMINAL_ID=t42 HC_CLI_COMMAND="$hc_cli"); ec=$?
+expect "hc + Orca: resolve --json has orca_terminal" '"orca_terminal": "term_abc"' "$out" 0 $ec
+expect "hc + Orca: resolve --json has hc_terminal" '"hc_terminal": "t42"' "$out" 0 $ec
+
+# HC_TERMINAL_ID malformed
+: > "$T/hc.log"
+ARGS="show"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$HC_HOME" HC_TERMINAL_ID=$'t42\n```\ninjected' HC_CLI_COMMAND="$hc_cli" HC_LOG="$T/hc.log"); ec=$?
+expect "hc malformed: show reports ignored (malformed)" "hc: HC_TERMINAL_ID ignored (malformed); workers fall back to subagents or inline" "$out" 0 $ec
+expect "hc malformed: orca line keeps fallback" "orca: no Orca terminal (ORCA_TERMINAL_HANDLE unset); workers fall back to subagents or inline" "$out" 0 $ec
+if [[ "$out" != *injected* && ! -s "$T/hc.log" ]]; then pass=$((pass+1)); echo "PASS hc malformed: not leaked and zero hc calls"; else fail=$((fail+1)); echo "FAIL hc malformed: leaked or invoked hc: $out"; fi
+ARGS="show"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$HC_HOME" ODD_ORCHESTRATOR_MODE=full-delegation HC_TERMINAL_ID='bad`id' HC_CLI_COMMAND="$hc_cli"); ec=$?
+expect "hc malformed in full-delegation: falls back to subagents" "hc: HC_TERMINAL_ID ignored (malformed); workers fall back to subagents" "$out" 0 $ec
+if [[ "$out" != *"or inline"* ]]; then pass=$((pass+1)); echo "PASS hc malformed in full-delegation: omits or inline"; else fail=$((fail+1)); echo "FAIL hc malformed in full-delegation: printed or inline: $out"; fi
+ARGS="show"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$HC_HOME" ORCA_TERMINAL_HANDLE=term_abc HC_TERMINAL_ID='bad`id' HC_CLI_COMMAND="$hc_cli"); ec=$?
+expect "hc malformed with Orca: workers launch through Orca" "hc: HC_TERMINAL_ID ignored (malformed); workers launch through Orca" "$out" 0 $ec
+ARGS="show --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$HC_HOME" HC_TERMINAL_ID='bad`id' HC_CLI_COMMAND="$hc_cli"); ec=$?
+if [[ "$ec" == 0 && "$out" != *hc_terminal* ]]; then pass=$((pass+1)); echo "PASS hc malformed: show --json omits hc_terminal"; else fail=$((fail+1)); echo "FAIL hc malformed: show --json: $out"; fi
+ARGS="resolve verify --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$HC_HOME" HC_TERMINAL_ID='bad`id' HC_CLI_COMMAND="$hc_cli"); ec=$?
+if [[ "$ec" == 0 && "$out" != *hc_terminal* ]]; then pass=$((pass+1)); echo "PASS hc malformed: resolve --json omits hc_terminal"; else fail=$((fail+1)); echo "FAIL hc malformed: resolve --json: $out"; fi
+
+# HC_TERMINAL_ID set + stub hc unavailable (non-zero exit, state finished, missing address)
+for fake_mode in fail finished no_address; do
+  ARGS="show"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$HC_HOME" HC_TERMINAL_ID=t42 HC_CLI_COMMAND="$hc_cli" HC_FAKE_MODE="$fake_mode"); ec=$?
+  expect "hc $fake_mode: show reports ignored (unavailable)" "hc: HC_TERMINAL_ID ignored (unavailable); workers fall back to subagents or inline" "$out" 0 $ec
+  expect "hc $fake_mode: orca line keeps fallback" "orca: no Orca terminal (ORCA_TERMINAL_HANDLE unset); workers fall back to subagents or inline" "$out" 0 $ec
+  ARGS="show --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$HC_HOME" HC_TERMINAL_ID=t42 HC_CLI_COMMAND="$hc_cli" HC_FAKE_MODE="$fake_mode"); ec=$?
+  if [[ "$ec" == 0 && "$out" != *hc_terminal* ]]; then pass=$((pass+1)); echo "PASS hc $fake_mode: show --json omits hc_terminal"; else fail=$((fail+1)); echo "FAIL hc $fake_mode: show --json: $out"; fi
+  ARGS="resolve verify --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$HC_HOME" HC_TERMINAL_ID=t42 HC_CLI_COMMAND="$hc_cli" HC_FAKE_MODE="$fake_mode"); ec=$?
+  if [[ "$ec" == 0 && "$out" != *hc_terminal* ]]; then pass=$((pass+1)); echo "PASS hc $fake_mode: resolve --json omits hc_terminal"; else fail=$((fail+1)); echo "FAIL hc $fake_mode: resolve --json: $out"; fi
+done
+
+# HC_TERMINAL_ID set + missing HC_CLI_COMMAND / empty PATH
+out=$(set -o pipefail; env -i HOME="$HOME" USERPROFILE="$USERPROFILE" PATH="$T/hc-empty-path" ODD_FLOW_HOME="$HC_HOME" CLAUDE_CONFIG_DIR="$CLAUDE_CONFIG_DIR" CODEX_HOME="$CODEX_HOME" CLAUDE_CODE_SESSION_ID=s1 HC_TERMINAL_ID=t42 "$PYEXE" -I "$P" show 2>&1 | tr -d '\r'); ec=$?
+expect "hc missing: show reports ignored (missing)" "hc: HC_TERMINAL_ID ignored (missing); workers fall back to subagents or inline" "$out" 0 $ec
+expect "hc missing: orca line keeps fallback" "orca: no Orca terminal (ORCA_TERMINAL_HANDLE unset); workers fall back to subagents or inline" "$out" 0 $ec
+out=$(set -o pipefail; env -i HOME="$HOME" USERPROFILE="$USERPROFILE" PATH="$T/hc-empty-path" ODD_FLOW_HOME="$HC_HOME" CLAUDE_CONFIG_DIR="$CLAUDE_CONFIG_DIR" CODEX_HOME="$CODEX_HOME" CLAUDE_CODE_SESSION_ID=s1 HC_TERMINAL_ID=t42 "$PYEXE" -I "$P" show --json 2>&1 | tr -d '\r'); ec=$?
+if [[ "$ec" == 0 && "$out" != *hc_terminal* ]]; then pass=$((pass+1)); echo "PASS hc missing: show --json omits hc_terminal"; else fail=$((fail+1)); echo "FAIL hc missing: show --json: $out"; fi
+out=$(set -o pipefail; env -i HOME="$HOME" USERPROFILE="$USERPROFILE" PATH="$T/hc-empty-path" ODD_FLOW_HOME="$HC_HOME" CLAUDE_CONFIG_DIR="$CLAUDE_CONFIG_DIR" CODEX_HOME="$CODEX_HOME" CLAUDE_CODE_SESSION_ID=s1 HC_TERMINAL_ID=t42 "$PYEXE" -I "$P" resolve verify --json 2>&1 | tr -d '\r'); ec=$?
+if [[ "$ec" == 0 && "$out" != *hc_terminal* ]]; then pass=$((pass+1)); echo "PASS hc missing: resolve --json omits hc_terminal"; else fail=$((fail+1)); echo "FAIL hc missing: resolve --json: $out"; fi
+
 echo "passed=$pass failed=$fail scratch=$T"
 [ "$fail" -eq 0 ]

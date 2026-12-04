@@ -19,6 +19,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -39,7 +40,9 @@ WORKFLOW_FIELDS = ("orchestratorMode",)
 CLAUDE_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 ORCA_HANDLE_RE = re.compile(r"[A-Za-z0-9_:.-]{1,200}")
+HC_TERMINAL_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,200}$")
 RECORD_NAME_RE = re.compile(r"[0-9a-f]{64}")
+_UNSET = object()
 CODEX_LAUNCHER_WINDOWS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "codex-worker.ps1")
 CLAUDE_WORKER_SETTINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "claude-worker-settings.json")
 
@@ -112,17 +115,88 @@ def orca_chat():
     return session_id if ORCA_HANDLE_RE.fullmatch(session_id) else None
 
 
-def orca_line(mode=None):
+def hc_command():
+    """Command argv prefix for herdr-core (`hc`), or None when not installed."""
+    override = os.environ.get("HC_CLI_COMMAND", "").strip()
+    if override:
+        return [override]
+    found = shutil.which("hc")
+    return [found] if found else None
+
+
+def hc_status():
+    """Probe the current herdr-core (`hc`) terminal; return (terminal_id, reason, info_dict)."""
+    tid = os.environ.get("HC_TERMINAL_ID", "").strip()
+    if not tid:
+        return None, "unset", None
+    if not HC_TERMINAL_RE.fullmatch(tid):
+        return None, "malformed", None
+    cmd = hc_command()
+    if cmd is None:
+        return None, "missing", None
+    try:
+        proc = subprocess.run(
+            [*cmd, "get", tid, "--json"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=3,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None, "unavailable", None
+    if proc.returncode != 0:
+        return None, "unavailable", None
+    try:
+        data = json.loads(proc.stdout)
+    except ValueError:
+        return None, "unavailable", None
+    if not isinstance(data, dict):
+        return None, "unavailable", None
+    address = data.get("address")
+    if not isinstance(address, str) or not address.strip():
+        return None, "unavailable", None
+    if data.get("state") == "finished":
+        return None, "unavailable", None
+    return tid, "ok", data
+
+
+def hc_terminal():
+    """Terminal id of the active herdr-core (`hc`) terminal, or None."""
+    return hc_status()[0]
+
+
+def orca_line(mode=None, *, has_hc=False):
     handle = orca_terminal()
     if handle:
         return f"orca: terminal {handle}; workers launch through Orca"
     chat = orca_chat()
     if chat:
         return f"orca: chat session {chat}; workers start with worker-start in their own tab"
-    fallback = "subagents" if mode == "full-delegation" else "subagents or inline"
+    if has_hc:
+        suffix = "workers launch through hc"
+    else:
+        fallback = "subagents" if mode == "full-delegation" else "subagents or inline"
+        suffix = f"workers fall back to {fallback}"
     if os.environ.get("ORCA_TERMINAL_HANDLE", "").strip():
-        return f"orca: ORCA_TERMINAL_HANDLE is malformed (ignored); workers fall back to {fallback}"
-    return f"orca: no Orca terminal (ORCA_TERMINAL_HANDLE unset); workers fall back to {fallback}"
+        return f"orca: ORCA_TERMINAL_HANDLE is malformed (ignored); {suffix}"
+    return f"orca: no Orca terminal (ORCA_TERMINAL_HANDLE unset); {suffix}"
+
+
+def hc_line(mode=None, *, hc_state=None):
+    tid, reason, _ = hc_status() if hc_state is None else hc_state
+    if reason == "unset":
+        return None
+    has_orca = bool(orca_terminal() or orca_chat())
+    if reason == "ok":
+        if has_orca:
+            return f"hc: terminal {tid}; Orca is active so workers launch through Orca"
+        return f"hc: terminal {tid}; workers launch through hc"
+    if has_orca:
+        return f"hc: HC_TERMINAL_ID ignored ({reason}); workers launch through Orca"
+    fallback = "subagents" if mode == "full-delegation" else "subagents or inline"
+    return f"hc: HC_TERMINAL_ID ignored ({reason}); workers fall back to {fallback}"
 
 
 def session_file(value):
@@ -402,7 +476,7 @@ def terminal_command(agent, model, effort):
 SPLIT_CLIS = {"claude": "claude", "antigravity": "agy"}
 
 
-def resolve_role(doc, role, *, selection=None):
+def resolve_role(doc, role, *, selection=None, _hc_tid=_UNSET):
     if role not in ROLES:
         raise ProfileError(f"unknown role '{role}' (known: {', '.join(ROLES)})")
     name, source = selected_profile(doc) if selection is None else selection
@@ -411,6 +485,7 @@ def resolve_role(doc, role, *, selection=None):
     entry_role = role
     if role in OPTIONAL_ROLES and entry is None:
         chat = orca_chat()
+        hc_tid = hc_terminal() if _hc_tid is _UNSET else _hc_tid
         result = {
             "role": role,
             "profile": name,
@@ -429,6 +504,8 @@ def resolve_role(doc, role, *, selection=None):
         }
         if chat:
             result["orca_chat"] = chat
+        if hc_tid:
+            result["hc_terminal"] = hc_tid
         return result
     if entry is None and role.startswith("review-"):
         entry, entry_role = roles.get("review"), "review"
@@ -445,6 +522,7 @@ def resolve_role(doc, role, *, selection=None):
         if entry.get("effort"):
             flags += ["--effort", entry["effort"]]
     chat = orca_chat()
+    hc_tid = hc_terminal() if _hc_tid is _UNSET else _hc_tid
     command = None if chat else terminal_command(
         agent, entry.get("model"), entry.get("effort") if entry.get("model") else None
     )
@@ -482,6 +560,8 @@ def resolve_role(doc, role, *, selection=None):
     }
     if chat:
         result["orca_chat"] = chat
+    if hc_tid:
+        result["hc_terminal"] = hc_tid
     return result
 
 
@@ -567,9 +647,10 @@ def cmd_show(args):
     shown_roles = BASE_ROLES + tuple(role for role in OPTIONAL_ROLES if role in profile_roles)
     if args.json:
         mode, mode_source = resolve_mode(doc, name)
+        hc_tid = hc_status()[0]
         roles = {}
         for role in shown_roles:
-            entry = resolve_role(doc, role, selection=(name, source))
+            entry = resolve_role(doc, role, selection=(name, source), _hc_tid=hc_tid)
             roles[role] = {field: entry[field] for field in ENTRY_FIELDS}
         payload = {
             "profile": name,
@@ -584,16 +665,24 @@ def cmd_show(args):
         }
         if chat := orca_chat():
             payload["orca_chat"] = chat
+        if hc_tid:
+            payload["hc_terminal"] = hc_tid
         print(json.dumps(payload))
         return
     print(f"profile: {name or 'none'} ({source}); session key: {var or 'none'}; agent: {current_agent() or 'unknown'}")
     print(mode_line(doc, name))
+    hc_state = hc_status()
+    hc_tid = hc_state[0]
     for role in shown_roles:
         try:
-            print("  " + resolve_role(doc, role)["notice"].split(" | ", 1)[1])
+            print("  " + resolve_role(doc, role, _hc_tid=hc_tid)["notice"].split(" | ", 1)[1])
         except ProfileError as exc:
             print(f"  {role} -> error: {exc}")
-    print(orca_line(resolve_mode(doc, name)[0]))
+    mode = resolve_mode(doc, name)[0]
+    print(orca_line(mode, has_hc=bool(hc_tid)))
+    extra = hc_line(mode, hc_state=hc_state)
+    if extra is not None:
+        print(extra)
 
 
 def cmd_mode(args):
