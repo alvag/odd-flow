@@ -52,18 +52,17 @@ For every `ORCA orchestration send` and `ORCA orchestration reply` message body,
 
 ## Without Orca
 
-The `orca:` line of `profile.py show` and `orca_terminal` or `orca_chat` in resolve JSON show Orca availability; outside Orca, workers cannot start.
+The `orca:` line of `profile.py show` and `orca_terminal` or `orca_chat` in resolve JSON show Orca availability. Missing Orca never stops ODD. Route without asking when `orca_terminal` and `orca_chat` are null, `orca` is missing, `ORCA status --json` fails, or a start fails without an active sender or at readiness:
 
-Missing Orca never stops ODD. Use the fallback without asking when `orca_terminal` and `orca_chat` are null, `orca` is missing, `ORCA status --json` fails, or a start fails without an active sender or at readiness:
+1. `hc` terminal, when `hc_terminal` is present: load [hc-dispatch.md](hc-dispatch.md) and launch through `hc`.
+2. Subagent, when the runtime offers one (Claude Code: the Agent tool). Pass the same spec and role prompt; its final message is the Return-format report. Hard rule 5 applies (no commits, staging, scratch deletion or further workers). Launch parallel writers in one message.
+3. No subagent: follow the active mode file (Without Orca).
 
-1. Subagent, when the runtime offers one (Claude Code: the Agent tool). Pass the same spec and role prompt; its final message is the report in the role's Return format. It obeys hard rule 5: no commits, no staging, no scratch deletion, no further workers. Parallel writers start as subagents in one message.
-2. No subagent: the active mode file (Without Orca) says what runs instead.
+Non-`hc` fallbacks run on the session agent: pass profile model and effort only when the agent matches and the subagent tool accepts them (Claude Code's Agent tool takes `model` and `effort`). Print the notice with the mode file's fallback name and any unapplied profile fields.
 
-The fallback runs on the session agent: pass the profile's model and effort only when its agent matches and the subagent tool accepts them (Claude Code's Agent tool takes `model` and `effort`). Print the notice with the mode file's fallback name and every part of the profile entry not applied.
+After a non-`hc` fallback, Orca messaging steps (release, `question`, `escalation`) do not apply, but report checks do: check the role's Return format, spot-check the reported command that proves the main acceptance criterion (`delegation.md`, Correction bounds), compare a writer's changed files with its surface, then update the feature document with the active mode file's route.
 
-After a fallback, the messaging steps above (release, `question`, `escalation`) do not apply, but the report checks do: compare it with the role's Return format, spot-check the reported command that proves the main acceptance criterion (`delegation.md`, Correction bounds), compare a writer's changed files with its surface, then update the feature document with the route the active mode file names.
-
-Exception, the Named agent trigger: use any path that runs that agent (subagent, CLI or plugin runtime), read-only for a read-only request. With none, say it is unreachable without Orca and ask whether to run the work on the session agent.
+Exception, Named agent trigger: use any path that runs that agent (subagent, CLI or plugin runtime), read-only for a read-only request; if none, report it unreachable without Orca and ask whether to run on the session agent.
 
 An agent or model launch failure is not an Orca outage: report it under hard rule 3, without fallback.
 
