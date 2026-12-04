@@ -135,6 +135,15 @@ case "$sub" in
       finished)
         printf '{"id":"%s","address":"%s","state":"finished"}\n' "$4" "$4"
         ;;
+      no-address)
+        printf '{"id":"%s","address":"","state":"working"}\n' "$4"
+        ;;
+      bad-json)
+        echo "not-json"
+        ;;
+      non-object)
+        printf '["%s"]\n' "$4"
+        ;;
       fail)
         echo "core offline" >&2
         exit 1
@@ -557,11 +566,44 @@ ec=$?
 assert_exit_and_contains "launch fails when HC_TERMINAL_ID is malformed" 1 "$ec" "malformed" "$out"
 assert_zero_run_calls "launch malformed HC_TERMINAL_ID makes zero hc run calls"
 
-out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="finished" \
-  run_hc launch --spec-file "$T/specs/explore.md" --name "fin-tid" --cwd "$T/work" --json)
+for get_case in \
+  "finished|finished: hc terminal is already finished" \
+  "fail|exit_error: hc get exited non-zero" \
+  "no-address|invalid: hc get returned an invalid response" \
+  "bad-json|invalid: hc get returned an invalid response" \
+  "non-object|invalid: hc get returned an invalid response"; do
+  IFS='|' read -r gmode want_msg <<<"$get_case"
+  out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="$gmode" \
+    run_hc launch --spec-file "$T/specs/explore.md" --name "bad-$gmode" --cwd "$T/work" --json)
+  ec=$?
+  assert_exit_and_contains "launch fails cleanly when hc parent $gmode" 1 "$ec" "$want_msg" "$out"
+  assert_zero_run_calls "launch $gmode parent makes zero hc run calls"
+done
+
+out=$(override_hc_cli="$T/hc-bin/does-not-exist" override_tid="t37" \
+  run_hc launch --spec-file "$T/specs/explore.md" --name "exec-tid" --cwd "$T/work" --json)
 ec=$?
-assert_exit_and_contains "launch fails when hc parent is unavailable" 1 "$ec" "unavailable" "$out"
-assert_zero_run_calls "launch unavailable parent makes zero hc run calls"
+assert_exit_and_contains "launch fails cleanly when hc CLI fails to exec" 1 "$ec" "exec_error: failed to execute hc CLI" "$out"
+assert_zero_run_calls "launch exec_error parent makes zero hc run calls"
+
+: >"$T/hc.log"
+out=$(env -i HOME="$T/home" USERPROFILE="$T/home" PATH="$PATH" TMPDIR="$T/tmp" TEMP="$T/tmp" TMP="$T/tmp" \
+  ODD_FLOW_HOME="$T/odd" ANTIGRAVITY_CONVERSATION_ID="conv-test" HC_PYEXE="$PYEXE" HC_LOG="$T/hc.log" \
+  HC_CLI_COMMAND="$hc_cli" HC_TERMINAL_ID="t37" \
+  "$PYEXE" -I - "$W" "$T/specs/explore.md" "$T/work" 2>&1 <<'PY'
+import importlib.util, subprocess, sys
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location("hc_worker", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired(["hc", "get"], 3)):
+    sys.exit(mod.main(["launch", "--spec-file", sys.argv[2], "--name", "timeout-tid", "--cwd", sys.argv[3], "--json"]))
+PY
+)
+ec=$?
+assert_exit_and_contains "launch fails cleanly when hc get times out" 1 "$ec" "timeout: hc get timed out" "$out"
+assert_zero_run_calls "launch timeout parent makes zero hc run calls"
 
 out=$(override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" hc_run_mode="fail" \
   run_hc launch --spec-file "$T/specs/explore.md" --name "run-fail" --cwd "$T/work" --json)

@@ -27,7 +27,11 @@ HC_PARENT_REASONS = {
     "unset": "HC_TERMINAL_ID is unset",
     "malformed": "HC_TERMINAL_ID is malformed",
     "missing": "hc CLI is missing",
-    "unavailable": "hc terminal is unavailable",
+    "exec_error": "failed to execute hc CLI",
+    "timeout": "hc get timed out",
+    "exit_error": "hc get exited non-zero",
+    "invalid": "hc get returned an invalid response",
+    "finished": "hc terminal is already finished",
 }
 
 
