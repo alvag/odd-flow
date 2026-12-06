@@ -20,6 +20,7 @@ python3 -I - "$root" "$scratch" <<'PY'
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -42,6 +43,38 @@ def git(repo, *args):
     return subprocess.check_output(("git", "-C", repo, *args), text=True).strip()
 
 
+def orca_runtime_access_denied(orca_bin):
+    probe = subprocess.run((orca_bin, "status", "--json"), capture_output=True, text=True)
+    if probe.returncode == 0:
+        return False
+    try:
+        payload = json.loads(probe.stdout)
+    except ValueError:
+        return False
+    if not isinstance(payload, dict) or payload.get("ok") is not False:
+        return False
+    error = payload.get("error")
+    return isinstance(error, dict) and error.get("code") == "runtime_access_denied"
+
+
+def stub_orca_env(name, status_exit, status_stdout):
+    stub_bin = scratch / f"bin-{name}"
+    stub_bin.mkdir()
+    stub_orca = stub_bin / "orca"
+    stub_orca.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "${1:-}" = "status" ]; then\n'
+        f"  printf '%s\\n' {shlex.quote(status_stdout)}\n"
+        f"  exit {status_exit}\n"
+        "fi\n"
+        "printf '%s\\n' '{\"ok\":false,\"error\":{\"code\":\"stub_failure\"}}' >&2\n"
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    stub_orca.chmod(0o755)
+    return dict(os.environ, PATH=f"{stub_bin}:{offline_bin}")
+
+
 def commit(repo, message):
     git(repo, "add", "--", "orca-plugin/")
     git(repo, "-c", "user.name=Catalog Test", "-c", "user.email=catalog@example.invalid",
@@ -57,7 +90,7 @@ def set_version(repo, version):
     return commit(repo, f"Set plugin version to {version}")
 
 
-def check(case, expected, message="", *, with_orca=False):
+def check(case, expected, message="", *, with_orca=False, env=None):
     global failures
     repo = scratch / case
     git(root, "clone", "--quiet", "--no-hardlinks", "--no-checkout", "--", root, repo)
@@ -151,7 +184,7 @@ def check(case, expected, message="", *, with_orca=False):
         )
     elif case == "duplicate-version":
         plugin["releases"].append(release)
-    elif case == "wrong-shape":
+    elif case in ("wrong-shape", "stub-denied-wrong-shape"):
         catalog["catalogVersion"] = 1
     elif case == "wrong-id":
         plugin["id"] = "wrong.plugin-id"
@@ -167,13 +200,16 @@ def check(case, expected, message="", *, with_orca=False):
         plugin["releases"] = [release]
 
     catalog_path.write_text(json.dumps(catalog), encoding="utf-8")
+    run_env = env if env is not None else (None if with_orca else offline_env)
     result = subprocess.run(
         ("bash", root / "tests/orca-catalog-check.sh", repo),
-        capture_output=True, text=True, env=None if with_orca else offline_env,
+        capture_output=True, text=True, env=run_env,
     )
     notices = [line for line in result.stdout.splitlines() if line.startswith("NOTE:")]
     skips = [line for line in result.stdout.splitlines()
              if line.startswith("SKIP Orca catalog history checks")]
+    runtime_skips = [line for line in result.stdout.splitlines()
+                     if line.startswith("SKIP ") and message in line]
     if expected == "note":
         passed = (result.returncode == 0 and len(notices) == 1 and notices[0].startswith(note)
                   and message in notices[0] and not skips and not result.stderr)
@@ -184,6 +220,9 @@ def check(case, expected, message="", *, with_orca=False):
     elif expected == "skip":
         passed = (result.returncode == 0 and not notices and len(skips) == 1
                   and message in skips[0] and not result.stderr)
+    elif expected == "skip-runtime":
+        passed = (result.returncode == 77 and not notices and not skips
+                  and len(runtime_skips) == 1 and not result.stderr)
     else:
         passed = result.returncode == 0 and not notices and not skips and not result.stderr
     if passed:
@@ -227,18 +266,43 @@ check("wrong-shape", "fail", "expected catalogVersion 2")
 check("wrong-id", "fail", "plugin id must")
 check("wrong-source", "fail", "expected git source")
 check("clean", "pass")
+orca_denied = False
 if orca is None:
     print("SKIP wrong-hash (orca not on PATH)")
+elif orca_runtime_access_denied(orca):
+    orca_denied = True
+    print("SKIP wrong-hash (orca cannot reach its runtime: runtime_access_denied)")
 else:
     check("wrong-hash", "fail", "newest release differs from Orca release-entry output", with_orca=True)
 
+denied_env = stub_orca_env(
+    "denied",
+    1,
+    '{"ok":false,"error":{"code":"runtime_access_denied","message":"Permission denied"}}',
+)
+not_running_env = stub_orca_env(
+    "not-running",
+    0,
+    '{"ok":true,"result":{"runtime":{"state":"not_running","reachable":false}}}',
+)
+other_error_env = stub_orca_env(
+    "other-error",
+    1,
+    '{"ok":false,"error":{"code":"internal_error"}}',
+)
+check("stub-denied-clean", "skip-runtime", "runtime_access_denied", env=denied_env)
+check("stub-denied-wrong-shape", "fail", "expected catalogVersion 2", env=denied_env)
+check("stub-not-running-fail", "fail", "plugin validate", env=not_running_env)
+check("stub-other-error-fail", "fail", "plugin validate", env=other_error_env)
 
-def check_suite_skip(name, target_dir, script_rel, expected_code, expected_text):
+
+def check_suite_skip(name, target_dir, script_rel, expected_code, expected_text, env=None):
     global failures
+    run_env = offline_env if env is None else env
     result = subprocess.run(
         ("bash", target_dir / script_rel),
         capture_output=True, text=True,
-        env=dict(offline_env, ODD_FLOW_CATALOG_SKIP_PROBE="1"),
+        env=dict(run_env, ODD_FLOW_CATALOG_SKIP_PROBE="1"),
     )
     if (result.returncode == expected_code and expected_text in result.stdout
             and not result.stderr):
@@ -275,5 +339,19 @@ if not os.environ.get("ODD_FLOW_CATALOG_SKIP_PROBE"):
         77, "SKIP Orca catalog path checks (shallow git clone)",
     )
 
-sys.exit(bool(failures))
+    denied_suite = scratch / "denied-suite-clone"
+    git(root, "clone", "--quiet", "--no-hardlinks", "--no-checkout", "--", root, denied_suite)
+    git(denied_suite, "-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", git(root, "rev-parse", "HEAD"))
+    shutil.copy2(root / "tests/orca-catalog-check.sh", denied_suite / "tests/orca-catalog-check.sh")
+    shutil.copy2(root / "tests/orca-catalog-paths-check.sh", denied_suite / "tests/orca-catalog-paths-check.sh")
+    check_suite_skip(
+        "runtime-access-denied-paths-check", denied_suite, "tests/orca-catalog-paths-check.sh",
+        77, "runtime_access_denied", env=denied_env,
+    )
+
+if failures:
+    sys.exit(1)
+if orca_denied:
+    sys.exit(77)
+sys.exit(0)
 PY

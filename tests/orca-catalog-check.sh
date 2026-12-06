@@ -37,7 +37,21 @@ def git_probe(*args):
 
 def skip_history(reason):
     print(f"SKIP Orca catalog history checks ({reason})")
-    sys.exit(0)
+    sys.exit(77 if orca_denied else 0)
+
+
+def orca_runtime_access_denied(orca_bin):
+    probe = subprocess.run((orca_bin, "status", "--json"), capture_output=True, text=True)
+    if probe.returncode == 0:
+        return False
+    try:
+        payload = json.loads(probe.stdout)
+    except ValueError:
+        return False
+    if not isinstance(payload, dict) or payload.get("ok") is not False:
+        return False
+    error = payload.get("error")
+    return isinstance(error, dict) and error.get("code") == "runtime_access_denied"
 
 
 def object_from_json(data, label):
@@ -82,8 +96,17 @@ def orca_result(*args):
 root = Path(sys.argv[1]).resolve()
 catalog_path = root / "orca-catalog.json"
 orca = shutil.which("orca")
+orca_denied = False
 if orca is None:
     print("SKIP Orca catalog validation and release-entry comparison (orca not on PATH)", flush=True)
+elif orca_runtime_access_denied(orca):
+    orca_denied = True
+    orca = None
+    print(
+        "SKIP Orca catalog validation and release-entry comparison "
+        "(orca cannot reach its runtime: runtime_access_denied)",
+        flush=True,
+    )
 
 try:
     catalog_text = catalog_path.read_text(encoding="utf-8")
@@ -203,4 +226,7 @@ if orca is not None:
 if unreleased:
     print("NOTE: orca-plugin/ has changes not yet released in orca-catalog.json. "
           "See Publishing an ODD Flow Orca plugin release in docs/compatibility.md.")
+
+if orca_denied:
+    sys.exit(77)
 PY

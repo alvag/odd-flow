@@ -157,15 +157,23 @@ class PreToolUseCheck(unittest.TestCase):
             self.assertRegex(tool, entry["matcher"])
 
     def test_closed_parent_paths(self):
-        for tool, field in (("write_file", "Path"), ("replace_file_content", "TargetFile")):
-            self.check(tool, {field: "../odd/tasks/new.md"})
-            self.check(tool, {field: "code.py"}, "deny", "bounded writer")
-            self.check(tool, {field: str(temp / "x.txt")})
+        outside = str(temp / "x.txt")
+        edit_tools = (
+            ("write_file", "Path", "TargetFile"),
+            ("edit_file", "Path", "TargetFile"),
+            ("write_to_file", "TargetFile", "Path"),
+            ("replace_file_content", "TargetFile", "Path"),
+            ("multi_replace_file_content", "TargetFile", "Path"),
+        )
+        for tool, field, other_field in edit_tools:
+            with self.subTest(tool=tool):
+                self.check(tool, {field: "../odd/tasks/new.md"})
+                self.check(tool, {field: "code.py"}, "deny", "bounded writer")
+                self.check(tool, {field: outside})
+                self.check(tool, {field: "code.py", other_field: outside}, "deny", "bounded writer")
+                self.check(tool, {other_field: "code.py"})
         self.check("edit_file", {"Path": "code.py"}, "deny", cwd=None)
         self.check("write_file", {})
-        outside = str(temp / "x.txt")
-        self.check("replace_file_content", {"Path": outside, "TargetFile": "code.py"}, "deny", "bounded writer")
-        self.check("write_file", {"Path": "code.py", "TargetFile": outside}, "deny", "bounded writer")
         external = "/odd-flow-fixture-external/denied.txt"
         self.check("write_file", {"Path": external}, "force_ask", "named the file", "exact diff")
 
