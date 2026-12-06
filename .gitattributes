@@ -1,1 +1,2 @@
 *.sh text eol=lf
+skills/odd-flow/scripts/claude-worker-settings.json -text

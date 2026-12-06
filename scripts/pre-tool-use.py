@@ -368,7 +368,7 @@ def parent_edit_decision(payload, field):
 
         tool_input = payload.get("tool_input")
         target = tool_input.get(field) if isinstance(tool_input, dict) else None
-        if not isinstance(target, str) or not target:
+        if not isinstance(target, str) or not target or "\0" in target:
             return None, None
         cwd = Path(payload.get("cwd") or os.getcwd())
         target_path = edit_target(cwd, target)

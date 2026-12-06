@@ -107,6 +107,7 @@ check("S4 existing parent stays guarded", edit("code", session="regular", **full
 for session, first in (
     ("orca", "  You are working inside Orca, a multi-agent IDE.\nDispatch data"),
     ("lead", "Please carry out this task from my Orca coordinator by following the brief I pasted below."),
+    ("started", "You are a worker started by Orca, the multi-agent IDE you are running in. Get your task from Orca by running `orca orchestration brief --dispatch ctx_0123456789abcdef`, then follow it."),
     ("../worker", "\n  # rOlE: WrItE\nTask"),
 ):
     check(f"S3/S4 first prompt for {session} stays silent in organic mode", prompt(session, first))
@@ -418,7 +419,33 @@ check("S6 non-string path allows", edit(7))
 check("S6 non-Git workspace uses project directory",
       edit("../code", cwd=folder / "src", CLAUDE_PROJECT_DIR=str(folder)), "deny")
 check("S6 non-Git workspace falls back to payload cwd", edit("code", cwd=folder / "src"), "deny")
-check("S7 internal resolution error allows", edit("bad\0path"))
+check("S7 NUL-byte target allows", edit("bad\0path"))
+resolve_failure_fixture = """
+import pathlib, runpy, sys
+from unittest.mock import patch
+
+script, marker = sys.argv[1:]
+real_resolve = pathlib.Path.resolve
+
+
+def failing_resolve(self, *args, **kwargs):
+    if self.name == marker:
+        raise OSError("simulated resolution error")
+    return real_resolve(self, *args, **kwargs)
+
+
+with patch.object(pathlib.Path, "resolve", failing_resolve):
+    runpy.run_path(script, run_name="__main__")
+"""
+check("S7 internal resolution error allows", subprocess.run(
+    [sys.executable, "-I", "-c", resolve_failure_fixture,
+     str(root / "scripts/pre-tool-use.py"), "boom-resolve.py"],
+    cwd=scratch, env=env | full, capture_output=True, text=True, timeout=12,
+    input=json.dumps({
+        "tool_name": "Edit", "tool_input": {"file_path": "boom-resolve.py"},
+        "session_id": "parent", "cwd": str(workspace / "src"), "agent_id": "",
+    }),
+))
 
 check("S5 write worker first prompt stays silent in organic mode",
       prompt("worker-state-check", "# Role: write\nTask"))
