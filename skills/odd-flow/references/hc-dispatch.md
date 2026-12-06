@@ -49,6 +49,6 @@ Run `python3 <skill-dir>/scripts/hc_worker.py release <terminal> --json` (resolv
 
 - Codex: `--no-daemon`.
 - macOS Antigravity parent: bypass the terminal sandbox for `hc_worker.py`/`hc`.
-- Remote `--on` and Windows `hc` workers are not covered here.
+- Remote `--on` workers are not covered here.
 - Visible-pane race: `hc keys` targets the terminal, not a prompt ID (residual race in visible pane).
 - Focus flash: `herdr-app` right-then-down placement briefly shifts active-tab focus before restoring.

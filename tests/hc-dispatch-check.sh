@@ -969,7 +969,7 @@ required = {
         "blocked (auth)", "google-antigravity/antigravity-cli#2227", "Never escalate it",
         "one wait per tool call", "reason: \"message\"", "turn == 0", "hc read <terminal> --lines 100", "worker_done",
         "hc_worker.py release", "--no-daemon", "bypass the terminal sandbox",
-        "Remote `--on` and Windows `hc` workers are not covered here",
+        "Remote `--on` workers are not covered here",
         "hc_worker.py batch", "--manifest", "disjoint writer", "Git repo root", "hc wait --children any --json", "children",
         "report_file", "git diff --name-only", "union", "after the batch completes",
         "after T#", "## Tasks", "Route", "done", "blocked (depends on T#)",
@@ -998,7 +998,7 @@ required = {
 for where, (text, needles) in required.items():
     for needle in needles:
         assert needle in text, f"missing in {where}: {needle}"
-for stale in ("and `orca_chat` are null", "single sequential worker"):
+for stale in ("and `orca_chat` are null", "single sequential worker", "Windows `hc` workers are not covered"):
     assert stale not in doc, f"stale text still present: {stale}"
 assert "In Orca," in esc and "hc-dispatch.md" in esc, "escalation.md missing Orca scope + hc-dispatch.md pointer"
 assert len(esc.split()) <= 552, f"escalation.md exceeds 552 word cap: {len(esc.split())}"
