@@ -3,6 +3,7 @@
 set -u
 . "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/sha256.sh"
 P="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/skills/odd-flow/scripts/profile.py"
+SS="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/scripts/session-start.py"
 EX="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/skills/odd-flow/assets/profiles.example.json"
 T=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX") || exit 1
 trap 'rm -rf -- "$T"' EXIT
@@ -459,7 +460,6 @@ done
 
 if (( read_restricted )); then
   # session-start must report unresolved mode, never "profile: none", when the home is unreadable
-  SS="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/scripts/session-start.py"
   chmod 000 "$PR"
   for rt in "" "--runtime codex" "--runtime antigravity"; do
     out=$(env -i HOME="$HOME" USERPROFILE="$USERPROFILE" PATH="$PATH" ODD_FLOW_HOME="$PR" python3 -I "$SS" $rt 2>&1 </dev/null); ec=$?
@@ -958,6 +958,65 @@ expect "hc + Orca: show --json has hc_terminal" '"hc_terminal": "t42"' "$out" 0 
 ARGS="resolve verify --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$HC_HOME" ORCA_TERMINAL_HANDLE=term_abc HC_TERMINAL_ID=t42 HC_CLI_COMMAND="$hc_cli"); ec=$?
 expect "hc + Orca: resolve --json has orca_terminal" '"orca_terminal": "term_abc"' "$out" 0 $ec
 expect "hc + Orca: resolve --json has hc_terminal" '"hc_terminal": "t42"' "$out" 0 $ec
+
+# session-start.py embeds profile.py show output for Claude, Codex, and Antigravity
+session_start_profile_block() {
+  local rt="$1"
+  shift
+  local payload='{"source":"startup","session_id":"s1"}'
+  if [[ "$rt" == "--runtime antigravity" ]]; then
+    payload='{"source":"startup","conversationId":"s1"}'
+  fi
+  local raw ec
+  raw=$(set -o pipefail; printf '%s' "$payload" | env -i HOME="$HOME" USERPROFILE="$USERPROFILE" PATH="$T/hc-bin:$PATH" ODD_FLOW_HOME="$HC_HOME" CLAUDE_CONFIG_DIR="$CLAUDE_CONFIG_DIR" CODEX_HOME="$CODEX_HOME" "$@" "$PYEXE" -I "$SS" $rt 2>&1 | tr -d '\r')
+  ec=$?
+  if [[ "$ec" != 0 ]]; then
+    printf '%s\n' "$raw"
+    return "$ec"
+  fi
+  printf '%s' "$raw" | "$PYEXE" -I -c '
+import json
+import sys
+
+rt, raw = sys.argv[1], sys.stdin.read()
+try:
+    data = json.loads(raw)
+    if rt == "--runtime antigravity":
+        steps = data["injectSteps"]
+        assert len(steps) == 1, steps
+        ctx = steps[0]["systemMessage"]["systemMessage"]
+    else:
+        output = data["hookSpecificOutput"]
+        assert output["hookEventName"] == "SessionStart", output
+        ctx = output["additionalContext"]
+    marker = "Active odd-flow profile, resolved by `skills/odd-flow/scripts/profile.py show`:\n\n```\n"
+    start = ctx.index(marker) + len(marker)
+    end = ctx.index("\n```", start)
+except (ValueError, KeyError, IndexError, TypeError, AssertionError) as exc:
+    print(f"invalid session-start payload ({exc}): {raw}")
+    sys.exit(1)
+sys.stdout.buffer.write((ctx[start:end] + "\n").encode("utf-8"))
+' "$rt"
+}
+
+want_hc_block=$'orca: no Orca terminal (ORCA_TERMINAL_HANDLE unset); workers launch through hc\nhc: terminal t42; workers launch through hc'
+for rt in "" "--runtime codex" "--runtime antigravity"; do
+  out=$(session_start_profile_block "$rt" HC_TERMINAL_ID=t42); ec=$?
+  expect "session-start (${rt:-claude}) hc active via PATH: adjacent orca and hc lines" "$want_hc_block" "$out" 0 $ec
+done
+
+want_orca_hc_block=$'orca: terminal term_abc; workers launch through Orca\nhc: terminal t42; Orca is active so workers launch through Orca'
+out=$(session_start_profile_block "" ORCA_TERMINAL_HANDLE=term_abc HC_TERMINAL_ID=t42); ec=$?
+expect "session-start hc + Orca: adjacent orca and hc lines" "$want_orca_hc_block" "$out" 0 $ec
+
+: > "$T/hc.log"
+out=$(session_start_profile_block "" HC_LOG="$T/hc.log"); ec=$?
+expect "session-start hc unset: keeps default orca fallback" "orca: no Orca terminal (ORCA_TERMINAL_HANDLE unset); workers fall back to subagents or inline" "$out" 0 $ec
+if [[ "$ec" == 0 && "$out" != *"hc:"* && ! -s "$T/hc.log" ]]; then
+  pass=$((pass+1)); echo "PASS session-start hc unset: omits hc line and zero hc calls"
+else
+  fail=$((fail+1)); echo "FAIL session-start hc unset: unexpected hc line or call: $out"
+fi
 
 # HC_TERMINAL_ID malformed
 : > "$T/hc.log"
