@@ -195,9 +195,41 @@ chmod +x "$T/hc-bin/herdr-app"
 
 hc_cli="$T/hc-bin/hc"
 herdr_app_cli="$T/hc-bin/herdr-app"
+skip_multiline_argv=0
 if [[ "$platform" == win32 ]]; then
   printf '@"%s" "%s" %%*\r\n' "$(cygpath -w "$(command -v sh)")" "$(cygpath -w "$T/hc-bin/hc")" >"$T/hc-bin/hc.cmd"
   hc_cli=$(cygpath -w "$T/hc-bin/hc.cmd")
+  # A .cmd shim truncates argv at the first newline, so the multi-line worker prompt needs a real exe.
+  csc="$(cygpath -u "${WINDIR:-C:\\Windows}")/Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+  if [[ -x "$csc" ]]; then
+    cat >"$T/hc-launcher.cs" <<'CS'
+using System; using System.Diagnostics; using System.Linq; using System.Text;
+class L {
+  static string Q(string a) {
+    var s = new StringBuilder("\""); int b = 0;
+    foreach (char c in a) {
+      if (c == '\\') { b++; continue; }
+      if (c == '"') s.Append('\\', b * 2 + 1).Append('"'); else s.Append('\\', b).Append(c);
+      b = 0;
+    }
+    return s.Append('\\', b * 2).Append('"').ToString();
+  }
+  static int Main(string[] a) {
+    var p = Process.Start(new ProcessStartInfo(@"@SH@", string.Join(" ", new[] { @"@HC@" }.Concat(a).Select(Q))) { UseShellExecute = false });
+    p.WaitForExit();
+    return p.ExitCode;
+  }
+}
+CS
+    cs=$(<"$T/hc-launcher.cs")
+    cs=${cs//@SH@/"$(cygpath -w "$(command -v sh)")"}
+    cs=${cs//@HC@/"$(cygpath -w "$T/hc-bin/hc")"}
+    printf '%s\n' "$cs" >"$T/hc-launcher.cs"
+    if "$csc" -nologo -out:"$(cygpath -w "$T/hc-bin/hc.exe")" "$(cygpath -w "$T/hc-launcher.cs")" >/dev/null; then
+      hc_cli=$(cygpath -w "$T/hc-bin/hc.exe")
+    fi
+  fi
+  [[ "$hc_cli" == *.exe ]] || skip_multiline_argv=1
   printf '@"%s" "%s" %%*\r\n' "$(cygpath -w "$(command -v sh)")" "$(cygpath -w "$T/hc-bin/herdr-app")" >"$T/hc-bin/herdr-app.cmd"
   herdr_app_cli=$(cygpath -w "$T/hc-bin/herdr-app.cmd")
 fi
@@ -332,7 +364,11 @@ assert os.path.abspath(spec_path) in prompt and rf in prompt, prompt
 assert "status: interaction_required" in prompt and "question:" in prompt and "interactive ask tools" in prompt, prompt
 assert data["argv"] == child_part, (data["argv"], child_part)
 '
-check_py "launch antigravity: JSON contract, hc run argv with labels, report file and prompt" "$ec" "$out" "$T/hc.log" "$T/specs/explore.md" "$T/work" "$T/tmp"
+if ((skip_multiline_argv)); then
+  echo "SKIP launch antigravity JSON contract: csc.exe is missing, so the mock hc cannot pass a multi-line prompt"
+else
+  check_py "launch antigravity: JSON contract, hc run argv with labels, report file and prompt" "$ec" "$out" "$T/hc.log" "$T/specs/explore.md" "$T/work" "$T/tmp"
+fi
 
 # Launch: child argv per agent and profile
 settings_json=$(python3 -I -c 'import json, sys; sys.stdout.write(json.dumps(sys.argv[1])[1:-1])' "$SETTINGS")
@@ -349,6 +385,10 @@ if want_role:
     assert child_part[-1].splitlines()[0] == want_role, child_part[-1]
     assert "status: interaction_required" in child_part[-1] and "interactive ask tools" in child_part[-1]
 '
+  if ((skip_multiline_argv)) && [[ -n "$want_role" ]]; then
+    echo "SKIP launch $label builds the agent argv: csc.exe is missing, so the mock hc cannot pass a multi-line prompt"
+    continue
+  fi
   check_py "launch $label builds the agent argv" "$ec" "$out" "$T/hc.log" "$want_argv" "$want_role"
 done <<'CASES'
 claude-writer|write-valid||test|["claude","--model","claude-opus-5-5","--effort","high","--settings","@SETTINGS@"]|# Role: write
