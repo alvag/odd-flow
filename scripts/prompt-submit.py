@@ -28,6 +28,7 @@ PROFILE_SCRIPT = os.path.join(PLUGIN_ROOT, "skills", "odd-flow", "scripts", "pro
 ORCA_WORKER_PREFIXES = (
     "You are working inside Orca, a multi-agent IDE.",
     "Please carry out this task from my Orca coordinator by following the brief I pasted below.",
+    "You are a worker started by Orca, the multi-agent IDE you are running in.",
 )
 WORKER_ROLES = r"(explore|write|verify|review|refute|advise)"
 WORKER_ROLE = re.compile(rf"# Role: {WORKER_ROLES}", re.IGNORECASE | re.ASCII)

@@ -107,6 +107,7 @@ check("S4 existing parent stays guarded", edit("code", session="regular", **full
 for session, first in (
     ("orca", "  You are working inside Orca, a multi-agent IDE.\nDispatch data"),
     ("lead", "Please carry out this task from my Orca coordinator by following the brief I pasted below."),
+    ("started", "You are a worker started by Orca, the multi-agent IDE you are running in. Get your task from Orca by running `orca orchestration brief --dispatch ctx_0123456789abcdef`, then follow it."),
     ("../worker", "\n  # rOlE: WrItE\nTask"),
 ):
     check(f"S3/S4 first prompt for {session} stays silent in organic mode", prompt(session, first))

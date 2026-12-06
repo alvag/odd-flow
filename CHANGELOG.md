@@ -9,6 +9,10 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- `scripts/prompt-submit.py` recognizes the first prompt Orca 1.4.292 sends to started workers ("You are a worker started by Orca, ..."), so Orca-started Claude writers are treated as workers again instead of being denied by the parent guard.
+
 ### Changed
 
 - The ODD Flow Orca plugin is released as 0.2.4 and published in `orca-catalog.json`, which still published 0.2.1 while the manifest was at 0.2.3. The release carries the plugin changes 0.6.0 lists: the launch hook that skips Engram on `worker-start`, bundled Claude worker settings, `advise` worker recognition, newest `profile.py` selection (#226), and panel read errors under Needs you. Install it from the catalog to get them (#228). `tests/version-check.sh` now fails when `orca-plugin/` changed after the commit that last bumped its version (added in 68ae169).
