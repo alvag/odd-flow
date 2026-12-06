@@ -100,10 +100,11 @@ def build_child_argv(agent, model, effort, prompt):
     return [agent, prompt]
 
 
-def _run(argv, timeout):
+def _run(argv, timeout, env=None):
     return subprocess.run(
         argv,
         stdin=subprocess.DEVNULL,
+        env=env,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -216,12 +217,18 @@ class HerdrAppPlacer:
         return True
 
     def _restore_focus(self):
-        # Best effort: skip when the user already left the parent tab.
+        """Restore the original pane; return a warning when the restore itself fails."""
+        # Skipped when the status read fails or the user already left the parent tab.
         try:
-            if self._focused_pane() is not None:
-                self._app("do", "pane.focus", "--pane", self.orig_pane)
+            if self._focused_pane() is None:
+                return None
         except self.ERRORS:
-            pass
+            return None
+        try:
+            self._app("do", "pane.focus", "--pane", self.orig_pane)
+        except RuntimeError as exc:
+            return str(exc)
+        return None
 
     def _fallback_hc_label(self, result, warning):
         try:
@@ -245,10 +252,12 @@ class HerdrAppPlacer:
             self._app("do", "pane.focus", "--terminal", anchor)
             self._app("do", "terminal.keep", "--terminal", address, "--place", direction)
         except RuntimeError as exc:
-            self._restore_focus()
-            self._fallback_hc_label(result, str(exc))
+            restore_warning = self._restore_focus()
+            self._fallback_hc_label(result, "; ".join(filter(None, (str(exc), restore_warning))))
             return
-        self._restore_focus()
+        restore_warning = self._restore_focus()
+        if restore_warning:
+            result["layout_warning"] = restore_warning
         self.stack.append(address)
 
 
@@ -509,7 +518,11 @@ def load_manifest(manifest_path, default_cwd, default_hidden):
 
 def _git_toplevel(cwd):
     try:
-        proc = _run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], GIT_TOPLEVEL_TIMEOUT_SECS)
+        proc = _run(
+            ["git", "-C", cwd, "rev-parse", "--show-toplevel"],
+            GIT_TOPLEVEL_TIMEOUT_SECS,
+            env={**os.environ, "LC_ALL": "C", "LANGUAGE": "C"},
+        )
     except FileNotFoundError as exc:
         real_cwd = Path(os.path.realpath(cwd))
         if any(os.path.lexists(path / ".git") for path in (real_cwd, *real_cwd.parents)):
@@ -588,9 +601,9 @@ def start_workers(entries, max_tab_panes_arg):
         if names.count(name) > 1:
             raise profile.ProfileError(f"duplicate worker name {name!r} in manifest")
     reports = [os.path.realpath(w["abs_report_file"]) for w in workers if w["abs_report_file"]]
-    for report in reports:
-        if reports.count(report) > 1:
-            raise profile.ProfileError(f"duplicate report_file {report!r} in manifest")
+    for first, second in combinations(reports, 2):
+        if is_inside_dir(first, second) or is_inside_dir(second, first):
+            raise profile.ProfileError(f"report_file {first!r} and {second!r} are equal or nested")
 
     check_disjoint_writer_surfaces(workers)
     tid, hc_cmd, parent_space, parent_tab = resolve_parent_context()

@@ -154,7 +154,8 @@ if os.environ.get("HERDR_APP_LOG"):
 sub = args[0]
 if sub == "status":
     mode = os.environ.get("HERDR_APP_STATUS_MODE", "ok")
-    if mode == "fail":
+    seen = sum('"status"' in line for line in open(os.environ["HERDR_APP_LOG"], encoding="utf-8"))
+    if mode == "fail" or (mode == "fail-late" and seen > 1):
         sys.stderr.write("status failed\n")
         sys.exit(1)
     print(json.dumps({
@@ -174,6 +175,9 @@ elif sub == "ls":
 elif sub == "do":
     if args[1] == "terminal.keep" and os.environ.get("HERDR_APP_KEEP_MODE") == "error":
         print(json.dumps({"error": "keep failed"}))
+        sys.exit(1)
+    if args[1:3] == ["pane.focus", "--pane"] and os.environ.get("HERDR_APP_RESTORE_MODE") == "fail":
+        sys.stderr.write("restore failed\n")
         sys.exit(1)
     print("{}")
 else:
@@ -226,6 +230,7 @@ env_run() {
     ${herdr_app_status_mode+HERDR_APP_STATUS_MODE="$herdr_app_status_mode"} \
     ${herdr_app_ls_mode+HERDR_APP_LS_MODE="$herdr_app_ls_mode"} \
     ${herdr_app_keep_mode+HERDR_APP_KEEP_MODE="$herdr_app_keep_mode"} \
+    ${herdr_app_restore_mode+HERDR_APP_RESTORE_MODE="$herdr_app_restore_mode"} \
     ${override_max_tab_panes+ODD_FLOW_HC_MAX_TAB_PANES="$override_max_tab_panes"} \
     "$PYEXE" -I "$W" "$@"
 }
@@ -529,6 +534,8 @@ mf("bad-hidden", [w("explore", "bh-1", hidden="yes")])
 mf("dup-name", [w("explore", "same-n"), w("verify", "same-n")])
 mf("dup-report", [w("explore", "dr-1", report_file=os.path.join(rdir, "shared.md")),
                   w("verify", "dr-2", report_file=os.path.join(rdir, ".", "shared.md"))])
+mf("nested-report", [w("explore", "nr-1", report_file=os.path.join(rdir, "nest")),
+                    w("verify", "nr-2", report_file=os.path.join(rdir, "nest", "b.md"))])
 mf("mixed-invalid", [w("explore", "mi-ok"), w("write-missing-surface", "mi-bad")])
 mf("non-writer-and-writer", [w("explore", "nw-1"), w("w-a", "nw-2")])
 mf("disjoint-globs", [w("w-sub-a", "dg-1"), w("w-sub-b", "dg-2")])
@@ -650,7 +657,8 @@ for vcase in \
   "bad-key|unknown" \
   "bad-hidden|hidden" \
   "dup-name|duplicate worker name" \
-  "dup-report|duplicate report_file" \
+  "dup-report|equal or nested" \
+  "nested-report|equal or nested" \
   "mixed-invalid|missing ## Allowed edit surfaces"; do
   IFS='|' read -r mfile want_sub <<<"$vcase"
   reject "batch rejects $mfile" 2 "$want_sub" batch --manifest "$T/manifests/$mfile.json" --cwd "$T/work" --json
@@ -735,6 +743,21 @@ override_path="$T/empty-path" reject "batch fails closed when git is missing ins
 out=$(override_path="$T/empty-path" rt batch --manifest "$T/manifests/non-git-siblings.json" --json)
 ec=$?
 assert_exit_and_contains "batch allows separate non-git dirs when git is missing" 0 "$ec" '"no-2"' "$out"
+
+# _git_toplevel: git runs with a C locale; only exit 128 with "not a git repository" means "not in a repo"
+mkdir -p "$T/loc-git-bin"
+printf '#!/bin/sh\necho "$LC_ALL $LANGUAGE" >>"%s/git-env.log"\necho "fatal: not a git repository" >&2\nexit "$(cat "%s/git-exit")"\n' "$T" "$T" >"$T/loc-git-bin/git"
+chmod +x "$T/loc-git-bin/git"
+if [[ "$platform" != win32 ]]; then
+  echo 128 >"$T/git-exit"
+  out=$(override_path="$T/loc-git-bin:$PATH" rt batch --manifest "$T/manifests/non-git-siblings.json" --json)
+  ec=$?
+  assert_exit_and_contains "batch falls back to cwd on exit 128 with not-a-repository stderr" 0 "$ec" '"no-2"' "$out"
+  assert_exit_and_contains "git rev-parse runs with LC_ALL=C and LANGUAGE=C" 0 "$([[ "$(sort -u "$T/git-env.log")" == "C C" ]] && echo 0 || echo 1)" "" ""
+  echo 1 >"$T/git-exit"
+  override_path="$T/loc-git-bin:$PATH" reject "batch fails closed on a non-128 git exit even with not-a-repository stderr" 2 "cannot determine git repository root" \
+    batch --manifest "$T/manifests/non-git-siblings.json" --json
+fi
 
 # Batch: a spawn failure stops the remaining workers and reports structured JSON plus stderr
 override_hc_cli="$hc_cli" override_tid="t37" hc_get_mode="space" hc_run_mode="fail" hc_run_fail_at="2" \
@@ -837,6 +860,27 @@ assert calls(ha_log)[-1] == ["do", "pane.focus", "--pane", "p-orig"], calls(ha_l
 '
   check_py "herdr-app keep failure falls back to hc label (label $label_mode) and restores focus" "$ec" "$out" "$T/hc.log" "$T/herdr-app.log" "$label_mode"
 done
+
+out=$(herdr_app_restore_mode="fail" rta launch --spec-file "$T/specs/explore.md" --name "ha-restore" --cwd "$T/work" --json)
+ec=$?
+CHECK_CODE='
+ec, out, ha_log = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+assert ec == 0, f"ec={ec} out={out}"
+data = json.loads(out)
+assert "restore failed" in data["layout_warning"] and data["visible"] is True and data["tab"] == "tab-9", data
+assert any(c[:2] == ["do", "terminal.keep"] for c in calls(ha_log)), calls(ha_log)
+'
+check_py "herdr-app restore failure keeps the placed worker and attaches layout_warning" "$ec" "$out" "$T/herdr-app.log"
+
+out=$(herdr_app_status_mode="fail-late" rta launch --spec-file "$T/specs/explore.md" --name "ha-late" --cwd "$T/work" --json)
+ec=$?
+CHECK_CODE='
+ec, out, ha_log = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+assert ec == 0, f"ec={ec} out={out}"
+assert "layout_warning" not in json.loads(out), out
+assert not any(c[:3] == ["do", "pane.focus", "--pane"] for c in calls(ha_log)), calls(ha_log)
+'
+check_py "herdr-app skips the focus restore when the status read fails" "$ec" "$out" "$T/herdr-app.log"
 
 while IFS='|' read -r smode lmode; do
   out=$(herdr_app_status_mode="$smode" herdr_app_ls_mode="$lmode" rta launch --spec-file "$T/specs/explore.md" --name "pre-fb" --cwd "$T/work" --json)
