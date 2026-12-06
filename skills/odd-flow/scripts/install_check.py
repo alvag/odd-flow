@@ -26,6 +26,7 @@ ORCA_VERSION = re.compile(
 OUTPUT_SPACE = re.compile(r"[\s\x00-\x1f\x7f-\x9f]+")
 HOOKS_MIN_VERSION = (0, 4, 0)
 PLUGIN_LIST_TIMEOUT_SECS = 30
+CLI_PROBE_TIMEOUT_SECS = 5
 ORCA_PLUGIN_SUFFIX = ".odd-flow-profiles"
 MANIFEST_BY_RUNTIME = {
     "claude": ".claude-plugin/plugin.json",
@@ -298,6 +299,84 @@ def count_session_state():
         return {"status": "unreadable", "reason": "cannot scan session state directories"}
 
 
+def probe_cli_version(cli):
+    resolved = shutil.which(cli)
+    if resolved is None:
+        return None, {"status": "not installed"}
+    target = resolved if os.name == "nt" else cli
+    try:
+        result = subprocess.run(
+            [target, "--version"],
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=True,
+            timeout=CLI_PROBE_TIMEOUT_SECS,
+        )
+    except subprocess.TimeoutExpired as error:
+        return None, {"status": "unreadable", "reason": f"version check timed out (limit: {error.timeout}s)"}
+    except (OSError, subprocess.CalledProcessError):
+        return None, {"status": "unreadable", "reason": "cannot read version"}
+    for token in (result.stdout or "").split():
+        if ORCA_VERSION.fullmatch(token):
+            return resolved, {"status": "installed", "version": token}
+    return None, {"status": "unreadable", "reason": "invalid version output"}
+
+
+def probe_hc_core(resolved):
+    if os.name != "nt":
+        # On Unix, `hc server status` auto-starts a stopped core, so keep it unread.
+        return {"core": "unknown", "core_reason": "not checked on this platform"}
+    try:
+        result = subprocess.run(
+            [resolved, "server", "status", "--json"],
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=CLI_PROBE_TIMEOUT_SECS,
+        )
+    except subprocess.TimeoutExpired as error:
+        return {"core": "unknown", "core_reason": f"timed out (limit: {error.timeout}s)"}
+    except OSError:
+        return {"core": "unknown", "core_reason": "cannot read core status"}
+    if result.returncode != 0:
+        return {"core": "stopped"}
+    try:
+        data = json.loads(result.stdout)
+    except (ValueError, TypeError):
+        return {"core": "unknown", "core_reason": "cannot read core status"}
+    if not isinstance(data, dict):
+        return {"core": "unknown", "core_reason": "cannot read core status"}
+    if data.get("running") is False:
+        return {"core": "stopped"}
+    if data.get("running") is True or "pid" in data or "core" in data or "version" in data:
+        return {"core": "running"}
+    return {"core": "unknown", "core_reason": "cannot read core status"}
+
+
+def check_hc():
+    try:
+        resolved, info = probe_cli_version("hc")
+        if info["status"] != "installed":
+            return info
+        return {**info, **probe_hc_core(resolved)}
+    except Exception:
+        # Host diagnostics must not prevent the install report or change its exit code.
+        return {"status": "unreadable", "reason": "cannot probe hc"}
+
+
+def check_herdr_app():
+    try:
+        _, info = probe_cli_version("herdr-app")
+        return info
+    except Exception:
+        return {"status": "unreadable", "reason": "cannot probe herdr-app"}
+
+
 def resolve_persistent_mode(init):
     """Return (mode, source) that init would resolve without session-only overrides."""
     profile = runpy.run_path(init["PROFILE_SCRIPT"])
@@ -451,8 +530,30 @@ def check(root):
     if hashes is None:
         report["reason"] = "cannot read checkout files"
     report["session_state"] = count_session_state()
+    report["hc"] = check_hc()
+    report["herdr_app"] = check_herdr_app()
     report["init_blocks"] = check_init_blocks(report["warnings"])
     return report
+
+
+def format_hc_core(hc):
+    core = hc.get("core")
+    if core == "unknown":
+        reason = hc.get("core_reason", "cannot read core status")
+        if reason == "not checked on this platform":
+            return "core: not checked"
+        return f"core: unknown, {sanitize_human_output(reason)}"
+    return f"core: {sanitize_human_output(core)}"
+
+
+def format_host_cli(label, entry, detail=None):
+    status_value = entry.get("status")
+    if status_value == "not installed":
+        return f"{label}: not installed"
+    if status_value == "unreadable":
+        return f'{label}: unreadable ({sanitize_human_output(entry["reason"])})'
+    text = f'{label}: {sanitize_human_output(entry["version"])}'
+    return f"{text} ({detail})" if detail else text
 
 
 def print_report(report, root):
@@ -519,6 +620,9 @@ def print_report(report, root):
         print(f'Session state: {state["session_bindings"]} session binding(s), '
               f'{state["prompt_sessions"]} prompt-hook record(s), '
               f'{state["session_modes"]} mode-notice record(s)')
+    hc = report["hc"]
+    hc_detail = format_hc_core(hc) if hc.get("status") == "installed" else None
+    print(f'{format_host_cli("hc", hc, hc_detail)}; {format_host_cli("herdr-app", report["herdr_app"])}')
 
 
 def main():
