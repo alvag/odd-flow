@@ -687,7 +687,8 @@ def cmd_show(args):
         print(extra)
 
 
-def cmd_mode(args):
+def mode_state():
+    """Return the resolved orchestrator mode dict for the active session."""
     # The override is the first source, so it answers even when the profiles file is invalid.
     override = env_mode()
     if override:
@@ -700,16 +701,21 @@ def cmd_mode(args):
         doc = load_profiles()
         name, profile_source = selected_profile(doc)
         mode, source = resolve_mode(doc, name)
+    return {
+        "mode": mode,
+        "source": source,
+        "profile": name,
+        "rules": mode_reference(mode),
+        "profile_source": profile_source,
+    }
+
+
+def cmd_mode(args):
+    state = mode_state()
     if args.json:
-        print(json.dumps({
-            "mode": mode,
-            "source": source,
-            "profile": name,
-            "rules": mode_reference(mode),
-            "profile_source": profile_source,
-        }))
+        print(json.dumps(state))
     else:
-        print(f"mode: {mode} ({source}); rules: {mode_reference(mode)}")
+        print(f"mode: {state['mode']} ({state['source']}); rules: {state['rules']}")
 
 
 def orca_agents():

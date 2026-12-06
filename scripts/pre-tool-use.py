@@ -98,9 +98,11 @@ def run_git(args, *, cwd, env, timeout):
 
 
 def workspace_root(cwd, workspace_paths=()):
+    import subprocess
+
     try:
         git = run_git(["rev-parse", "--show-toplevel"], cwd=cwd, env=stripped_git_env(), timeout=2)
-    except FileNotFoundError:
+    except (FileNotFoundError, subprocess.TimeoutExpired):
         git = None
     if git is not None and git.returncode == 0:
         toplevel = git.stdout.decode("utf-8").rstrip("\r\n")

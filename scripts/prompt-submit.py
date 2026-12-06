@@ -13,7 +13,6 @@ from pathlib import Path
 import re
 import runpy
 import stat
-import subprocess
 import sys
 import time
 
@@ -275,31 +274,38 @@ def is_worker_session(session_id):
 
 
 def mode_state(session_id):
-    env = dict(os.environ)
-    if ANTIGRAVITY:
-        # profile.py checks the Claude and Codex keys first, even in an inherited environment.
-        for foreign in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID"):
-            env.pop(foreign, None)
-        if isinstance(session_id, str) and session_id:
-            env["ANTIGRAVITY_CONVERSATION_ID"] = session_id
-    elif CODEX:
-        # profile.py checks the Claude key first, even in an inherited environment.
-        env.pop("CLAUDE_CODE_SESSION_ID", None)
-        if isinstance(session_id, str) and session_id:
-            env["CODEX_THREAD_ID"] = session_id
-    elif session_id and not env.get("CLAUDE_CODE_SESSION_ID"):
-        env["CLAUDE_CODE_SESSION_ID"] = session_id
+    session_keys = (
+        "CLAUDE_CODE_SESSION_ID",
+        "CODEX_THREAD_ID",
+        "CODEX_SESSION_ID",
+        "ANTIGRAVITY_CONVERSATION_ID",
+    )
+    saved = {key: os.environ.get(key) for key in session_keys}
     try:
-        done = subprocess.run(
-            [sys.executable, "-I", PROFILE_SCRIPT, "mode", "--json"],
-            env=env, capture_output=True, text=True, encoding="utf-8", timeout=5, check=False,
-        )
-        if done.returncode != 0:
-            return {}
-        data = json.loads(done.stdout)
+        if ANTIGRAVITY:
+            # profile.py checks the Claude and Codex keys first, even in an inherited environment.
+            for foreign in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID"):
+                os.environ.pop(foreign, None)
+            if isinstance(session_id, str) and session_id:
+                os.environ["ANTIGRAVITY_CONVERSATION_ID"] = session_id
+        elif CODEX:
+            # profile.py checks the Claude key first, even in an inherited environment.
+            os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+            if isinstance(session_id, str) and session_id:
+                os.environ["CODEX_THREAD_ID"] = session_id
+        elif isinstance(session_id, str) and session_id and not os.environ.get("CLAUDE_CODE_SESSION_ID"):
+            os.environ["CLAUDE_CODE_SESSION_ID"] = session_id
+        sys.dont_write_bytecode = True
+        data = runpy.run_path(PROFILE_SCRIPT)["mode_state"]()
         return data if isinstance(data, dict) else {}
-    except (OSError, subprocess.SubprocessError, ValueError):
+    except (Exception, SystemExit):
         return {}
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
 
 def emit_context(context):
