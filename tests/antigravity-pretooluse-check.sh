@@ -163,6 +163,9 @@ class PreToolUseCheck(unittest.TestCase):
             self.check(tool, {field: str(temp / "x.txt")})
         self.check("edit_file", {"Path": "code.py"}, "deny", cwd=None)
         self.check("write_file", {})
+        outside = str(temp / "x.txt")
+        self.check("replace_file_content", {"Path": outside, "TargetFile": "code.py"}, "deny", "bounded writer")
+        self.check("write_file", {"Path": "code.py", "TargetFile": outside}, "deny", "bounded writer")
         external = "/odd-flow-fixture-external/denied.txt"
         self.check("write_file", {"Path": external}, "force_ask", "named the file", "exact diff")
 
@@ -325,35 +328,42 @@ class PreToolUseCheck(unittest.TestCase):
             "    pathlib.Path(log_path).write_text(json.dumps(calls), encoding='utf-8')\n",
             encoding="utf-8",
         )
+
+        def run_fixture(tool, field, target):
+            resolve_log = scratch / f"resolve-{tool}.json"
+            if resolve_log.exists():
+                resolve_log.unlink()
+            payload = {
+                "toolCall": {"id": "call-1", "name": tool, "args": {field: target}},
+                "conversationId": "parent",
+                "cwd": str(workspace / "src"),
+                "workspacePaths": [str(workspace)],
+                "hookEventName": "PreToolUse",
+            }
+            result = subprocess.run(
+                [sys.executable, "-I", str(fixture), str(root / "scripts/pre-tool-use.py"), str(resolve_log)],
+                input=json.dumps(payload),
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual((result.returncode, result.stderr), (0, ""), result)
+            return json.loads(result.stdout), json.loads(resolve_log.read_text(encoding="utf-8"))
+
         for tool, field in (("write_file", "Path"), ("replace_file_content", "TargetFile")):
             with self.subTest(unpatched=tool):
                 self.check(tool, {field: "bad\0path"})
             with self.subTest(windows_semantics=tool):
-                resolve_log = scratch / f"resolve-{tool}.json"
-                if resolve_log.exists():
-                    resolve_log.unlink()
-                payload = {
-                    "toolCall": {"id": "call-1", "name": tool, "args": {field: "bad\0path"}},
-                    "conversationId": "parent",
-                    "cwd": str(workspace / "src"),
-                    "workspacePaths": [str(workspace)],
-                    "hookEventName": "PreToolUse",
-                }
-                result = subprocess.run(
-                    [sys.executable, "-I", str(fixture), str(root / "scripts/pre-tool-use.py"), str(resolve_log)],
-                    input=json.dumps(payload),
-                    cwd=root,
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    timeout=10,
-                )
-                self.assertEqual((result.returncode, result.stderr), (0, ""), result)
-                output = json.loads(result.stdout)
+                output, calls = run_fixture(tool, field, "bad\0path")
                 self.assertEqual(output, {"decision": "allow"})
-                calls = json.loads(resolve_log.read_text(encoding="utf-8"))
                 self.assertTrue(any("\0" not in call for call in calls), calls)
                 self.assertEqual([call for call in calls if "\0" in call], [])
+            with self.subTest(deny_control=tool):
+                output, calls = run_fixture(tool, field, "code.py")
+                self.assertEqual(output["decision"], "deny", output)
+                self.assertIn(str(workspace / "src/code.py"), calls)
 
 
 unittest.main(verbosity=2)

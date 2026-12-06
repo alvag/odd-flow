@@ -540,7 +540,8 @@ def denial_reason(payload):
 
 
 ANTIGRAVITY_EDIT_TOOLS = {
-    "write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content",
+    "write_file": "Path", "edit_file": "Path", "write_to_file": "TargetFile",
+    "replace_file_content": "TargetFile", "multi_replace_file_content": "TargetFile",
 }
 
 
@@ -554,7 +555,7 @@ def antigravity_native_subagent(payload):
     return isinstance(agent_id, str) and bool(agent_id)
 
 
-def antigravity_edit_decision(payload, args):
+def antigravity_edit_decision(payload, args, field):
     """Classify a parent edit; returns (decision, reason) with decision None to allow."""
     try:
         conversation = payload.get("conversationId")
@@ -564,8 +565,8 @@ def antigravity_edit_decision(payload, args):
             return None, None
         if prompt_hook.mode_state(conversation).get("mode") != "full-delegation":
             return None, None
-        target = next((args[f] for f in ("Path", "TargetFile") if isinstance(args.get(f), str) and args[f]), None)
-        if target is None or "\0" in target:
+        target = args.get(field)
+        if not isinstance(target, str) or not target or "\0" in target:
             return None, None
         cwd, workspaces = edit_location(payload)
         target_path = edit_target(cwd, target)
@@ -593,7 +594,7 @@ def antigravity_main():
         args = call.get("args")
         args = args if isinstance(args, dict) else {}
         if name in ANTIGRAVITY_EDIT_TOOLS:
-            decision, reason = antigravity_edit_decision(payload, args)
+            decision, reason = antigravity_edit_decision(payload, args, ANTIGRAVITY_EDIT_TOOLS[name])
         elif name in {"run_command", "invoke_subagent"}:
             workspaces = payload.get("workspacePaths")
             normalized = {
