@@ -35,6 +35,7 @@ compatibility = repo / "docs/compatibility.md"
 readme = repo / "README.md"
 plugin_readme = repo / "orca-plugin/README.md"
 version_check = "version-check.sh"
+orca_manifest_name = "orca-plugin/orca-plugin.json"
 docs_check = "orca-plugin-docs-check.sh"
 tests = repo / "tests"
 tests.mkdir()
@@ -124,16 +125,37 @@ untracked = repo / "orca-plugin/new-file.txt"
 untracked.write_text("A new shipped file.\n", encoding="utf-8")
 check("untracked shipped file without a bump", version_check, "fail", version, release_commit)
 
+
+
+def bump_version(previous, new):
+    manifest_data["version"] = new
+    manifest.write_text(json.dumps(manifest_data), encoding="utf-8")
+    compatibility.write_text(
+        compatibility.read_text(encoding="utf-8").replace(f"| {previous} |", f"| {new} |", 1),
+        encoding="utf-8",
+    )
+
+
+def commit_shipped(message):
+    git("add", "--", "orca-plugin")
+    git("-c", "user.name=Version Test", "-c", "user.email=version@example.invalid",
+        "-c", f"core.hooksPath={scratch.as_posix()}", "commit", "--quiet", "--no-gpg-sign", "-m", message)
+    return git("rev-parse", "HEAD")
+
+
 bumped = f"{int(version.split('.')[0]) + 1}.0.0"
-manifest_data["version"] = bumped
-manifest.write_text(json.dumps(manifest_data), encoding="utf-8")
-compatibility.write_text(
-    compatibility.read_text(encoding="utf-8").replace(
-        f"| {version} |", f"| {bumped} |", 1
-    ),
-    encoding="utf-8",
-)
-check("shipped-file change with a bump", version_check)
+bump_version(version, bumped)
+check("uncommitted shipped-file change with a bump", version_check, "fail", release_commit)
+bump_commit = commit_shipped("Bump the fixture plugin")
+check("shipped files equal the bump commit", version_check)
+
+plugin_readme.write_bytes(plugin_readme.read_bytes() + b"\nA change after the bump.\n")
+check("shipped-file change after the bump commit", version_check, "fail", bump_commit, orca_manifest_name)
+rebumped = f"{int(bumped.split('.')[0]) + 1}.0.0"
+bump_version(bumped, rebumped)
+commit_shipped("Bump the fixture plugin again")
+check("shipped files equal the new bump commit", version_check)
+bumped = rebumped
 
 release.update(version=bumped, commit="0" * 40)
 catalog_path.write_text(json.dumps(catalog), encoding="utf-8")

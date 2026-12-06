@@ -115,15 +115,28 @@ if object_type.returncode:
 if object_type.stdout.strip() != b"commit":
     sys.exit(f"{catalog_path}: release {version}: {commit} is not a commit")
 
-if orca_plugin == version:
-    worktree = git("diff", "--quiet", commit, "--", "orca-plugin")
-    index = git("diff", "--cached", "--quiet", commit, "--", "orca-plugin")
+def shipped_files_differ(ref, label):
+    worktree = git("diff", "--quiet", ref, "--", "orca-plugin")
+    index = git("diff", "--cached", "--quiet", ref, "--", "orca-plugin")
     untracked = git("ls-files", "--others", "--exclude-standard", "--", "orca-plugin")
     if any(diff.returncode not in (0, 1) for diff in (worktree, index)) or untracked.returncode:
-        sys.exit(f"orca-plugin: cannot compare shipped files with release {version} ({commit})")
-    if worktree.returncode == 1 or index.returncode == 1 or untracked.stdout:
-        sys.exit(f"orca-plugin: shipped files differ from release {version} ({commit}); "
-                 f"bump the version in {orca_manifest}")
+        sys.exit(f"orca-plugin: cannot compare shipped files with {label} ({ref})")
+    return worktree.returncode == 1 or index.returncode == 1 or bool(untracked.stdout)
+
+
+if orca_plugin == version and shipped_files_differ(commit, f"release {version}"):
+    sys.exit(f"orca-plugin: shipped files differ from release {version} ({commit}); "
+             f"bump the version in {orca_manifest}")
+
+bump = git("log", "-1", "--format=%H", "-G", r'"version"[[:space:]]*:', "--", orca_manifest)
+bump_commit = bump.stdout.decode("utf-8").strip()
+if bump.returncode:
+    sys.exit(f"{orca_manifest}: cannot find the commit that last bumped the version")
+if not bump_commit:
+    skip_history(f"no commit bumping {orca_manifest} in git history")
+if shipped_files_differ(bump_commit, "the last version bump"):
+    sys.exit(f"orca-plugin: shipped files changed after the last version bump ({bump_commit}); "
+             f"bump the version in {orca_manifest}")
 PY
 ) || code=$?
 [[ $code -eq 0 || $code -eq 77 ]] || fail "$result"
