@@ -411,6 +411,11 @@ if not shim_skip:
         f'#!/bin/sh\nif [ -n "${{GIT_DIR:-}}${{GIT_WORK_TREE:-}}" ]; then\n  case " $* " in\n    *" rev-parse --show-toplevel "*)\n      case " $* " in\n        *--absolute-git-dir*) ;;\n        *) exec sleep 3 ;;\n      esac\n      ;;\n  esac\nfi\nexec "{real_git}" "$@"\n',
         'if (os.environ.get("GIT_DIR") or os.environ.get("GIT_WORK_TREE")) and " rev-parse --show-toplevel " in joined and "--absolute-git-dir" not in joined:\n    time.sleep(3)\n    sys.exit(0)\nrun_real_git()\n',
     )
+    slow_toplevel_bin = make_shim(
+        "slow_toplevel_bin",
+        f'#!/bin/sh\ncase " $* " in\n  *" rev-parse --show-toplevel "*)\n    case " $* " in\n      *--absolute-git-dir*) ;;\n      *) exec sleep 3 ;;\n    esac\n    ;;\nesac\nexec "{real_git}" "$@"\n',
+        'if " rev-parse --show-toplevel " in joined and "--absolute-git-dir" not in joined:\n    time.sleep(3)\n    sys.exit(0)\nrun_real_git()\n',
+    )
     if os.name == "nt":
         holder_pid_log = scratch / "holder_pids.log"
         holder_bin = make_shim(
@@ -1002,6 +1007,18 @@ shim_cases = (
     "claude Edit: slow env rev-parse allows",
     "codex apply_patch: slow env rev-parse allows",
     "antigravity write_file: slow env rev-parse allows",
+    "claude Edit: slow workspace rev-parse keeps clean file denied",
+    "codex apply_patch: slow workspace rev-parse keeps clean file denied",
+    "antigravity write_file: slow workspace rev-parse keeps clean file denied",
+    "claude Edit: slow workspace rev-parse allows unmerged file",
+    "codex apply_patch: slow workspace rev-parse allows unmerged file",
+    "antigravity write_file: slow workspace rev-parse allows unmerged file",
+    "claude Edit: slow workspace rev-parse subdir cwd keeps inner file denied",
+    "codex apply_patch: slow workspace rev-parse subdir cwd keeps inner file denied",
+    "antigravity write_file: slow workspace rev-parse subdir cwd keeps inner file denied",
+    "claude Edit: slow workspace rev-parse subdir cwd parent file asks",
+    "codex apply_patch: slow workspace rev-parse subdir cwd parent file external reason",
+    "antigravity write_file: slow workspace rev-parse subdir cwd parent file force_ask",
 )
 if shim_skip:
     for label in shim_cases:
@@ -1314,6 +1331,111 @@ else:
         extra_env=slow_dotfiles_env,
     )
 
+    # Timeout on workspace_root() rev-parse falls back to workspace_paths / CLAUDE_PROJECT_DIR / cwd
+    slow_toplevel_env = {"PATH": shim_path(slow_toplevel_bin)}
+    check_claude(
+        "claude Edit: slow workspace rev-parse keeps clean file denied",
+        "Edit",
+        "clean.txt",
+        merge_repo,
+        "deny",
+        extra_env=slow_toplevel_env,
+    )
+    check_codex(
+        "codex apply_patch: slow workspace rev-parse keeps clean file denied",
+        "*** Update File: clean.txt\n@@\n-clean\n+edited",
+        merge_repo,
+        denied_target="clean.txt",
+        extra_env=slow_toplevel_env,
+    )
+    check_antigravity(
+        "antigravity write_file: slow workspace rev-parse keeps clean file denied",
+        "clean.txt",
+        merge_repo,
+        denied=True,
+        extra_env=slow_toplevel_env,
+    )
+    check_claude(
+        "claude Edit: slow workspace rev-parse allows unmerged file",
+        "Edit",
+        "conflict.txt",
+        merge_repo,
+        None,
+        extra_env=slow_toplevel_env,
+    )
+    check_codex(
+        "codex apply_patch: slow workspace rev-parse allows unmerged file",
+        "*** Update File: conflict.txt\n@@\n-ours\n+resolved",
+        merge_repo,
+        extra_env=slow_toplevel_env,
+    )
+    check_antigravity(
+        "antigravity write_file: slow workspace rev-parse allows unmerged file",
+        "conflict.txt",
+        merge_repo,
+        denied=False,
+        extra_env=slow_toplevel_env,
+    )
+    check_claude(
+        "claude Edit: slow workspace rev-parse subdir cwd keeps inner file denied",
+        "Edit",
+        "app.py",
+        markers_repo / "src",
+        "deny",
+        extra_env=slow_toplevel_env,
+    )
+    check_codex(
+        "codex apply_patch: slow workspace rev-parse subdir cwd keeps inner file denied",
+        "*** Update File: app.py\n@@\n-x = 1\n+x = 2",
+        markers_repo / "src",
+        denied_target="app.py",
+        extra_env=slow_toplevel_env,
+    )
+    check_antigravity(
+        "antigravity write_file: slow workspace rev-parse subdir cwd keeps inner file denied",
+        "app.py",
+        markers_repo / "src",
+        denied=True,
+        extra_env=slow_toplevel_env,
+    )
+    parent_readme = "../README.md"
+    parent_readme_reason = (
+        f"odd-flow: Parent edit to {parent_readme!r} outside the workspace requires confirmation. "
+        "The parent writes it only after the user named the file and confirmed the exact diff."
+    )
+    if sys_temp_skip:
+        for label in (
+            "claude Edit: slow workspace rev-parse subdir cwd parent file asks",
+            "codex apply_patch: slow workspace rev-parse subdir cwd parent file external reason",
+            "antigravity write_file: slow workspace rev-parse subdir cwd parent file force_ask",
+        ):
+            print(f"SKIP {label}: {sys_temp_skip}")
+    else:
+        check_claude(
+            "claude Edit: slow workspace rev-parse subdir cwd parent file asks",
+            "Edit",
+            parent_readme,
+            markers_repo / "src",
+            "ask",
+            extra_env=slow_toplevel_env,
+            expected_reason=parent_readme_reason,
+        )
+        check_codex(
+            "codex apply_patch: slow workspace rev-parse subdir cwd parent file external reason",
+            f"*** Update File: {parent_readme}\n@@\n-# readme\n+# edited",
+            markers_repo / "src",
+            extra_env=slow_toplevel_env,
+            expected_reason=parent_readme_reason,
+        )
+        check_antigravity(
+            "antigravity write_file: slow workspace rev-parse subdir cwd parent file force_ask",
+            parent_readme,
+            markers_repo / "src",
+            decision="force_ask",
+            extra_env=slow_toplevel_env,
+            expected_reason=parent_readme_reason,
+        )
+
 # Missing git binary keeps the normal workspace deny across runtimes
 empty_bin = scratch / "empty_bin"
 empty_bin.mkdir()
@@ -1345,6 +1467,137 @@ check_claude("everyday: README.md denied", "Edit", "README.md", markers_repo, "d
 check_claude("everyday: src/app.py denied", "Edit", "src/app.py", markers_repo, "deny")
 check_claude("everyday: src/new.py denied", "Write", "src/new.py", markers_repo, "deny")
 check_claude("everyday: odd/tasks/x.md allowed", "Write", "odd/tasks/x.md", markers_repo, None)
+
+# In-process mode_state() regression checks (never calls subprocess.run and restores os.environ)
+import importlib.util
+from unittest.mock import patch
+
+SESSION_KEYS = (
+    "CLAUDE_CODE_SESSION_ID",
+    "CODEX_THREAD_ID",
+    "CODEX_SESSION_ID",
+    "ANTIGRAVITY_CONVERSATION_ID",
+)
+
+
+def load_prompt_submit_inproc(runtime=None):
+    argv = ["prompt-submit.py", "--runtime", runtime] if runtime else ["prompt-submit.py"]
+    name = f"odd_flow_prompt_submit_inproc_{runtime or 'claude'}"
+    spec = importlib.util.spec_from_file_location(name, root / "scripts/prompt-submit.py")
+    module = importlib.util.module_from_spec(spec)
+    with patch.object(sys, "argv", argv):
+        spec.loader.exec_module(module)
+    return module
+
+
+def check_mode_state_inproc(label, fn):
+    global failed
+    try:
+        fn()
+    except Exception as exc:
+        failed += 1
+        print(f"FAIL {label}: {exc!r}")
+    else:
+        print(f"PASS {label}")
+
+
+def run_mode_state_case(runtime, prior_keys, expected_mode, extra_env=None, profile_path=None):
+    module = load_prompt_submit_inproc(runtime)
+    if profile_path is not None:
+        module.PROFILE_SCRIPT = str(profile_path)
+    test_env = {**env, **(extra_env or {}), **prior_keys}
+    expected_after = {key: prior_keys.get(key) for key in SESSION_KEYS}
+    with patch.dict(os.environ, test_env, clear=True), patch.object(
+        subprocess, "run", side_effect=AssertionError("subprocess.run must not be called")
+    ):
+        state = module.mode_state("parent")
+        actual_after = {key: os.environ.get(key) for key in SESSION_KEYS}
+    if expected_mode is None:
+        assert state == {}, f"expected empty dict, got {state!r}"
+    else:
+        assert state.get("mode") == expected_mode, f"expected mode {expected_mode!r}, got {state!r}"
+    assert actual_after == expected_after, f"os.environ mutated: {actual_after!r} != {expected_after!r}"
+
+
+check_mode_state_inproc(
+    "in-process mode_state claude returns full-delegation and restores absent keys",
+    lambda: run_mode_state_case(None, {}, "full-delegation"),
+)
+check_mode_state_inproc(
+    "in-process mode_state claude restores empty/foreign session keys",
+    lambda: run_mode_state_case(
+        None,
+        {
+            "CLAUDE_CODE_SESSION_ID": "",
+            "CODEX_THREAD_ID": "keep-thread",
+            "CODEX_SESSION_ID": "keep-session",
+            "ANTIGRAVITY_CONVERSATION_ID": "keep-agy",
+        },
+        "full-delegation",
+    ),
+)
+check_mode_state_inproc(
+    "in-process mode_state codex returns full-delegation and restores keys",
+    lambda: run_mode_state_case(
+        "codex",
+        {
+            "CLAUDE_CODE_SESSION_ID": "keep-claude",
+            "CODEX_SESSION_ID": "keep-session",
+            "ANTIGRAVITY_CONVERSATION_ID": "keep-agy",
+        },
+        "full-delegation",
+    ),
+)
+check_mode_state_inproc(
+    "in-process mode_state codex restores existing CODEX_THREAD_ID",
+    lambda: run_mode_state_case(
+        "codex",
+        {"CLAUDE_CODE_SESSION_ID": "keep-claude", "CODEX_THREAD_ID": "keep-thread"},
+        "full-delegation",
+    ),
+)
+check_mode_state_inproc(
+    "in-process mode_state antigravity returns full-delegation and restores keys",
+    lambda: run_mode_state_case(
+        "antigravity",
+        {
+            "CLAUDE_CODE_SESSION_ID": "keep-claude",
+            "CODEX_THREAD_ID": "keep-thread",
+            "CODEX_SESSION_ID": "keep-session",
+        },
+        "full-delegation",
+    ),
+)
+check_mode_state_inproc(
+    "in-process mode_state antigravity restores existing ANTIGRAVITY_CONVERSATION_ID",
+    lambda: run_mode_state_case(
+        "antigravity",
+        {"CLAUDE_CODE_SESSION_ID": "keep-claude", "ANTIGRAVITY_CONVERSATION_ID": "keep-agy"},
+        "full-delegation",
+    ),
+)
+
+bad_profiles = scratch / "bad_profiles"
+bad_profiles.mkdir()
+(bad_profiles / "profiles.json").write_text("{not json", encoding="utf-8")
+check_mode_state_inproc(
+    "in-process mode_state malformed profiles.json fails open and restores env",
+    lambda: run_mode_state_case(
+        None,
+        {"CODEX_THREAD_ID": "keep-thread"},
+        None,
+        extra_env={"ODD_FLOW_HOME": str(bad_profiles)},
+    ),
+)
+check_mode_state_inproc(
+    "in-process mode_state missing PROFILE_SCRIPT fails open and restores env",
+    lambda: run_mode_state_case(
+        "antigravity",
+        {"CLAUDE_CODE_SESSION_ID": "keep-claude"},
+        None,
+        profile_path=scratch / "missing_profile.py",
+    ),
+)
 
 sys.exit(bool(failed))
 PY
