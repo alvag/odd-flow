@@ -371,9 +371,8 @@ else
 fi
 
 # Launch: child argv per agent and profile
-settings_json=$(python3 -I -c 'import json, sys; sys.stdout.write(json.dumps(sys.argv[1])[1:-1])' "$SETTINGS")
 while IFS='|' read -r label spec extra profile want_argv want_role; do
-  want_argv="${want_argv//@SETTINGS@/"$settings_json"}"
+  want_argv=$(python3 -I -c 'import json, sys; print(json.dumps([sys.argv[2] if a == "@SETTINGS@" else a for a in json.loads(sys.argv[1])]))' "$want_argv" "$SETTINGS")
   out=$(override_profile="$profile" rt launch --spec-file "$T/specs/$spec.md" $extra --name "ag-$label" --cwd "$T/work" --json)
   ec=$?
   CHECK_CODE='
