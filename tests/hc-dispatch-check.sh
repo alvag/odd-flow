@@ -173,9 +173,15 @@ elif sub == "ls":
         terms.append({"terminal": "t50", "pane": "p-50"})
     print(json.dumps({"spaces": [{"id": "space-alpha", "tabs": [{"id": "tab-9", "terminals": terms}]}]}))
 elif sub == "do":
-    if args[1] == "terminal.keep" and os.environ.get("HERDR_APP_KEEP_MODE") == "error":
+    keep_mode = os.environ.get("HERDR_APP_KEEP_MODE", "")
+    if args[1] == "terminal.keep" and keep_mode == "error":
         print(json.dumps({"error": "keep failed"}))
         sys.exit(1)
+    if args[1] == "terminal.keep" and keep_mode.startswith("unregistered:"):
+        keeps = sum('"terminal.keep"' in line for line in open(os.environ["HERDR_APP_LOG"], encoding="utf-8"))
+        if keeps <= int(keep_mode.split(":")[1]):
+            print(json.dumps({"error": f'no running terminal "{args[3]}"'}))
+            sys.exit(1)
     if args[1:3] == ["pane.focus", "--pane"] and os.environ.get("HERDR_APP_RESTORE_MODE") == "fail":
         sys.stderr.write("restore failed\n")
         sys.exit(1)
@@ -860,6 +866,30 @@ assert calls(ha_log)[-1] == ["do", "pane.focus", "--pane", "p-orig"], calls(ha_l
 '
   check_py "herdr-app keep failure falls back to hc label (label $label_mode) and restores focus" "$ec" "$out" "$T/hc.log" "$T/herdr-app.log" "$label_mode"
 done
+
+out=$(herdr_app_keep_mode="unregistered:3" rta launch --spec-file "$T/specs/explore.md" --name "ha-unregistered" --cwd "$T/work" --json)
+ec=$?
+CHECK_CODE='
+ec, out, ha_log = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+assert ec == 0, f"ec={ec} out={out}"
+data = json.loads(out)
+assert data["visible"] is True and data["tab"] == "tab-9" and "layout_warning" not in data, data
+keeps = [c for c in calls(ha_log) if c[:2] == ["do", "terminal.keep"]]
+assert len(keeps) == 4, keeps
+'
+check_py "herdr-app retries terminal.keep while the new terminal is not registered yet" "$ec" "$out" "$T/herdr-app.log"
+
+out=$(herdr_app_keep_mode="unregistered:99999" hc_label_mode="ok" rta launch --spec-file "$T/specs/explore.md" --name "ha-never" --cwd "$T/work" --json)
+ec=$?
+CHECK_CODE='
+ec, out, hc_log, ha_log = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+assert ec == 0, f"ec={ec} out={out}"
+data = json.loads(out)
+assert "no running terminal" in data["layout_warning"], data
+assert calls(hc_log, "label") == [["label", "--json", "--", "t99", "herdr.space=space-alpha", "herdr.tab=tab-9"]], calls(hc_log)
+assert calls(ha_log)[-1] == ["do", "pane.focus", "--pane", "p-orig"], calls(ha_log)
+'
+check_py "herdr-app gives up retrying terminal.keep after the deadline and falls back to the hc label" "$ec" "$out" "$T/hc.log" "$T/herdr-app.log"
 
 out=$(herdr_app_restore_mode="fail" rta launch --spec-file "$T/specs/explore.md" --name "ha-restore" --cwd "$T/work" --json)
 ec=$?

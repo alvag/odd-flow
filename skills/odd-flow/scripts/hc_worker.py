@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 
 # Isolated mode omits the script directory. Always import sibling odd-flow scripts.
@@ -32,6 +33,8 @@ MAX_OVERFLOW_TABS = 16
 MAX_TAB_PANES_ENV = "ODD_FLOW_HC_MAX_TAB_PANES"
 HERDR_APP_CLI_ENV = "HERDR_APP_CLI_COMMAND"
 HERDR_APP_TIMEOUT_SECS = 5
+HERDR_APP_KEEP_RETRY_SECS = 2
+HERDR_APP_KEEP_POLL_SECS = 0.1
 GIT_TOPLEVEL_TIMEOUT_SECS = 10
 MANIFEST_KEYS = ("spec_file", "name", "role", "cwd", "report_file", "hidden")
 ORPHAN_HINT = "; check hc ls --all for an orphan terminal before retrying"
@@ -248,9 +251,18 @@ class HerdrAppPlacer:
         address = result["terminal"]
         anchor = self.stack[-1] if self.stack else self.tid
         direction = "down" if self.stack else "right"
+        deadline = time.monotonic() + HERDR_APP_KEEP_RETRY_SECS
         try:
             self._app("do", "pane.focus", "--terminal", anchor)
-            self._app("do", "terminal.keep", "--terminal", address, "--place", direction)
+            while True:
+                try:
+                    self._app("do", "terminal.keep", "--terminal", address, "--place", direction)
+                    break
+                except RuntimeError as exc:
+                    # A fresh terminal is not registered with herdr-app for a moment.
+                    if "no running terminal" not in str(exc) or time.monotonic() >= deadline:
+                        raise
+                    time.sleep(HERDR_APP_KEEP_POLL_SECS)
         except RuntimeError as exc:
             restore_warning = self._restore_focus()
             self._fallback_hc_label(result, "; ".join(filter(None, (str(exc), restore_warning))))
