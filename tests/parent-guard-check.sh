@@ -419,7 +419,7 @@ check("S6 non-string path allows", edit(7))
 check("S6 non-Git workspace uses project directory",
       edit("../code", cwd=folder / "src", CLAUDE_PROJECT_DIR=str(folder)), "deny")
 check("S6 non-Git workspace falls back to payload cwd", edit("code", cwd=folder / "src"), "deny")
-check("S7 internal resolution error allows", edit("bad\0path"))
+check("S7 NUL-byte target allows", edit("bad\0path"))
 
 check("S5 write worker first prompt stays silent in organic mode",
       prompt("worker-state-check", "# Role: write\nTask"))
