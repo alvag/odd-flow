@@ -195,9 +195,41 @@ chmod +x "$T/hc-bin/herdr-app"
 
 hc_cli="$T/hc-bin/hc"
 herdr_app_cli="$T/hc-bin/herdr-app"
+skip_multiline_argv=0
 if [[ "$platform" == win32 ]]; then
   printf '@"%s" "%s" %%*\r\n' "$(cygpath -w "$(command -v sh)")" "$(cygpath -w "$T/hc-bin/hc")" >"$T/hc-bin/hc.cmd"
   hc_cli=$(cygpath -w "$T/hc-bin/hc.cmd")
+  # A .cmd shim truncates argv at the first newline, so the multi-line worker prompt needs a real exe.
+  csc="$(cygpath -u "${WINDIR:-C:\\Windows}")/Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+  if [[ -x "$csc" ]]; then
+    cat >"$T/hc-launcher.cs" <<'CS'
+using System; using System.Diagnostics; using System.Linq; using System.Text;
+class L {
+  static string Q(string a) {
+    var s = new StringBuilder("\""); int b = 0;
+    foreach (char c in a) {
+      if (c == '\\') { b++; continue; }
+      if (c == '"') s.Append('\\', b * 2 + 1).Append('"'); else s.Append('\\', b).Append(c);
+      b = 0;
+    }
+    return s.Append('\\', b * 2).Append('"').ToString();
+  }
+  static int Main(string[] a) {
+    var p = Process.Start(new ProcessStartInfo(@"@SH@", string.Join(" ", new[] { @"@HC@" }.Concat(a).Select(Q))) { UseShellExecute = false });
+    p.WaitForExit();
+    return p.ExitCode;
+  }
+}
+CS
+    cs=$(<"$T/hc-launcher.cs")
+    cs=${cs//@SH@/"$(cygpath -w "$(command -v sh)")"}
+    cs=${cs//@HC@/"$(cygpath -w "$T/hc-bin/hc")"}
+    printf '%s\n' "$cs" >"$T/hc-launcher.cs"
+    if "$csc" -nologo -out:"$(cygpath -w "$T/hc-bin/hc.exe")" "$(cygpath -w "$T/hc-launcher.cs")" >/dev/null; then
+      hc_cli=$(cygpath -w "$T/hc-bin/hc.exe")
+    fi
+  fi
+  [[ "$hc_cli" == *.exe ]] || skip_multiline_argv=1
   printf '@"%s" "%s" %%*\r\n' "$(cygpath -w "$(command -v sh)")" "$(cygpath -w "$T/hc-bin/herdr-app")" >"$T/hc-bin/herdr-app.cmd"
   herdr_app_cli=$(cygpath -w "$T/hc-bin/herdr-app.cmd")
 fi
@@ -332,11 +364,15 @@ assert os.path.abspath(spec_path) in prompt and rf in prompt, prompt
 assert "status: interaction_required" in prompt and "question:" in prompt and "interactive ask tools" in prompt, prompt
 assert data["argv"] == child_part, (data["argv"], child_part)
 '
-check_py "launch antigravity: JSON contract, hc run argv with labels, report file and prompt" "$ec" "$out" "$T/hc.log" "$T/specs/explore.md" "$T/work" "$T/tmp"
+if ((skip_multiline_argv)); then
+  echo "SKIP launch antigravity JSON contract: csc.exe is missing, so the mock hc cannot pass a multi-line prompt"
+else
+  check_py "launch antigravity: JSON contract, hc run argv with labels, report file and prompt" "$ec" "$out" "$T/hc.log" "$T/specs/explore.md" "$T/work" "$T/tmp"
+fi
 
 # Launch: child argv per agent and profile
 while IFS='|' read -r label spec extra profile want_argv want_role; do
-  want_argv="${want_argv//@SETTINGS@/$SETTINGS}"
+  want_argv=$(python3 -I -c 'import json, sys; print(json.dumps([sys.argv[2] if a == "@SETTINGS@" else a for a in json.loads(sys.argv[1])]))' "$want_argv" "$SETTINGS")
   out=$(override_profile="$profile" rt launch --spec-file "$T/specs/$spec.md" $extra --name "ag-$label" --cwd "$T/work" --json)
   ec=$?
   CHECK_CODE='
@@ -348,6 +384,10 @@ if want_role:
     assert child_part[-1].splitlines()[0] == want_role, child_part[-1]
     assert "status: interaction_required" in child_part[-1] and "interactive ask tools" in child_part[-1]
 '
+  if ((skip_multiline_argv)) && [[ -n "$want_role" ]]; then
+    echo "SKIP launch $label builds the agent argv: csc.exe is missing, so the mock hc cannot pass a multi-line prompt"
+    continue
+  fi
   check_py "launch $label builds the agent argv" "$ec" "$out" "$T/hc.log" "$want_argv" "$want_role"
 done <<'CASES'
 claude-writer|write-valid||test|["claude","--model","claude-opus-5-5","--effort","high","--settings","@SETTINGS@"]|# Role: write
@@ -731,7 +771,7 @@ mkdir -p "$T/bad-git-bin"
 printf '#!/bin/sh\necho "simulated git failure" >&2\nexit 1\n' >"$T/bad-git-bin/git"
 chmod +x "$T/bad-git-bin/git"
 if [[ "$platform" == win32 ]]; then
-  printf '@echo simulated git failure 1>&2\r\n@exit /b 1\r\n' >"$T/bad-git-bin/git.cmd"
+  cp "$(type -P false)" "$T/bad-git-bin/git.exe"
 fi
 
 out=$(rt batch --manifest "$T/manifests/same-repo-subdirs.json" --json)
@@ -945,6 +985,19 @@ assert any(c[:2] == ["do", "terminal.keep"] for c in calls(ha_log)), calls(ha_lo
 '
 check_py "unset HERDR_APP_CLI_COMMAND discovers herdr-app on PATH" "$ec" "$out" "$T/herdr-app.log"
 
+if [[ "$platform" == win32 ]]; then
+  CHECK_CODE='
+sys.path.insert(0, os.path.dirname(sys.argv[3]))
+import hc_worker
+path = "C:\\Users\\x\\herdr-app.cmd"
+os.environ["HERDR_APP_CLI_COMMAND"] = path
+assert hc_worker.herdr_app_command() == [path], hc_worker.herdr_app_command()
+os.environ["HERDR_APP_CLI_COMMAND"] = "  "
+assert hc_worker.herdr_app_command() is None
+'
+  check_py "HERDR_APP_CLI_COMMAND keeps the backslashes of a Windows path" 0 "" "$(cygpath -w "$W")"
+fi
+
 # hc-dispatch.md and escalation.md documentation contract
 HC_DOC="$ROOT/skills/odd-flow/references/hc-dispatch.md"
 ESC_DOC="$ROOT/skills/odd-flow/references/escalation.md"
@@ -969,7 +1022,7 @@ required = {
         "blocked (auth)", "google-antigravity/antigravity-cli#2227", "Never escalate it",
         "one wait per tool call", "reason: \"message\"", "turn == 0", "hc read <terminal> --lines 100", "worker_done",
         "hc_worker.py release", "--no-daemon", "bypass the terminal sandbox",
-        "Remote `--on` and Windows `hc` workers are not covered here",
+        "Remote `--on` workers are not covered here",
         "hc_worker.py batch", "--manifest", "disjoint writer", "Git repo root", "hc wait --children any --json", "children",
         "report_file", "git diff --name-only", "union", "after the batch completes",
         "after T#", "## Tasks", "Route", "done", "blocked (depends on T#)",
@@ -998,7 +1051,7 @@ required = {
 for where, (text, needles) in required.items():
     for needle in needles:
         assert needle in text, f"missing in {where}: {needle}"
-for stale in ("and `orca_chat` are null", "single sequential worker"):
+for stale in ("and `orca_chat` are null", "single sequential worker", "Windows `hc` workers are not covered"):
     assert stale not in doc, f"stale text still present: {stale}"
 assert "In Orca," in esc and "hc-dispatch.md" in esc, "escalation.md missing Orca scope + hc-dispatch.md pointer"
 assert len(esc.split()) <= 552, f"escalation.md exceeds 552 word cap: {len(esc.split())}"

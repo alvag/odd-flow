@@ -21,7 +21,7 @@ Run `hc wait <terminal> --json` or `hc wait --children any --json` — **one wai
 
 - `reason: "timeout"` (180s): check `report_file` or `hc read <terminal> --lines 40`; re-wait on screen/turn/report progress. After 2 consecutive 180s `timeout` check-ins without progress: `hc read`, stop once with `hc interrupt <terminal>`, and apply [delegation.md](delegation.md#correction-bounds) correction bounds.
 - `reason: "message"`: end only the shell tool call — **never end your turn idle while workers remain active** (unless waiting on the person); handle the delivered message, check outstanding `report_file`s and live children with `hc get <terminal> --json`, and immediately start a fresh `hc wait` if any worker remains active.
-- `status: "idle"` or `status: null` at `turn == 0` right after launch: inspect briefly and re-wait once started.
+- `status: "idle"` or `status: null` at `turn == 0` right after launch: check `report_file` first (complete means done); then inspect briefly and re-wait once started.
 - `status: "blocked"`, `"error"`, or `reason: "exit"`: `hc read <terminal> --lines 80`; see [Blocked prompts and questions](#blocked-prompts-and-questions) and [escalation.md](escalation.md) (user decisions to person only).
 
 ## Blocked prompts and questions
@@ -49,6 +49,6 @@ Run `python3 <skill-dir>/scripts/hc_worker.py release <terminal> --json` (resolv
 
 - Codex: `--no-daemon`.
 - macOS Antigravity parent: bypass the terminal sandbox for `hc_worker.py`/`hc`.
-- Remote `--on` and Windows `hc` workers are not covered here.
+- Remote `--on` workers are not covered here.
 - Visible-pane race: `hc keys` targets the terminal, not a prompt ID (residual race in visible pane).
 - Focus flash: `herdr-app` right-then-down placement briefly shifts active-tab focus before restoring.
