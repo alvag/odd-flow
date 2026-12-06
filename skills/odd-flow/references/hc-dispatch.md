@@ -43,7 +43,7 @@ Run `hc wait <terminal> --json` or `hc wait --children any --json` — **one wai
 
 ## Release and cleanup
 
-Run `python3 <skill-dir>/scripts/hc_worker.py release <terminal> --json` (resolves address, refuses non-children) to kill and remove that child. Never stop/restart `hc` core and never kill or remove non-children. After failed/timed-out `launch`/`batch` (`launched` JSON) or interrupted `release`, check `hc ls --all` (`parent` == `$HC_TERMINAL_ID`) and release via `hc_worker.py release <address>` before retrying.
+Run `python3 <skill-dir>/scripts/hc_worker.py release <terminal> --json` (resolves address) to kill and remove it. Never stop/restart `hc` core and never kill or remove non-children. After failed/timed-out `launch`/`batch` or interrupted `release`, check `hc ls --all` for `parent` == `$HC_TERMINAL_ID` and its name or launched address, then `hc_worker.py release <address>` before retrying.
 
 ## Limits
 
