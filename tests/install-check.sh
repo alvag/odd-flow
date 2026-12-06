@@ -196,7 +196,9 @@ if case in ("orca-catalog", "orca-duplicate", "orca-commit-diff"):
         ], report
 elif case in ("sync", "antigravity-drift"):
     legacy_report = {key: value for key, value in report.items()
-                     if key not in ("session_state", "init_blocks")}
+                     if key not in ("session_state", "init_blocks", "hc", "herdr_app")}
+    assert report.get("hc") == {"status": "not installed"}, report
+    assert report.get("herdr_app") == {"status": "not installed"}, report
     assert report.get("init_blocks") == {
         "expected_mode": "organic", "mode_source": "default",
         "runtimes": [{"runtime": runtime, "status": "not installed"}
@@ -292,6 +294,8 @@ elif case == "unreadable":
     assert rows["codex"]["status"] == "files differ"
 else:
     assert all(row["status"] == "not installed" for row in rows.values()), rows
+    assert report.get("hc") == {"status": "not installed"}, report
+    assert report.get("herdr_app") == {"status": "not installed"}, report
     assert report.get("session_state") == {
         "session_bindings": 0, "prompt_sessions": 0, "session_modes": 0,
     }, report
@@ -491,6 +495,7 @@ grep -Fx "Antigravity: in sync [$shown_agy] (odd-flow $version)" out
 grep -Fx "ODD Flow Orca plugin [local.odd-flow-profiles]: in sync (ODD Flow Orca plugin $ORCA_VERSION; Orca status: running; source: folder)" out
 grep -F 'ignored' out
 grep -Fx 'Session state: 2 session binding(s), 1 prompt-hook record(s), 3 mode-notice record(s)' out
+grep -Fx 'hc: not installed; herdr-app: not installed' out
 diff -r "$scratch/before" "$HOME"
 
 printf '\n' >> "$agy/hooks.json"
@@ -1029,6 +1034,269 @@ assert blocks["expected_mode"] == "full-delegation", blocks
 assert blocks["mode_source"] == "profile p_full", blocks
 assert report["warnings"] == [], report
 PY
+
+# Probe hc and herdr-app from PATH with read-only checks.
+hc_bin="$scratch/hc-bin"
+mkdir -p "$hc_bin"
+export HC_LOG="$scratch/hc.log" HERDR_LOG="$scratch/herdr.log"
+cat > "$hc_bin/hc" <<'SH'
+#!/bin/bash
+printf '%s\n' "$*" >> "$HC_LOG"
+case "$*" in
+    --version)
+        if [ -n "${HC_VERSION_STDERR:-}" ]; then
+            printf '%s\n' "$HC_VERSION_STDERR" >&2
+        fi
+        if [ -n "${HC_VERSION_OUT:-}" ]; then
+            printf '%s\n' "$HC_VERSION_OUT"
+        fi
+        exit "${HC_VERSION_EXIT:-0}"
+        ;;
+    "server status --json")
+        if [ -n "${HC_CORE_STDERR:-}" ]; then
+            printf '%s\n' "$HC_CORE_STDERR" >&2
+        fi
+        if [ -n "${HC_CORE_OUT:-}" ]; then
+            printf '%s\n' "$HC_CORE_OUT"
+        fi
+        exit "${HC_CORE_EXIT:-0}"
+        ;;
+    *)
+        exit 99
+        ;;
+esac
+SH
+cat > "$hc_bin/herdr-app" <<'SH'
+#!/bin/bash
+printf '%s\n' "$*" >> "$HERDR_LOG"
+case "$*" in
+    --version)
+        if [ -n "${HERDR_VERSION_STDERR:-}" ]; then
+            printf '%s\n' "$HERDR_VERSION_STDERR" >&2
+        fi
+        if [ -n "${HERDR_VERSION_OUT:-}" ]; then
+            printf '%s\n' "$HERDR_VERSION_OUT"
+        fi
+        exit "${HERDR_VERSION_EXIT:-0}"
+        ;;
+    *)
+        exit 99
+        ;;
+esac
+SH
+chmod +x "$hc_bin/hc" "$hc_bin/herdr-app"
+if [[ -n "$windows" ]]; then
+    for cli in hc herdr-app; do
+        printf '@"%s" "%s" %%*\r\n' "$(native "$(command -v sh)")" "$(native "$hc_bin/$cli")" > "$hc_bin/$cli.cmd"
+    done
+fi
+
+set_home "$scratch/hc-home"
+mkdir -p "$HOME"
+# Env overrides must not be honored when probing hc or herdr-app.
+HC_CLI_COMMAND="$hc_bin/hc" HERDR_APP_CLI_COMMAND="$hc_bin/herdr-app" check hc-env-ignored 0 --json
+"$python" -I - <<'PY'
+import json
+from pathlib import Path
+
+assert not Path("err").read_text()
+report = json.loads(Path("out").read_text())
+assert report["hc"] == {"status": "not installed"}, report
+assert report["herdr_app"] == {"status": "not installed"}, report
+PY
+
+saved_bin=$bin
+bin=$hc_bin
+: > "$HC_LOG"
+: > "$HERDR_LOG"
+export HC_VERSION_OUT="hc 0.1.23" HERDR_VERSION_OUT="herdr-app 0.1.20"
+export HC_CORE_OUT='{"pid":1234}' HC_CORE_EXIT=0
+check hc-installed 0 --json
+"$python" -I - "${windows:-}" "$HC_LOG" "$HERDR_LOG" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+is_windows, hc_log, herdr_log = sys.argv[1:]
+assert not Path("err").read_text()
+report = json.loads(Path("out").read_text())
+assert {row["runtime"] for row in report["installs"]} == {"claude", "codex", "antigravity", "orca"}, report
+assert report["herdr_app"] == {"status": "installed", "version": "0.1.20"}, report
+herdr_calls = Path(herdr_log).read_text().splitlines()
+assert herdr_calls == ["--version"], herdr_calls
+hc_calls = Path(hc_log).read_text().splitlines()
+if is_windows:
+    assert report["hc"] == {"status": "installed", "version": "0.1.23", "core": "running"}, report
+    assert hc_calls == ["--version", "server status --json"], hc_calls
+else:
+    assert report["hc"] == {
+        "status": "installed",
+        "version": "0.1.23",
+        "core": "unknown",
+        "core_reason": "not checked on this platform",
+    }, report
+    assert hc_calls == ["--version"], hc_calls
+PY
+
+: > "$HC_LOG"
+: > "$HERDR_LOG"
+check human-hc-installed 0
+if [[ -n "$windows" ]]; then
+    grep -Fx 'hc: 0.1.23 (core: running); herdr-app: 0.1.20' out
+    HC_CORE_OUT='' HC_CORE_EXIT=1 check hc-win-stopped 0 --json
+    "$python" -I - <<'PY'
+import json
+from pathlib import Path
+report = json.loads(Path("out").read_text())
+assert report["hc"] == {"status": "installed", "version": "0.1.23", "core": "stopped"}, report
+PY
+    HC_CORE_OUT='' HC_CORE_EXIT=1 check human-hc-win-stopped 0
+    grep -Fx 'hc: 0.1.23 (core: stopped); herdr-app: 0.1.20' out
+    HC_CORE_OUT='not-json' HC_CORE_EXIT=0 check hc-win-unknown 0 --json
+    "$python" -I - <<'PY'
+import json
+from pathlib import Path
+report = json.loads(Path("out").read_text())
+assert report["hc"]["status"] == "installed", report
+assert report["hc"]["core"] == "unknown", report
+assert report["hc"].get("core_reason"), report
+PY
+else
+    grep -Fx 'hc: 0.1.23 (core: not checked); herdr-app: 0.1.20' out
+    test "$(cat "$HC_LOG")" = "--version"
+fi
+
+: > "$HC_LOG"
+: > "$HERDR_LOG"
+HC_VERSION_OUT="garbage output" HC_VERSION_STDERR="hc-secret" HC_VERSION_EXIT=1 \
+HERDR_VERSION_OUT="herdr-app 01.2.3" HERDR_VERSION_STDERR="herdr-secret" HERDR_VERSION_EXIT=0 \
+check hc-unreadable 0 --json
+"$python" -I - "${windows:-}" "$HC_LOG" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+is_windows, hc_log = sys.argv[1:]
+raw = Path("out").read_text()
+assert not Path("err").read_text()
+assert "hc-secret" not in raw and "herdr-secret" not in raw, raw
+report = json.loads(raw)
+assert report["hc"]["status"] == "unreadable" and report["hc"]["reason"], report
+assert "version" not in report["hc"] and "core" not in report["hc"], report
+assert report["herdr_app"]["status"] == "unreadable" and report["herdr_app"]["reason"], report
+assert "version" not in report["herdr_app"], report
+if not is_windows:
+    assert Path(hc_log).read_text().splitlines() == ["--version"], Path(hc_log).read_text()
+PY
+
+HC_VERSION_OUT="garbage output" HC_VERSION_STDERR="hc-secret" HC_VERSION_EXIT=1 \
+HERDR_VERSION_OUT="herdr-app 01.2.3" HERDR_VERSION_STDERR="herdr-secret" HERDR_VERSION_EXIT=0 \
+check human-hc-unreadable 0
+grep -E '^hc: unreadable \([^)]+\); herdr-app: unreadable \([^)]+\)$' out
+refute_output 'hc-secret|herdr-secret'
+
+# Focused Python unit test for Windows core-status probing (os.name == "nt").
+PATH="$hc_bin" "$python" -I - "$root/skills/odd-flow/scripts/install_check.py" "$HC_LOG" "$root" <<'PY'
+import contextlib
+import io
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+from unittest.mock import patch
+
+script, hc_log, root_path = sys.argv[1:]
+hc_log_path = Path(hc_log)
+root_dir = Path(root_path)
+ns = runpy.run_path(script)
+check_hc = ns["check_hc"]
+check_herdr_app = ns["check_herdr_app"]
+print_report = ns["print_report"]
+
+def base_report(hc_state, herdr_state):
+    return {
+        "schema": ns["SCHEMA"],
+        "installs": [{"runtime": r, "status": "not installed"} for r in ("claude", "codex", "antigravity", "orca")],
+        "warnings": [],
+        "session_state": {"session_bindings": 0, "prompt_sessions": 0, "session_modes": 0},
+        "init_blocks": {
+            "expected_mode": "organic",
+            "mode_source": "default",
+            "runtimes": [{"runtime": r, "status": "not installed"} for r in ("claude", "codex", "antigravity")],
+        },
+        "hc": hc_state,
+        "herdr_app": herdr_state,
+    }
+
+def render(hc_state, herdr_state):
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        print_report(base_report(hc_state, herdr_state), root_dir)
+    return buf.getvalue().splitlines()
+
+with patch.object(os, "name", "nt"):
+    for payload in ('{"running":true}', '{"pid":42}', '{"core":"ok"}', '{"version":"0.1.23"}'):
+        hc_log_path.write_text("")
+        with patch.dict(os.environ, {"HC_VERSION_OUT": "hc 0.1.23", "HC_CORE_OUT": payload, "HC_CORE_EXIT": "0"}):
+            res = check_hc()
+        assert res == {"status": "installed", "version": "0.1.23", "core": "running"}, (payload, res)
+        assert hc_log_path.read_text().splitlines() == ["--version", "server status --json"], hc_log_path.read_text()
+        lines = render(res, {"status": "not installed"})
+        assert "hc: 0.1.23 (core: running); herdr-app: not installed" in lines, lines
+
+    for payload, code in (('{"running":false}', "0"), ("", "1")):
+        with patch.dict(os.environ, {"HC_VERSION_OUT": "hc 0.1.23", "HC_CORE_OUT": payload, "HC_CORE_EXIT": code}):
+            res = check_hc()
+        assert res == {"status": "installed", "version": "0.1.23", "core": "stopped"}, (payload, code, res)
+        lines = render(res, {"status": "installed", "version": "0.1.20"})
+        assert "hc: 0.1.23 (core: stopped); herdr-app: 0.1.20" in lines, lines
+
+    for payload in ("{}", "not-json"):
+        with patch.dict(os.environ, {"HC_VERSION_OUT": "hc 0.1.23", "HC_CORE_OUT": payload, "HC_CORE_EXIT": "0"}):
+            res = check_hc()
+        assert res["status"] == "installed" and res["core"] == "unknown" and res.get("core_reason"), (payload, res)
+        lines = render(res, {"status": "not installed"})
+        assert f'hc: 0.1.23 (core: unknown, {res["core_reason"]}); herdr-app: not installed' in lines, lines
+
+    orig_run = subprocess.run
+
+    def core_timeout(cmd, *args, **kwargs):
+        if cmd[1:] == ["server", "status", "--json"]:
+            assert kwargs.get("timeout") == 5, (cmd, kwargs)
+            raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
+        return orig_run(cmd, *args, **kwargs)
+
+    with patch.dict(os.environ, {"HC_VERSION_OUT": "hc 0.1.23"}):
+        with patch("subprocess.run", side_effect=core_timeout):
+            res = check_hc()
+    assert res["status"] == "installed" and res["core"] == "unknown" and "timed out" in res.get("core_reason", ""), res
+
+    def core_oserror(cmd, *args, **kwargs):
+        if cmd[1:] == ["server", "status", "--json"]:
+            raise OSError("boom")
+        return orig_run(cmd, *args, **kwargs)
+
+    with patch.dict(os.environ, {"HC_VERSION_OUT": "hc 0.1.23"}):
+        with patch("subprocess.run", side_effect=core_oserror):
+            res = check_hc()
+    assert res["status"] == "installed" and res["core"] == "unknown" and res.get("core_reason"), res
+
+    def version_timeout(cmd, *args, **kwargs):
+        assert kwargs.get("timeout") == 5, (cmd, kwargs)
+        raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
+
+    hc_log_path.write_text("")
+    with patch("subprocess.run", side_effect=version_timeout):
+        hc_res = check_hc()
+        herdr_res = check_herdr_app()
+    assert hc_res["status"] == "unreadable" and "timed out" in hc_res["reason"], hc_res
+    assert herdr_res["status"] == "unreadable" and "timed out" in herdr_res["reason"], herdr_res
+    assert hc_log_path.read_text() == ""
+PY
+bin=$saved_bin
+unset HC_VERSION_OUT HC_VERSION_STDERR HC_VERSION_EXIT HC_CORE_OUT HC_CORE_STDERR HC_CORE_EXIT \
+    HERDR_VERSION_OUT HERDR_VERSION_STDERR HERDR_VERSION_EXIT HC_LOG HERDR_LOG
 
 check usage 2 --unknown
 test ! -s out
