@@ -149,7 +149,11 @@ def hc_ls(hc_cmd, *label_filters):
 def herdr_app_command():
     """Command argv prefix for herdr-app, or None when disabled or missing."""
     if HERDR_APP_CLI_ENV in os.environ:
-        return shlex.split(os.environ[HERDR_APP_CLI_ENV]) or None
+        value = os.environ[HERDR_APP_CLI_ENV]
+        # POSIX splitting would eat the backslashes of a Windows path.
+        if os.name == "nt":
+            return [value.strip()] if value.strip() else None
+        return shlex.split(value) or None
     found = shutil.which("herdr-app")
     return [found] if found else None
 

@@ -335,8 +335,9 @@ assert data["argv"] == child_part, (data["argv"], child_part)
 check_py "launch antigravity: JSON contract, hc run argv with labels, report file and prompt" "$ec" "$out" "$T/hc.log" "$T/specs/explore.md" "$T/work" "$T/tmp"
 
 # Launch: child argv per agent and profile
+settings_json=$(python3 -I -c 'import json, sys; sys.stdout.write(json.dumps(sys.argv[1])[1:-1])' "$SETTINGS")
 while IFS='|' read -r label spec extra profile want_argv want_role; do
-  want_argv="${want_argv//@SETTINGS@/$SETTINGS}"
+  want_argv="${want_argv//@SETTINGS@/"$settings_json"}"
   out=$(override_profile="$profile" rt launch --spec-file "$T/specs/$spec.md" $extra --name "ag-$label" --cwd "$T/work" --json)
   ec=$?
   CHECK_CODE='
@@ -731,7 +732,7 @@ mkdir -p "$T/bad-git-bin"
 printf '#!/bin/sh\necho "simulated git failure" >&2\nexit 1\n' >"$T/bad-git-bin/git"
 chmod +x "$T/bad-git-bin/git"
 if [[ "$platform" == win32 ]]; then
-  printf '@echo simulated git failure 1>&2\r\n@exit /b 1\r\n' >"$T/bad-git-bin/git.cmd"
+  cp "$(type -P false)" "$T/bad-git-bin/git.exe"
 fi
 
 out=$(rt batch --manifest "$T/manifests/same-repo-subdirs.json" --json)
@@ -944,6 +945,19 @@ assert ec == 0, f"ec={ec} out={out}"
 assert any(c[:2] == ["do", "terminal.keep"] for c in calls(ha_log)), calls(ha_log)
 '
 check_py "unset HERDR_APP_CLI_COMMAND discovers herdr-app on PATH" "$ec" "$out" "$T/herdr-app.log"
+
+if [[ "$platform" == win32 ]]; then
+  CHECK_CODE='
+sys.path.insert(0, os.path.dirname(sys.argv[3]))
+import hc_worker
+path = "C:\\Users\\x\\herdr-app.cmd"
+os.environ["HERDR_APP_CLI_COMMAND"] = path
+assert hc_worker.herdr_app_command() == [path], hc_worker.herdr_app_command()
+os.environ["HERDR_APP_CLI_COMMAND"] = "  "
+assert hc_worker.herdr_app_command() is None
+'
+  check_py "HERDR_APP_CLI_COMMAND keeps the backslashes of a Windows path" 0 "" "$(cygpath -w "$W")"
+fi
 
 # hc-dispatch.md and escalation.md documentation contract
 HC_DOC="$ROOT/skills/odd-flow/references/hc-dispatch.md"
