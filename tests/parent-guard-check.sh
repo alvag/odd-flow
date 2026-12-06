@@ -420,16 +420,20 @@ check("S6 non-Git workspace uses project directory",
       edit("../code", cwd=folder / "src", CLAUDE_PROJECT_DIR=str(folder)), "deny")
 check("S6 non-Git workspace falls back to payload cwd", edit("code", cwd=folder / "src"), "deny")
 check("S7 NUL-byte target allows", edit("bad\0path"))
+resolve_witness = scratch / "s7-resolve-raised.log"
+assert not resolve_witness.exists(), f"unexpected witness file: {resolve_witness}"
 resolve_failure_fixture = """
 import pathlib, runpy, sys
 from unittest.mock import patch
 
-script, marker = sys.argv[1:]
+script, marker, witness = sys.argv[1:]
 real_resolve = pathlib.Path.resolve
 
 
 def failing_resolve(self, *args, **kwargs):
     if self.name == marker:
+        with open(witness, "a", encoding="utf-8") as handle:
+            handle.write(f"{self}\\n")
         raise OSError("simulated resolution error")
     return real_resolve(self, *args, **kwargs)
 
@@ -439,13 +443,20 @@ with patch.object(pathlib.Path, "resolve", failing_resolve):
 """
 check("S7 internal resolution error allows", subprocess.run(
     [sys.executable, "-I", "-c", resolve_failure_fixture,
-     str(root / "scripts/pre-tool-use.py"), "boom-resolve.py"],
+     str(root / "scripts/pre-tool-use.py"), "boom-resolve.py", str(resolve_witness)],
     cwd=scratch, env=env | full, capture_output=True, text=True, timeout=12,
     input=json.dumps({
         "tool_name": "Edit", "tool_input": {"file_path": "boom-resolve.py"},
         "session_id": "parent", "cwd": str(workspace / "src"), "agent_id": "",
     }),
 ))
+expected_resolve_target = str(workspace / "src" / "boom-resolve.py")
+witness_lines = resolve_witness.read_text(encoding="utf-8").splitlines() if resolve_witness.is_file() else None
+if witness_lines == [expected_resolve_target]:
+    print("PASS S7 internal resolution error called patched Path.resolve")
+else:
+    failed += 1
+    print(f"FAIL S7 internal resolution error witness: expected {[expected_resolve_target]!r}, got {witness_lines!r}")
 
 check("S5 write worker first prompt stays silent in organic mode",
       prompt("worker-state-check", "# Role: write\nTask"))

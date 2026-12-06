@@ -304,6 +304,57 @@ class PreToolUseCheck(unittest.TestCase):
         self.check("write_file", {"Path": "code.py"}, "deny", "bounded writer",
                    conversation=root_id, hook_env=full_env, rootConversationId=root_id, agent_id="child")
 
+    def test_nul_byte_target_allows_before_path_resolution(self):
+        fixture = scratch / "win-resolve-fixture.py"
+        fixture.write_text(
+            "import json, os, pathlib, runpy, sys\n"
+            "from unittest.mock import patch\n\n"
+            "script, log_path = sys.argv[1:]\n"
+            "sys.argv[1:] = ['--runtime', 'antigravity']\n"
+            "real_resolve = pathlib.Path.resolve\n"
+            "calls = []\n\n"
+            "def win_resolve(self, *args, **kwargs):\n"
+            "    calls.append(str(self))\n"
+            "    if '\\0' in str(self):\n"
+            "        return pathlib.Path(os.path.abspath(self))\n"
+            "    return real_resolve(self, *args, **kwargs)\n\n"
+            "try:\n"
+            "    with patch.object(pathlib.Path, 'resolve', win_resolve):\n"
+            "        runpy.run_path(script, run_name='__main__')\n"
+            "finally:\n"
+            "    pathlib.Path(log_path).write_text(json.dumps(calls), encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        for tool, field in (("write_file", "Path"), ("replace_file_content", "TargetFile")):
+            with self.subTest(unpatched=tool):
+                self.check(tool, {field: "bad\0path"})
+            with self.subTest(windows_semantics=tool):
+                resolve_log = scratch / f"resolve-{tool}.json"
+                if resolve_log.exists():
+                    resolve_log.unlink()
+                payload = {
+                    "toolCall": {"id": "call-1", "name": tool, "args": {field: "bad\0path"}},
+                    "conversationId": "parent",
+                    "cwd": str(workspace / "src"),
+                    "workspacePaths": [str(workspace)],
+                    "hookEventName": "PreToolUse",
+                }
+                result = subprocess.run(
+                    [sys.executable, "-I", str(fixture), str(root / "scripts/pre-tool-use.py"), str(resolve_log)],
+                    input=json.dumps(payload),
+                    cwd=root,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual((result.returncode, result.stderr), (0, ""), result)
+                output = json.loads(result.stdout)
+                self.assertEqual(output, {"decision": "allow"})
+                calls = json.loads(resolve_log.read_text(encoding="utf-8"))
+                self.assertTrue(any("\0" not in call for call in calls), calls)
+                self.assertEqual([call for call in calls if "\0" in call], [])
+
 
 unittest.main(verbosity=2)
 PY

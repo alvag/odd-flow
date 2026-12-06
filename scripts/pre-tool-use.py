@@ -565,7 +565,7 @@ def antigravity_edit_decision(payload, args):
         if prompt_hook.mode_state(conversation).get("mode") != "full-delegation":
             return None, None
         target = next((args[f] for f in ("Path", "TargetFile") if isinstance(args.get(f), str) and args[f]), None)
-        if target is None:
+        if target is None or "\0" in target:
             return None, None
         cwd, workspaces = edit_location(payload)
         target_path = edit_target(cwd, target)
