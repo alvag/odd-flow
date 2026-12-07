@@ -22,16 +22,13 @@ Checked with Claude Code 2.1.332 on macOS, in headless runs with scripted tool c
 
 ### What odd-flow applies at launch
 
-Split and tab workers receive the bundled [`claude-worker-settings.json`](../skills/odd-flow/scripts/claude-worker-settings.json) through `--settings`. Besides disabling the Engram plugin, it:
-
-- allows the six lifecycle commands, one rule each: `Bash(orca orchestration brief *)`, `Bash(orca orchestration send *)`, `Bash(orca orchestration check *)`, `Bash(orca orchestration ask *)`, `Bash(orca orchestration reply *)` and `Bash(orca orchestration task-update *)`;
-- asks before `Bash(git push *)`.
+Claude split and tab workers (`pane.py`) and terminal-backed `worker-start --agent claude` launches that the ODD Flow Orca plugin hooks (`agent.launch.before`) receive the bundled [`claude-worker-settings.json`](../skills/odd-flow/scripts/claude-worker-settings.json) through `--settings`. That file disables the Engram plugin, allows the Orca lifecycle commands it lists, and asks before `git push`.
 
 The rules match commands that start with `orca`; in probes, an absolute path to `orca`, a chained command, `$( )` and a redirect outside the workspace still needed approval.
 
 odd-flow sets no permission mode, because a mode passed at launch overrides a stricter mode you chose. Your own `deny` and `ask` rules still win over `--settings`.
 
-The `worker-start --agent claude` path without a terminal handle and the [project-folder launch without Git](../skills/odd-flow/references/no-git-folders.md#project-folders-without-git) do not pass `--settings`, so those workers get neither rule.
+Structured chat workers, launches without that plugin, and the [project-folder launch without Git](../skills/odd-flow/references/no-git-folders.md#project-folders-without-git) do not pass `--settings`, so those workers get neither rule.
 
 ### What you may set
 
