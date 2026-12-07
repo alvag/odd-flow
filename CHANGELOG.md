@@ -17,6 +17,8 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 - The suggested Antigravity lifecycle allow rules now include `brief`, and `task-update` on Windows (#257). `docs/permission-prompts.md` points at `claude-worker-settings.json` instead of listing its rules and names which launches get `--settings`, and `tests/orca-plugin-docs-check.sh` fails on a carriage return in either settings copy (#258).
 
+- Documented the personal-account `agy` 1.5.25 probe method (`--mode plan` and `--mode accept-edits`, since headless Auto mode approves commands without rules) and verified the macOS/Linux lifecycle allow rule `"command(regex:orca orchestration (brief|send|check|ask|reply|task-update))"` across all six verbs including `BypassSandbox: true` in `docs/permission-prompts.md`, `skills/odd-flow/references/orca-antigravity.md`, and `tests/agy-permission-rules-check.sh` (#262). The Windows rule still awaits Windows probing with `brief` and `task-update`.
+
 ### Changed
 
 - Added five coding and continuity rules to the core blocks and role prompts while keeping instruction word counts within base budgets (#260): keep workflow identifiers out of code, comments and test names (`skills/odd-flow/assets/roles/write.md`, `skills/odd-flow/assets/roles/review.md`); forbid adding `eslint-disable`, `ts-ignore`, `ts-expect-error` or equivalent suppressions unless requested (`write.md`); preserve and update useful comments when refactoring (`write.md`); treat unanswered questions as non-consent (`skills/odd-flow/assets/core-block.md`, `skills/odd-flow/assets/core-block-full-delegation.md`); and trace dependency -> service -> method -> invocation before calling code dead (`review.md`).

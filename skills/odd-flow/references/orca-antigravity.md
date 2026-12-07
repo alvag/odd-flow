@@ -26,7 +26,7 @@ macOS/Linux:
 "command(regex:orca orchestration (brief|send|check|ask|reply|task-update))"
 ```
 
-Do not shorten it to the bare `orca orchestration` prefix: that older rule also allowed `orca orchestration dispatch` and redirects such as `check > file`. An API-key account checks sandbox bypass as `unsandboxed(...)`, so it needs `unsandboxed(regex:...)`; `command(...)` for personal accounts follows Antigravity's documentation and is not verified.
+Do not shorten it to bare `orca orchestration`: that allowed `orca orchestration dispatch` and redirects (`check > file`). `command(regex:...)` is verified on a personal account (`agy` 1.5.25, macOS) for all six verbs, including sandbox bypass; API-key accounts check sandbox bypass as `unsandboxed(...)`, so use `unsandboxed(regex:...)` there.
 
 Windows (keep the doubled backslashes in JSON):
 
