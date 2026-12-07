@@ -39,39 +39,39 @@ Start a parallel batch in one shell command per `orchestration`'s `references/pa
 
 ## When Orca wakes you
 
-For every `ORCA orchestration send` and `ORCA orchestration reply` message body, even one line, write the body with the file tool (never heredocs) to a scratch file in the OS temp directory outside the repository (`$TMPDIR` or `/tmp` on macOS/Linux, `%TEMP%` on Windows) and pass its literal path with `--body-file` instead of `--body`; never put report or question text in `--body` (double-quoted backticks execute and break permission rules). Keep every inline argument of `orca orchestration` commands (such as `--subject`, `--outcome`, and `--question`) free of `;`, `&`, `|`, backticks, `$`, and line breaks; put that text in the body file instead.
+Write every `ORCA orchestration send` and `reply` body, even one line, with the file tool (never heredocs) to a scratch file in the OS temp directory outside the repository (`$TMPDIR` or `/tmp`; `%TEMP%` on Windows) and pass its literal path with `--body-file`; never put report or question text in `--body` (double-quoted backticks execute and break permission rules). Keep every inline argument of `orca orchestration` commands (such as `--subject`, `--outcome`, and `--question`) free of `;`, `&`, `|`, backticks, `$`, and line breaks; put that text in the body file instead.
 
 - `worker_done`: read the report, check it against the role's Return format, spot-check the reported command that proves the main acceptance criterion (`delegation.md`, Correction bounds), compare a writer's changed files with its surface, then update the feature document.
-- After `worker_done` on a terminal or split-pane launch, run `ORCA orchestration worker-release --environment local --dispatch <dispatch_id>`. Orca leaves a terminal it did not start open (`reason=external_terminal`): if `ORCA terminal list --json` still shows it, run `ORCA terminal close --terminal <handle>` unless asked to keep it.
-- On Windows, to correct a Codex writer whose terminal has closed, follow [the Codex wake rules](orca-codex.md#when-orca-wakes-you) before sending anything.
-- `question`: answer from the task or user instructions per [escalation.md](escalation.md). Relay only what it sends to the person, unchanged: every option, label, description in original order, and allowed answers. Return a valid answer once.
-- `escalation` with `stopReason=needs-input` (a waiting prompt): follow [Worker permission prompts](escalation.md#worker-permission-prompts); for an Antigravity worker, also its [permission prompt rules](orca-antigravity.md#permission-prompts); for a Codex worker, its [approval limits](orca-codex.md#limits).
-- `escalation` or a lost worker: apply the correction bounds in `delegation.md`; never retry a launch blindly.
-- Stalled mid-turn (no progress across the stall bound): stop a Claude or Codex worker's turn once with `ORCA orchestration send --environment local --interrupt --to dispatch:<dispatch_id>` (`--subject` and `--body-file`), then apply `delegation.md` correction bounds. Antigravity lacks `--interrupt` (delivered as normal mail; use `ORCA orchestration worker-stop --environment local --dispatch <dispatch_id>` if hung).
-- When a dependency unit fails or exhausts its bound, follow the active mode: cancel each pending dependent with `ORCA orchestration task-update --environment local --id <task_id> --status failed --result cancelled`, or keep it pending for a relaunch that continues the unit; never leave it pending silently.
-- On every wake after those checks, run `ORCA orchestration task-list --environment local --ready --brief` and start this request's ready Tasks. Since Orca marks dependents ready on success alone, start one only after every dependency's report passes those checks.
+- After `worker_done` on terminal or split-pane launches, run `ORCA orchestration worker-release --environment local --dispatch <dispatch_id>`. Orca keeps terminals it did not start (`reason=external_terminal`): if `ORCA terminal list --json` shows one, run `ORCA terminal close --terminal <handle>` unless asked to keep it.
+- On Windows, before correcting a closed-terminal Codex writer, follow [the Codex wake rules](orca-codex.md#when-orca-wakes-you).
+- `question`: answer from task or user instructions per [escalation.md](escalation.md). Relay only what it sends to the person, unchanged: options, labels, descriptions, order and allowed answers. Return a valid answer once.
+- `escalation` with `stopReason=needs-input`: follow [Worker permission prompts](escalation.md#worker-permission-prompts); for Antigravity also [permission prompt rules](orca-antigravity.md#permission-prompts); for Codex [approval limits](orca-codex.md#limits).
+- `escalation` or a lost worker: apply `delegation.md` correction bounds. Lost includes "Mail did not reach the stopped worker", "Mail did not reach the ended worker", "Worker never became ready", or a send failing `dispatch_inactive` or `recipient_unreachable`. That worker will not read the mail: relaunch through [Launch one worker](#launch-one-worker) with spec plus correction, same bound; never retry a launch blindly. Never send to that dispatch again: a queued send reopens it in Orca's own terminal.
+- Stalled mid-turn (stall bound, no progress): interrupt once: `ORCA orchestration send --environment local --interrupt --to dispatch:<dispatch_id>` (`--subject`, `--body-file`). If the receipt says "delivered as normal mail" (always Antigravity), run `ORCA orchestration worker-stop --environment local --dispatch <dispatch_id>`, or `ORCA terminal close --terminal <handle>` on `stop_unknown` (a `pane.py` pane). Then apply `delegation.md` correction bounds; a stopped worker is lost (above).
+- If a dependency fails or exhausts its bound, per the active mode cancel each pending dependent with `ORCA orchestration task-update --environment local --id <task_id> --status failed --result cancelled`, or keep it pending for a relaunch that continues the unit; never leave it pending silently.
+- After those checks on every wake, run `ORCA orchestration task-list --environment local --ready --brief` and start this request's ready Tasks. Orca marks dependents ready on success alone, so each dependency's report must first pass those checks.
 
 ## Without Orca
 
-The `orca:` line of `profile.py show` and `orca_terminal` or `orca_chat` in resolve JSON show Orca availability. Missing Orca never stops ODD. Route without asking when `orca_terminal` and `orca_chat` are null, `orca` is missing, `ORCA status --json` fails, or a start fails without an active sender or at readiness:
+`profile.py show` (`orca:` line) and resolve JSON (`orca_terminal`, `orca_chat`) show availability. Missing Orca never stops ODD. Route without asking when `orca_terminal` and `orca_chat` are null, `orca` is missing, `ORCA status --json` fails, or a start fails without an active sender or at readiness:
 
-1. `hc` terminal, when `hc_terminal` is present: load [hc-dispatch.md](hc-dispatch.md) and launch through `hc`.
-2. Subagent, when available (Claude Code: Agent tool). Pass the same spec and role prompt; its final message is the Return-format report. Hard rule 5 applies (no commits, staging, scratch deletion, or further workers). Launch parallel writers in one message.
+1. `hc` terminal, if `hc_terminal` is present: launch per [hc-dispatch.md](hc-dispatch.md).
+2. Subagent, when available (Claude Code: Agent tool). Pass the same spec and role prompt; its final message is the Return-format report. Hard rule 5 applies (no commits, staging, scratch deletion, further workers). Launch parallel writers in one message.
 3. No subagent: follow the active mode file (Without Orca).
 
-Non-`hc` fallbacks run on the session agent: pass profile model and effort only when the agent matches and the subagent tool accepts them (Claude Code's Agent tool takes both). Print `notice` with the mode file's fallback name and any unapplied fields.
+Non-`hc` fallbacks run on the session agent: pass profile model and effort only if the agent matches and the tool accepts them (Claude Code's does). Print `notice` with the mode file's fallback name and any unapplied fields.
 
 After a non-`hc` fallback, Orca messaging steps (release, `question`, `escalation`) do not apply, but report checks do: check the role's Return format, spot-check the reported command that proves the main acceptance criterion (`delegation.md`, Correction bounds), compare a writer's changed files with its surface, then update the feature document with the active mode file's route.
 
-Exception, Named agent trigger: use any path running that agent (subagent, CLI, or plugin runtime), read-only for read-only requests; if none, report it unreachable without Orca and ask whether to run on the session agent.
+Exception, Named agent trigger: use any path running that agent (subagent, CLI, plugin runtime), read-only for read-only requests; if none, report it unreachable and ask whether to use the session agent.
 
 An agent or model launch failure is not an Orca outage: report it under hard rule 3, without fallback.
 
 ## Limits
 
-- `--effort` requires `--model`; neither combines with `--terminal`. A role with only `effort` is invalid.
-- Claude split, tab, and plugin-hooked (`agent.launch.before`) terminal `worker-start --agent claude` launches pass the bundled `--settings` file: it disables only the Engram plugin (hooks and MCP server), allows the Orca lifecycle commands it lists, asks before `git push`, and sets no permission mode. Structured chat workers, launches without that plugin, and [folder launches without Git](no-git-folders.md#project-folders-without-git) (`ORCA agent launch ... <flags>`) still load Engram when installed and get neither rule.
-- Antigravity has no per-session switch to disable Engram. Subagent writers run in the parent's session and inherit its plugin hooks.
+- `--effort` requires `--model`; neither combines with `--terminal`. An `effort`-only role is invalid.
+- Claude split, tab, and plugin-hooked (`agent.launch.before`) terminal `worker-start --agent claude` launches pass the bundled `--settings` file: it disables only the Engram plugin (hooks and MCP server), allows the Orca lifecycle commands it lists, asks before `git push`, and sets no permission mode. Structured chat workers, launches without that plugin, and [folder launches without Git](no-git-folders.md#project-folders-without-git) (`ORCA agent launch ... <flags>`) still load installed Engram and get neither rule.
+- Antigravity cannot disable Engram per session. Subagent writers inherit the parent session's plugin hooks.
 - OpenCode takes no effort; agents outside Claude, Codex, Cursor, Antigravity, Grok, Muse, OMP and Pi use their own configured model.
-- Workers in `--worktree current` share your tree: parallel writers need disjoint surfaces or `--worktree new-child`.
-- Never equalize pane heights from the skill; Orca's “Equalize pane sizes” is manual.
+- `--worktree current` workers share your tree: parallel writers need disjoint surfaces or `--worktree new-child`.
+- Never equalize pane heights; Orca's “Equalize pane sizes” is manual.
