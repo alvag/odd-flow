@@ -14,6 +14,10 @@ need() {
     grep -qF -- "$3" <<<"$2" || fail "$1: $3"
 }
 
+forbid() {
+    grep -qF -- "$3" <<<"$2" && fail "$1: stale text: $3"
+}
+
 for file in "$guide" "$page"; do
     docs=$(cat "$file") || exit 1
     need "${file##*/}" "$docs" '"command(regex:orca orchestration (brief|send|check|ask|reply|task-update))"'
@@ -29,5 +33,17 @@ done
 
 docs=$(cat "$guide") || exit 1
 need "${guide##*/}" "$docs" '"command(regex:orca orchestration (brief|send|check|ask|reply|task-update) [^;&|`$\\r\\n]*)"'
+forbid "${guide##*/}" "$docs" 'is not verified'
+need "${guide##*/}" "$docs" 'personal account'
+need "${guide##*/}" "$docs" '1.5.25'
+need "${guide##*/}" "$docs" 'is verified'
+
+page_docs=$(cat "$page") || exit 1
+forbid "${page##*/}" "$page_docs" 'this pattern is not yet verified on one'
+forbid "${page##*/}" "$page_docs" 'neither rule is probed with them yet'
+need "${page##*/}" "$page_docs" '--mode plan'
+need "${page##*/}" "$page_docs" '--mode accept-edits'
+need "${page##*/}" "$page_docs" 'personal account'
+need "${page##*/}" "$page_docs" '1.5.25'
 
 exit "$failed"
