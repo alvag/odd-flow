@@ -16,12 +16,12 @@ need() {
     grep -qF -- "$3" <<<"$2" || fail "$1: $3"
 }
 
-for file in "$skill"/assets/roles/{explore,write,verify,review,refute}.md \
+for file in "$skill"/assets/roles/{explore,write,verify,review,refute,advise}.md \
     "$guide"; do
     line=$(grep -F -- 'Keep every inline argument' "$file")
     for rule in 'Keep every inline argument of `orca orchestration` commands' \
-        '`--subject`' '`--outcome`' '`--question`' \
-        'free of `;`, `&`, `|`, backticks, `$`, and line breaks' \
+        'such as' '`--subject`' '`--outcome`' '`--question`' \
+        'free of `;&|$<>()`, backticks, and line breaks' \
         'put that text in the body file instead'; do
         need "${file##*/}" "$line" "$rule"
     done
@@ -46,9 +46,13 @@ command = (
 )
 if not re.fullmatch(pattern, command.format("Checks passed")):
     sys.exit("Clean worker_done did not match the Windows permission rule")
-for char in ";&|`$\r\n":
+for char in ";&|`$<>()\r\n":
     if re.fullmatch(pattern, command.format(f"Checks {char} report")):
         sys.exit(f"Inline subject containing {char!r} matched the Windows permission rule")
+for suffix in ("> out.txt", "< in.txt", "(New-Item x)", "@(New-Item x)"):
+    full_cmd = f"orca orchestration check --help {suffix}"
+    if re.fullmatch(pattern, full_cmd):
+        sys.exit(f"Unsafe command {full_cmd!r} matched the Windows permission rule")
 PY
 
 exit "$failed"
