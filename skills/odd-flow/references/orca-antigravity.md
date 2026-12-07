@@ -12,7 +12,7 @@ Antigravity may ask for trust in a new worktree. If terminal step 3 of [Launch o
 
 ## Permission prompts
 
-An Antigravity worker can pause with `stopReason=needs-input`. The `orca orchestration` lifecycle commands (`send`, `check`, `ask`, `reply`, `task-update`) can run outside the terminal sandbox, which blocks Orca on Windows. Outside it, Auto mode's review may approve or ask. On Orca 1.4.288+, these prompts carry an approval id: see [Worker permission prompts](escalation.md#worker-permission-prompts). `deny` mails its reason, so the worker sends `worker_done`; declining without mail ends its turn.
+An Antigravity worker can pause with `stopReason=needs-input`. The `orca orchestration` lifecycle commands (`brief`, `send`, `check`, `ask`, `reply`, `task-update`) can run outside the terminal sandbox, which blocks Orca on Windows. Outside it, Auto mode's review may approve or ask. On Orca 1.4.288+, these prompts carry an approval id: see [Worker permission prompts](escalation.md#worker-permission-prompts). `deny` mails its reason, so the worker sends `worker_done`; declining without mail ends its turn.
 
 Without an approval id, the user answers in the worker's terminal: tell them which worker waits, the command and why. They can approve once or fix the allow rule; never persist a rule. odd-flow's Antigravity hook does not auto-approve lifecycle commands; the user's allow rule is the fix.
 
@@ -23,7 +23,7 @@ To avoid repeated prompts, the user can add the JSON string for their OS to `per
 macOS/Linux:
 
 ```json
-"command(regex:orca orchestration (send|check|ask|reply|task-update))"
+"command(regex:orca orchestration (brief|send|check|ask|reply|task-update))"
 ```
 
 Do not shorten it to the bare `orca orchestration` prefix: that older rule also allowed `orca orchestration dispatch` and redirects such as `check > file`. An API-key account checks sandbox bypass as `unsandboxed(...)`, so it needs `unsandboxed(regex:...)`; `command(...)` for personal accounts follows Antigravity's documentation and is not verified.
@@ -31,9 +31,9 @@ Do not shorten it to the bare `orca orchestration` prefix: that older rule also 
 Windows (keep the doubled backslashes in JSON):
 
 ```json
-"command(regex:orca orchestration (send|check|ask|reply) [^;&|`$\\r\\n]*)"
+"command(regex:orca orchestration (brief|send|check|ask|reply|task-update) [^;&|`$\\r\\n]*)"
 ```
 
-The Windows rule does not list `task-update`, and when tried on macOS it allowed a redirect. Workers must keep inline arguments free of the excluded characters for it to match. On startup, Antigravity may rewrite `settings.json` and store the rule's `&` as `\u0026`; the rule is unchanged.
+When tried on macOS, the Windows rule allowed a redirect. Workers must keep inline arguments free of the excluded characters for it to match. On startup, Antigravity may rewrite `settings.json` and store the rule's `&` as `\u0026`; the rule is unchanged.
 
 Use the regex, not a prefix rule: for a PowerShell line Antigravity cannot split, a prefix rule does not match and “Always allow” saves the whole line, including the current pane ID. Do not allow all Orca commands or replace the character class with a trailing `.*`: the wildcard also approves chained statements.

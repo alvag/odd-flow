@@ -37,7 +37,7 @@ prefix = "command(regex:"
 rule, = (
     json.loads(line.strip())
     for line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
-    if line.lstrip().startswith(f'"{prefix}orca orchestration (send|check|ask|reply) ')
+    if line.lstrip().startswith(f'"{prefix}orca orchestration (brief|send|check|ask|reply|task-update) ')
 )
 pattern = rule.removeprefix(prefix).removesuffix(")")
 command = (

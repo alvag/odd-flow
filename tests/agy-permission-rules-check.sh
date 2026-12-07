@@ -16,7 +16,7 @@ need() {
 
 for file in "$guide" "$page"; do
     docs=$(cat "$file") || exit 1
-    need "${file##*/}" "$docs" '"command(regex:orca orchestration (send|check|ask|reply|task-update))"'
+    need "${file##*/}" "$docs" '"command(regex:orca orchestration (brief|send|check|ask|reply|task-update))"'
 
     if grep -qE 'command\(orca\)|command\((regex:)?orca[^"`]*\.\*' <<<"$docs"; then
         fail "${file##*/}: overbroad Orca permission rule"
@@ -28,6 +28,6 @@ for file in "$guide" "$page"; do
 done
 
 docs=$(cat "$guide") || exit 1
-need "${guide##*/}" "$docs" '"command(regex:orca orchestration (send|check|ask|reply) [^;&|`$\\r\\n]*)"'
+need "${guide##*/}" "$docs" '"command(regex:orca orchestration (brief|send|check|ask|reply|task-update) [^;&|`$\\r\\n]*)"'
 
 exit "$failed"
