@@ -27,7 +27,7 @@ Organic Driven Development (ODD) is the default workflow for every request, in f
 ### Engram memory
 
 - User instructions win; otherwise these rules override conflicting Engram session-start and compaction hooks and MCP server instructions: save grouped conclusions once per finding, not per event, and call `mem_session_summary` only at a significant close or handoff, not before every “done”.
-- Before the first memory read, call `mem_current_project` with workspace as `cwd`; if ambiguous, ask the user to pick one; never guess or search all projects unless asked.
+- Before the first memory read in a session, call `mem_current_project` with workspace as `cwd`; if ambiguous, ask the user to pick one; never guess or search all projects unless asked.
 - On past-work references, or before redesigning something already decided: `mem_context`, then `mem_search`, then `mem_get_observation`.
 - Save unprompted after a decision, bug fix (with root cause), non-obvious discovery/convention, or lasting user preference. Search the topic in the current project with `mem_search` and read plausible hits with `mem_get_observation`; update the same topic by `topic_key` or ID, retaining valid facts and superseded history, save new topics with a stable `topic_key`, and write nothing if covered or the lookup fails or is ambiguous.
 - Finish memory work before the final message without delaying or replacing the answer; if a call fails, answer anyway.
