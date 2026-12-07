@@ -11,6 +11,8 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Fixed
 
+- `skills/odd-flow/references/orca-dispatch.md` treats Orca 1.4.295's worker-mail bounce notices, “Worker never became ready”, `dispatch_inactive` and `recipient_unreachable` as a lost worker to relaunch, and stops a stalled worker whose `--interrupt` arrived as normal mail, closing its terminal when `worker-stop` answers `stop_unknown` (#259).
+
 - The bundled Claude worker settings now allow `orca orchestration brief`, so a Claude Code worker in manual mode no longer prompts on its first command (#255). The ODD Flow Orca plugin is 0.2.5 for it, not yet published in `orca-catalog.json`.
 
 - `scripts/prompt-submit.py` recognizes the first prompt Orca 1.4.292 sends to started workers ("You are a worker started by Orca, ..."), so Orca-started Claude writers are treated as workers again instead of being denied by the parent guard.
