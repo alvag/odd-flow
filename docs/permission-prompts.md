@@ -28,7 +28,7 @@ The rules match commands that start with `orca`; in probes, an absolute path to 
 
 odd-flow sets no permission mode, because a mode passed at launch overrides a stricter mode you chose. Your own `deny` and `ask` rules still win over `--settings`.
 
-Structured chat workers, launches without that plugin, and the [project-folder launch without Git](../skills/odd-flow/references/no-git-folders.md#project-folders-without-git) do not pass `--settings`, so those workers get neither rule.
+Structured chat workers, terminal-backed `worker-start --agent claude` launches without that plugin, and the [project-folder launch without Git](../skills/odd-flow/references/no-git-folders.md#project-folders-without-git) do not pass `--settings`, so those workers get neither rule.
 
 ### What you may set
 
@@ -124,7 +124,7 @@ Only the model and effort. odd-flow passes no permission flags or rules, and its
 "command(regex:orca orchestration (brief|send|check|ask|reply|task-update))"
 ```
 
-The probe used this pattern as `unsandboxed(regex:...)`, because an API-key account checks sandbox bypass under that action and `command(...)` did not cover it; use that spelling on such an account. The `command(...)` spelling is for personal accounts, which according to the [permissions documentation](https://antigravity.google/docs/permissions) use `command(...)` both inside and outside the sandbox; this pattern is not yet verified on one. In the probe, `send` and `task-update` ran, while `orca orchestration dispatch`, redirects, chains, pipes and `$( )` still prompted. `brief` (both rules) and `task-update` (Windows rule) were added after that probe, because Antigravity workers run `orca orchestration brief` first; neither rule is probed with them yet. A `deny` or `ask` rule for the same action beats the allow rule.
+The probe used the earlier pattern, without `brief`, as `unsandboxed(regex:...)`, because an API-key account checks sandbox bypass under that action and `command(...)` did not cover it; on such an account, use that spelling for the pattern above. The `command(...)` spelling is for personal accounts, which according to the [permissions documentation](https://antigravity.google/docs/permissions) use `command(...)` both inside and outside the sandbox; this pattern is not yet verified on one. In the probe, `send` and `task-update` ran, while `orca orchestration dispatch`, redirects, chains, pipes and `$( )` still prompted. `brief` (both rules) and `task-update` (Windows rule) were added after that probe, because Antigravity workers run `orca orchestration brief` first; neither rule is probed with them yet. A `deny` or `ask` rule for the same action beats the allow rule.
 
 For Windows, use the rule under [Lifecycle allow rule](../skills/odd-flow/references/orca-antigravity.md#lifecycle-allow-rule). When tried on macOS, it allowed a redirect. When Antigravity cannot split a PowerShell line into words, [it requires a full-line match](https://antigravity.google/docs/permissions?tab=cli#cli-cross-platform-command-matching): a prefix rule then does not match, and choosing “Always allow” saves the whole line, including the current pane ID. The regex matches across panes while its character class excludes shell separators, backticks, dollar signs and line breaks. In a live Windows check (`agy` 1.5.18, 2026-11-27), a trailing `.*` in place of the character class also approved a chained statement such as `orca orchestration check --terminal <pane> ; Get-ChildItem $env:USERPROFILE`.
 
