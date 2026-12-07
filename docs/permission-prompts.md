@@ -22,16 +22,13 @@ Checked with Claude Code 2.1.332 on macOS, in headless runs with scripted tool c
 
 ### What odd-flow applies at launch
 
-Split and tab workers receive the bundled [`claude-worker-settings.json`](../skills/odd-flow/scripts/claude-worker-settings.json) through `--settings`. Besides disabling the Engram plugin, it:
-
-- allows the six lifecycle commands, one rule each: `Bash(orca orchestration brief *)`, `Bash(orca orchestration send *)`, `Bash(orca orchestration check *)`, `Bash(orca orchestration ask *)`, `Bash(orca orchestration reply *)` and `Bash(orca orchestration task-update *)`;
-- asks before `Bash(git push *)`.
+Claude split and tab workers (`pane.py`) and terminal-backed `worker-start --agent claude` launches that the ODD Flow Orca plugin hooks (`agent.launch.before`) receive the bundled [`claude-worker-settings.json`](../skills/odd-flow/scripts/claude-worker-settings.json) through `--settings`. That file disables the Engram plugin, allows the Orca lifecycle commands it lists, and asks before `git push`.
 
 The rules match commands that start with `orca`; in probes, an absolute path to `orca`, a chained command, `$( )` and a redirect outside the workspace still needed approval.
 
 odd-flow sets no permission mode, because a mode passed at launch overrides a stricter mode you chose. Your own `deny` and `ask` rules still win over `--settings`.
 
-The `worker-start --agent claude` path without a terminal handle and the [project-folder launch without Git](../skills/odd-flow/references/no-git-folders.md#project-folders-without-git) do not pass `--settings`, so those workers get neither rule.
+Structured chat workers, terminal-backed `worker-start --agent claude` launches without that plugin, and the [project-folder launch without Git](../skills/odd-flow/references/no-git-folders.md#project-folders-without-git) do not pass `--settings`, so those workers get neither rule.
 
 ### What you may set
 
@@ -124,12 +121,12 @@ Only the model and effort. odd-flow passes no permission flags or rules, and its
 **The lifecycle allow rule.** Add it to `permissions.allow` in `~/.gemini/antigravity-cli/settings.json`. On macOS and Linux:
 
 ```json
-"command(regex:orca orchestration (send|check|ask|reply|task-update))"
+"command(regex:orca orchestration (brief|send|check|ask|reply|task-update))"
 ```
 
-The probe used this pattern as `unsandboxed(regex:...)`, because an API-key account checks sandbox bypass under that action and `command(...)` did not cover it; use that spelling on such an account. The `command(...)` spelling is for personal accounts, which according to the [permissions documentation](https://antigravity.google/docs/permissions) use `command(...)` both inside and outside the sandbox; this pattern is not yet verified on one. In the probe, `send` and `task-update` ran, while `orca orchestration dispatch`, redirects, chains, pipes and `$( )` still prompted. A `deny` or `ask` rule for the same action beats the allow rule.
+The probe used the earlier pattern, without `brief`, as `unsandboxed(regex:...)`, because an API-key account checks sandbox bypass under that action and `command(...)` did not cover it; on such an account, use that spelling for the pattern above. The `command(...)` spelling is for personal accounts, which according to the [permissions documentation](https://antigravity.google/docs/permissions) use `command(...)` both inside and outside the sandbox; this pattern is not yet verified on one. In the probe, `send` and `task-update` ran, while `orca orchestration dispatch`, redirects, chains, pipes and `$( )` still prompted. `brief` (both rules) and `task-update` (Windows rule) were added after that probe, because Antigravity workers run `orca orchestration brief` first; neither rule is probed with them yet. A `deny` or `ask` rule for the same action beats the allow rule.
 
-For Windows, use the rule under [Lifecycle allow rule](../skills/odd-flow/references/orca-antigravity.md#lifecycle-allow-rule). It does not list `task-update`, and when tried on macOS it allowed a redirect. When Antigravity cannot split a PowerShell line into words, [it requires a full-line match](https://antigravity.google/docs/permissions?tab=cli#cli-cross-platform-command-matching): a prefix rule then does not match, and choosing “Always allow” saves the whole line, including the current pane ID. The regex matches across panes while its character class excludes shell separators, backticks, dollar signs and line breaks. In a live Windows check (`agy` 1.5.18, 2026-11-27), a trailing `.*` in place of the character class also approved a chained statement such as `orca orchestration check --terminal <pane> ; Get-ChildItem $env:USERPROFILE`.
+For Windows, use the rule under [Lifecycle allow rule](../skills/odd-flow/references/orca-antigravity.md#lifecycle-allow-rule). When tried on macOS, it allowed a redirect. When Antigravity cannot split a PowerShell line into words, [it requires a full-line match](https://antigravity.google/docs/permissions?tab=cli#cli-cross-platform-command-matching): a prefix rule then does not match, and choosing “Always allow” saves the whole line, including the current pane ID. The regex matches across panes while its character class excludes shell separators, backticks, dollar signs and line breaks. In a live Windows check (`agy` 1.5.18, 2026-11-27), a trailing `.*` in place of the character class also approved a chained statement such as `orca orchestration check --terminal <pane> ; Get-ChildItem $env:USERPROFILE`.
 
 **`--settings` is not a way to add one rule.** It replaces each permission list it names (`allow`, `ask`, `deny`), so it cannot add rules without dropping your own list of the same name. A session `ask` or `deny` list removes your guards of that name.
 

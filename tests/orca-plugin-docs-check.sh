@@ -53,6 +53,12 @@ if ! cmp -s skills/odd-flow/scripts/claude-worker-settings.json orca-plugin/clau
     printf 'FAIL orca-plugin/claude-worker-settings.json: differs from skills/odd-flow/scripts/claude-worker-settings.json\n' >&2
     failed=1
 fi
+for settings in skills/odd-flow/scripts/claude-worker-settings.json orca-plugin/claude-worker-settings.json; do
+    if [ "$(tr -dc '\r' < "$settings" | wc -c)" -ne 0 ]; then
+        printf 'FAIL %s: contains a carriage return\n' "$settings" >&2
+        failed=1
+    fi
+done
 if grep -nE '(^|[^[:alnum:]_])[TSL][0-9]+([^[:alnum:]_]|$)' "$readme" README.md CHANGELOG.md; then
     printf 'FAIL docs: internal task identifiers\n' >&2
     failed=1

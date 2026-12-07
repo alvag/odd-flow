@@ -15,6 +15,8 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 - `scripts/prompt-submit.py` recognizes the first prompt Orca 1.4.292 sends to started workers ("You are a worker started by Orca, ..."), so Orca-started Claude writers are treated as workers again instead of being denied by the parent guard.
 
+- The suggested Antigravity lifecycle allow rules now include `brief`, and `task-update` on Windows (#257). `docs/permission-prompts.md` points at `claude-worker-settings.json` instead of listing its rules and names which launches get `--settings`, and `tests/orca-plugin-docs-check.sh` fails on a carriage return in either settings copy (#258).
+
 ### Changed
 
 - Added five coding and continuity rules to the core blocks and role prompts while keeping instruction word counts within base budgets (#260): keep workflow identifiers out of code, comments and test names (`skills/odd-flow/assets/roles/write.md`, `skills/odd-flow/assets/roles/review.md`); forbid adding `eslint-disable`, `ts-ignore`, `ts-expect-error` or equivalent suppressions unless requested (`write.md`); preserve and update useful comments when refactoring (`write.md`); treat unanswered questions as non-consent (`skills/odd-flow/assets/core-block.md`, `skills/odd-flow/assets/core-block-full-delegation.md`); and trace dependency -> service -> method -> invocation before calling code dead (`review.md`).
