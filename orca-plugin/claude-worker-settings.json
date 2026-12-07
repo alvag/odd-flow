@@ -4,6 +4,7 @@
   },
   "permissions": {
     "allow": [
+      "Bash(orca orchestration brief *)",
       "Bash(orca orchestration send *)",
       "Bash(orca orchestration check *)",
       "Bash(orca orchestration ask *)",

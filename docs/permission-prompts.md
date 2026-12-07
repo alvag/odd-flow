@@ -23,7 +23,7 @@ Checked with Claude Code 2.1.332 on macOS, in headless runs with scripted tool c
 
 Split and tab workers receive the bundled [`claude-worker-settings.json`](../skills/odd-flow/scripts/claude-worker-settings.json) through `--settings`. Besides disabling the Engram plugin, it:
 
-- allows the five lifecycle commands, one rule each: `Bash(orca orchestration send *)`, `Bash(orca orchestration check *)`, `Bash(orca orchestration ask *)`, `Bash(orca orchestration reply *)` and `Bash(orca orchestration task-update *)`;
+- allows the six lifecycle commands, one rule each: `Bash(orca orchestration brief *)`, `Bash(orca orchestration send *)`, `Bash(orca orchestration check *)`, `Bash(orca orchestration ask *)`, `Bash(orca orchestration reply *)` and `Bash(orca orchestration task-update *)`;
 - asks before `Bash(git push *)`.
 
 The rules match commands that start with `orca`; in probes, an absolute path to `orca`, a chained command, `$( )` and a redirect outside the workspace still needed approval.
