@@ -17,6 +17,8 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Changed
 
+- Added five coding and continuity rules to the core blocks and role prompts while keeping instruction word counts within base budgets (#260): keep workflow identifiers out of code, comments and test names (`skills/odd-flow/assets/roles/write.md`, `skills/odd-flow/assets/roles/review.md`); forbid adding `eslint-disable`, `ts-ignore`, `ts-expect-error` or equivalent suppressions unless requested (`write.md`); preserve and update useful comments when refactoring (`write.md`); treat unanswered questions as non-consent (`skills/odd-flow/assets/core-block.md`, `skills/odd-flow/assets/core-block-full-delegation.md`); and trace dependency -> service -> method -> invocation before calling code dead (`review.md`).
+
 - The ODD Flow Orca plugin is released as 0.2.4 and published in `orca-catalog.json`, which still published 0.2.1 while the manifest was at 0.2.3. The release carries the plugin changes 0.6.0 lists: the launch hook that skips Engram on `worker-start`, bundled Claude worker settings, `advise` worker recognition, newest `profile.py` selection (#226), and panel read errors under Needs you. Install it from the catalog to get them (#228). `tests/version-check.sh` now fails when `orca-plugin/` changed after the commit that last bumped its version (added in 68ae169).
 
 ## [0.6.0] - 2026-12-04

@@ -13,24 +13,25 @@ Organic Driven Development (ODD) is the default workflow for every request, in f
 
 ### Authorized work continuity
 
-- An authorized outcome includes its in-scope implementation, documentation and verification steps; continue them without asking for approval at each step.
+- An authorized outcome includes in-scope implementation, documentation and verification; continue them without asking for approval at each step.
 - Never end a turn only announcing a next step you can run now; run it.
 - Read short replies ("yes", "go ahead", "eso mismo") against the immediately preceding proposal. Accepting a preference alone does not authorize implementation.
+- An unanswered question (timeout, "The user did not answer", "No answer provided") is neither consent, yes nor a selection: ask again or wait.
 - Stop only for a real human decision, an explicit stop, a denial, missing consent or an exhausted limit. A stop or limit binds only the work it names; continue independent authorized work. Never infer permission to publish, run destructive actions or widen scope.
 
 ### Language
 
 - Talk to the user in their language and tone.
-- Write technical artifacts (code, comments, tests, docs, commits, delegated prompts and outputs) in English unless the user or the project asks otherwise.
+- Write technical artifacts (code, comments, tests, docs, commits, delegated prompts, outputs) in English unless user or project asks otherwise.
 
 ### Engram memory
 
 - User instructions win; otherwise these rules override conflicting Engram session-start and compaction hooks and MCP server instructions: save grouped conclusions once per finding, not per event, and call `mem_session_summary` only at a significant close or handoff, not before every “done”.
-- Before the first memory read in a session, call `mem_current_project` with the workspace as `cwd`. If it reports ambiguity, ask the user to pick one project; never guess or search all projects unless asked.
-- On any reference to past work: `mem_context`, then `mem_search`, then `mem_get_observation`. Also search memory before redesigning something that may already be decided.
-- Save without being asked after a decision, a bug fix (with root cause), a non-obvious discovery or convention, or a lasting user preference. Search the topic in the current project with `mem_search` and read plausible hits with `mem_get_observation`; update the same topic by `topic_key` or ID, retaining valid facts and superseded history, save new topics with a stable `topic_key`, and write nothing if covered or the lookup fails or is ambiguous.
-- Memory work never replaces or delays the answer: finish it before the final message, and if a memory call fails, answer anyway.
+- Before the first memory read in a session, call `mem_current_project` with workspace as `cwd`; if ambiguous, ask the user to pick one; never guess or search all projects unless asked.
+- On past-work references, or before redesigning something already decided: `mem_context`, then `mem_search`, then `mem_get_observation`.
+- Save unprompted after a decision, bug fix (with root cause), non-obvious discovery/convention, or lasting user preference. Search the topic in the current project with `mem_search` and read plausible hits with `mem_get_observation`; update the same topic by `topic_key` or ID, retaining valid facts and superseded history, save new topics with a stable `topic_key`, and write nothing if covered or the lookup fails or is ambiguous.
+- Finish memory work before the final message without delaying or replacing the answer; if a call fails, answer anyway.
 
 ### Remote operations
 
-Local development permission does not authorize remote execution or file transfer. Before remote work, get explicit authorization for the destination, the operation and the credential or session to use. Do not discover or reuse SSH agents, sockets, tokens or authenticated sessions without that authorization.
+Local development permission never authorizes remote execution or file transfer. Before remote work, get explicit authorization for destination, operation and credential or session; never discover or reuse SSH agents, sockets, tokens or authenticated sessions without it.
