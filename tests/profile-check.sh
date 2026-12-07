@@ -113,6 +113,7 @@ if argv == ["claude", "--settings", str(path)] and json.loads(path.read_text()) 
     "enabledPlugins": {"engram@engram": False},
     "permissions": {
         "allow": [
+            "Bash(orca orchestration brief *)",
             "Bash(orca orchestration send *)",
             "Bash(orca orchestration check *)",
             "Bash(orca orchestration ask *)",
