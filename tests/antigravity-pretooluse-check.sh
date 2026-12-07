@@ -39,6 +39,8 @@ env = {
     "PLUGIN_ROOT": str(scratch / "wrong-root"), "CLAUDE_PLUGIN_ROOT": str(scratch / "wrong-root"),
     "CLAUDE_CODE_SESSION_ID": "wrong-session", "CODEX_THREAD_ID": "wrong-session",
 }
+if os.name == "nt" and "SystemRoot" in os.environ:
+    env["SystemRoot"] = os.environ["SystemRoot"]
 (profiles / "profiles.json").write_text('{"default":"org","profiles":{"org":{}}}')
 subprocess.run(["git", "init", "-q", str(workspace)], env=env, check=True)
 profile = root / "skills/odd-flow/scripts/profile.py"
