@@ -36,6 +36,11 @@ for block in core-block.md core-block-full-delegation.md; do
     ko "$block: scoped stop" 'expected both: binds only the work it names; continue independent authorized work'
   fi
   has "$block: do not infer permission" 'Never infer permission to publish' "$section"
+  if [[ "$section" == *'unanswered question'* && "$section" == *'The user did not answer'* && "$section" == *'No answer provided'* && "$section" == *'ask again or wait'* ]]; then
+    ok "$block: unanswered question is not consent"
+  else
+    ko "$block: unanswered question is not consent" 'expected unanswered-question non-consent rule'
+  fi
 done
 cmp -s "$T/core-block.md" "$T/core-block-full-delegation.md" \
   && ok 'both core blocks carry byte-identical continuity sections' \
