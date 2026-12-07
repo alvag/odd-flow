@@ -11,6 +11,8 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Fixed
 
+- Hardened the Windows Antigravity lifecycle allow rule to `"command(regex:orca orchestration (brief|send|check|ask|reply|task-update) [^;&|`$<>()\\r\\n]*)"` after live Windows 11 `agy` 1.5.25 personal-account probes showed the prior rules allowed `>` redirects and unsandboxed PowerShell `(...)` subexpressions, verified all six verbs (including `BypassSandbox: true`) while denying redirects and `(...)`/`@(...)` expressions, and synchronized the inline-argument exclusion list across `skills/odd-flow/references/orca-dispatch.md`, all six role prompts (`skills/odd-flow/assets/roles/{explore,write,verify,review,refute,advise}.md`), `skills/odd-flow/references/orca-antigravity.md`, `docs/permission-prompts.md`, `tests/worker-arg-chars-check.sh`, and `tests/agy-permission-rules-check.sh` (#261). Also removed the nonexistent `agy --gemini_dir` flag from `docs/permission-prompts.md` and documented the personal-account Antigravity probe pattern alongside scratch-`HOME` guidance for other agents and model-free probes (#263).
+
 - `skills/odd-flow/references/orca-dispatch.md` treats Orca 1.4.295's worker-mail bounce notices, “Worker never became ready”, `dispatch_inactive` and `recipient_unreachable` as a lost worker to relaunch, and stops a stalled worker whose `--interrupt` arrived as normal mail, closing its terminal when `worker-stop` answers `stop_unknown` (#259).
 
 - The bundled Claude worker settings now allow `orca orchestration brief`, so a Claude Code worker in manual mode no longer prompts on its first command (#255). The ODD Flow Orca plugin is 0.2.5 for it, not yet published in `orca-catalog.json`.
@@ -19,7 +21,7 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 - The suggested Antigravity lifecycle allow rules now include `brief`, and `task-update` on Windows (#257). `docs/permission-prompts.md` points at `claude-worker-settings.json` instead of listing its rules and names which launches get `--settings`, and `tests/orca-plugin-docs-check.sh` fails on a carriage return in either settings copy (#258).
 
-- Documented the personal-account `agy` 1.5.25 probe method (`--mode plan` and `--mode accept-edits`, since headless Auto mode approves commands without rules) and verified the macOS/Linux lifecycle allow rule `"command(regex:orca orchestration (brief|send|check|ask|reply|task-update))"` across all six verbs including `BypassSandbox: true` in `docs/permission-prompts.md`, `skills/odd-flow/references/orca-antigravity.md`, and `tests/agy-permission-rules-check.sh` (#262). The Windows rule still awaits Windows probing with `brief` and `task-update`.
+- Documented the personal-account `agy` 1.5.25 probe method (`--mode plan` and `--mode accept-edits`, since headless Auto mode approves commands without rules) and verified the macOS/Linux lifecycle allow rule `"command(regex:orca orchestration (brief|send|check|ask|reply|task-update))"` across all six verbs including `BypassSandbox: true` in `docs/permission-prompts.md`, `skills/odd-flow/references/orca-antigravity.md`, and `tests/agy-permission-rules-check.sh` (#262).
 
 ### Changed
 

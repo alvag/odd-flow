@@ -31,9 +31,9 @@ Do not shorten it to bare `orca orchestration`: that allowed `orca orchestration
 Windows (keep the doubled backslashes in JSON):
 
 ```json
-"command(regex:orca orchestration (brief|send|check|ask|reply|task-update) [^;&|`$\\r\\n]*)"
+"command(regex:orca orchestration (brief|send|check|ask|reply|task-update) [^;&|`$<>()\\r\\n]*)"
 ```
 
-When tried on macOS, the Windows rule allowed a redirect. Workers must keep inline arguments free of the excluded characters for it to match. On startup, Antigravity may rewrite `settings.json` and store the rule's `&` as `\u0026`; the rule is unchanged.
+Verified on Windows (`agy` 1.5.25, personal account) for all six verbs including sandbox bypass, denying redirects and parenthesized expressions. Keep inline arguments free of excluded characters. Antigravity may rewrite `&` as `\u0026` in `settings.json`; the rule is unchanged.
 
 Use the regex, not a prefix rule: for a PowerShell line Antigravity cannot split, a prefix rule does not match and “Always allow” saves the whole line, including the current pane ID. Do not allow all Orca commands or replace the character class with a trailing `.*`: the wildcard also approves chained statements.
