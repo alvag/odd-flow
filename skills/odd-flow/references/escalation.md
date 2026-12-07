@@ -44,6 +44,6 @@ In Orca, answer a permission prompt only with `approve` or `deny`; never send ke
    `ORCA orchestration deny --environment local --dispatch <dispatch_id> --prompt <approvalId> --reason "<what to do instead>"`
 
    Orca picks allow-once or refuse-once, never a standing rule; the person still sees it, and the first answer wins.
-5. **Refused approve.** `approve` needs Orca's setting "Let coordinators approve worker permission prompts" on the worker's machine; `deny` does not. When off or person-only, `approve` returns `approval_requires_person`: tell the person (step 2).
+5. **Refused approve.** On `approval_requires_person` (a person-only prompt, or the coordinator-approve setting blocks it) or `approval_option_missing` (no allow-once option), tell the person (step 2). That setting never blocks `deny`.
 6. **After a deny**, read the next message or screen before acting again: it may print `approval_not_open` even when `deny` succeeded. Never retry blindly.
 7. **Record** each answered prompt (worker, command, approve/deny, reason) for the close report.
