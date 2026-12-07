@@ -18,11 +18,11 @@ need() {
 
 for file in "$skill"/assets/roles/{explore,write,verify,review,refute,advise}.md \
     "$guide"; do
-    line=$(grep -F -- 'Keep inline arguments' "$file")
-    for rule in 'Keep inline arguments of `orca orchestration` commands' \
-        '`--subject`' '`--outcome`' '`--question`' \
-        'free of `;`, `&`, `|`, `<`, `>`, `(`, `)`, `$`, backticks, and line breaks' \
-        'put that text in the body file'; do
+    line=$(grep -F -- 'Keep every inline argument' "$file")
+    for rule in 'Keep every inline argument of `orca orchestration` commands' \
+        'such as' '`--subject`' '`--outcome`' '`--question`' \
+        'free of `;&|$<>()`, backticks, and line breaks' \
+        'put that text in the body file instead'; do
         need "${file##*/}" "$line" "$rule"
     done
 done

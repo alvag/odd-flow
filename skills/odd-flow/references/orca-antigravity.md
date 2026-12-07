@@ -34,6 +34,6 @@ Windows (keep the doubled backslashes in JSON):
 "command(regex:orca orchestration (brief|send|check|ask|reply|task-update) [^;&|`$<>()\\r\\n]*)"
 ```
 
-Verified on Windows (`agy` 1.5.25, personal account) for all six verbs including sandbox bypass, denying redirects and parenthesized expressions. Keep inline arguments free of excluded characters. Antigravity may rewrite `&` as `\u0026` in `settings.json`; the rule is unchanged.
+Verified on Windows (`agy` 1.5.25, personal account) for all six verbs, sandbox bypass included. Workers must keep inline arguments free of excluded characters for it to match. On startup, Antigravity may rewrite `&` as `\u0026` in `settings.json` (rule unchanged).
 
 Use the regex, not a prefix rule: for a PowerShell line Antigravity cannot split, a prefix rule does not match and “Always allow” saves the whole line, including the current pane ID. Do not allow all Orca commands or replace the character class with a trailing `.*`: the wildcard also approves chained statements.
