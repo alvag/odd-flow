@@ -71,58 +71,11 @@ need "${page##*/} personal-account bullet" "$personal_bullet" '--settings'
 need "${page##*/} personal-account bullet" "$personal_bullet" 'ODD_FLOW_DISABLE=1'
 need "${page##*/} personal-account bullet" "$personal_bullet" 'replaces your `ask` and `deny` lists for that run'
 
-python3 - "$page" "$changelog" <<'PY' || failed=1
-from pathlib import Path
-import re
-import sys
-
-bad = False
-for path_str in sys.argv[1:]:
-    path = Path(path_str)
-    in_fence = False
-    for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        if line.lstrip().startswith("```"):
-            in_fence = not in_fence
-            continue
-        if in_fence or "[^;&|" not in line:
-            continue
-        i = 0
-        n = len(line)
-        spans = []
-        unclosed = False
-        while i < n:
-            if line[i] == "`":
-                j = i
-                while j < n and line[j] == "`":
-                    j += 1
-                delim_len = j - i
-                close = line.find("`" * delim_len, j)
-                while close != -1:
-                    after = close + delim_len
-                    before_ok = close == 0 or line[close - 1] != "`"
-                    after_ok = after == n or line[after] != "`"
-                    if before_ok and after_ok:
-                        break
-                    close = line.find("`" * delim_len, after)
-                if close == -1:
-                    print(f"FAIL {path.name}:{lineno}: unclosed backtick span on [^;&| line")
-                    bad = True
-                    unclosed = True
-                    break
-                spans.append((j, close, delim_len, line[j:close]))
-                i = close + delim_len
-            else:
-                i += 1
-        if unclosed:
-            continue
-        for match in re.finditer(r"\[\^;&\|", line):
-            pos = match.start()
-            if not any(start <= pos < end and delim_len >= 2 and "]" in content for start, end, delim_len, content in spans):
-                print(f"FAIL {path.name}:{lineno}: broken inline code span around [^;&|")
-                bad = True
-                break
-if bad:
-    sys.exit(1)
-PY
+for file in "$page" "$changelog"; do
+    docs=$(cat "$file") || exit 1
+    forbid "${file##*/}" "$docs" '(`[^;&|'
+    forbid "${file##*/}" "$docs" 'with `[^;&|'
+    forbid "${file##*/}" "$docs" 'rule to `"command'
+done
 
 exit "$failed"
