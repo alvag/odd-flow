@@ -28,6 +28,7 @@ separately; see the [compatibility table](docs/compatibility.md).
 ### Changed
 
 - Explore and write reports now carry bugs seen outside the task, and the close lists them as follow-ups for the person instead of fixing them in the branch (#269).
+- Added a correction-bound rule in `skills/odd-flow/references/delegation.md` forbidding unchanged retries after a worker refusal or content-filter stop (#268).
 
 - Added five coding and continuity rules to the core blocks and role prompts while keeping instruction word counts within base budgets (#260): keep workflow identifiers out of code, comments and test names (`skills/odd-flow/assets/roles/write.md`, `skills/odd-flow/assets/roles/review.md`); forbid adding `eslint-disable`, `ts-ignore`, `ts-expect-error` or equivalent suppressions unless requested (`write.md`); preserve and update useful comments when refactoring (`write.md`); treat unanswered questions as non-consent (`skills/odd-flow/assets/core-block.md`, `skills/odd-flow/assets/core-block-full-delegation.md`); and trace dependency -> service -> method -> invocation before calling code dead (`review.md`).
 

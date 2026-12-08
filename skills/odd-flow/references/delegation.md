@@ -48,6 +48,7 @@ In both modes, only the parent may write a file outside the workspace: the user 
 ## Correction bounds
 
 - Worker: one correction per failing check; a second only if the same check still fails; then `partial` with diagnosis.
+- Refusal or content-filter stop: do not retry the same spec unchanged on the same agent; change the spec, route the unit to another agent the profile allows, or ask the person.
 - Verifier code blockers: one batch fixing all blockers, one targeted recheck, a second fix only for the same failing blocker (new findings earn no round). Setup blockers return to the parent outside this bound; do not send them to a writer as code fixes.
 - Exhausting a bound ends the worker cycle, not the unit; see the active mode file (After a worker exhausts its bound).
 - Spot check: before accepting a worker result, re-run the reported command that proves the main acceptance criterion (the RED-to-GREEN test when the writer worked test-first). If the worker did not report that command, run it yourself from the spec's `## Verification` and say in the close that the report left it out.
