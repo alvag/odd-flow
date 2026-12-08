@@ -53,7 +53,7 @@ Load `tracking.md` and create the feature document before the first source write
 
 ## 7. Close
 
-- Report verified outcome, every failed, skipped or pending check, residual risks workers reported (the writer's `risks:` and the verifier's `advisories` and `unverified` items), and the next step. For code changes, add `Risk: item N (reason)` or `Risk: none`; when workers ran, name the profile and roles used. Items the writer judged missing count as residual risks, even when its `risks:` field also says `Risk: none`.
+- Report verified outcome, every failed, skipped or pending check, residual risks (writer `risks:`, verifier `advisories`/`unverified`), reported out-of-scope bugs (follow-ups for the person, unfixed in-branch) and next step. For code changes, add `Risk: item N (reason)` or `Risk: none`; when workers ran, name the profile and roles used. Items the writer judged missing count as residual risks, even when its `risks:` field also says `Risk: none`.
 - List every worker prompt the session answered (`escalation.md`).
 - Before `Risk: none`, check whether the diff changes code unrequested behavior also uses; if so, that is item 3.
 - If `Risk:` names a high-risk item, add exactly one line: `Review: done | declined | skipped (<reason>)` (meanings: `review.md`). With `Risk: none`, omit it.
