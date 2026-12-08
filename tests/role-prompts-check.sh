@@ -31,6 +31,8 @@ need "$roles/verify.md" 'Mutation evidence (a temporary mutant that shows a test
 
 need "$roles/explore.md" 'If a probe or measurement that spawns a process fails with a sandbox denial such as `EPERM`, report it as blocked, quote the command and error, and leave the measurement to the parent. Never return it as "no output".'
 
+need "$roles/explore.md" '3. Open questions, what you did not read, and out-of-scope bugs (what, where, how to reproduce).'
+
 need "$roles/review.md" '"proof_refs": ["path:line or command"]'
 need "$roles/review.md" 'never `introduced`'
 for lens in risk resilience readability reliability; do
@@ -46,6 +48,7 @@ grep -qE '^- reliability: .*tests on the visible contract.*tests tied to impleme
 need "$roles/write.md" 'interaction_required'
 need "$roles/write.md" 'closed set of options'
 need "$roles/write.md" 'question: <only when interaction_required>'
+need "$roles/write.md" 'risks: <Risk: item N (reason) | Risk: none>; out of scope: <what, where, repro> | none (bugs: report, never fix)'
 need "$roles/write.md" 'implement the minimum change that turns it GREEN'
 need "$roles/write.md" 'Tests assert every observable effect through the public interface'
 need "$root/skills/odd-flow/references/mode-organic.md" 'Tests assert every observable effect through the public interface'
@@ -122,7 +125,7 @@ grep -qF -e 'one reported command' -e 're-run one command' "$delegation" "$orca_
 for block in core-block.md core-block-full-delegation.md; do
     need "$root/skills/odd-flow/assets/$block" 'Close every request with the verified outcome, every failed, skipped or pending check, residual risks workers reported, and the next step. Never report a check as passed without observed output.'
 done
-need "$root/skills/odd-flow/references/odd-protocol.md" 'Report verified outcome, every failed, skipped or pending check, residual risks workers reported (the writer'"'"'s `risks:` and the verifier'"'"'s `advisories` and `unverified` items), and the next step.'
+need "$root/skills/odd-flow/references/odd-protocol.md" 'Report verified outcome, every failed, skipped or pending check, residual risks (writer `risks:`, verifier `advisories`/`unverified`), reported out-of-scope bugs (follow-ups for the person, unfixed in-branch) and next step.'
 need "$root/skills/odd-flow/references/odd-protocol.md" 'Items the writer judged missing count as residual risks, even when its `risks:` field also says `Risk: none`.'
 need "$root/skills/odd-flow/references/odd-protocol.md" 'For code changes, add `Risk: item N (reason)` or `Risk: none`; when workers ran, name the profile and roles used.'
 

@@ -11,8 +11,8 @@ Rules:
 The `worker_done` body holds only the decision-relevant report in the format below; long evidence goes to scratch files listed under `scratch_paths`.
 
 Return, at most ~300 words:
-1. Answer: the map or finding the task asked for.
+1. Answer: the requested map or finding.
 2. Evidence: `path:line` for each claim.
-3. Open questions and what you did not read.
+3. Open questions, what you did not read, and out-of-scope bugs (what, where, how to reproduce).
 4. scratch_paths: <long tables or lists, or none>
 5. learnings: (optional) <verified, durable facts only (decisions with reasons, root causes, gotchas), each citing `path:line` or a command and its output, or `none`>
