@@ -278,6 +278,32 @@ unverified paths:
   never.py"
 rm "$T/repo/never.py"
 
+change x one
+plain_x=$(candidate x) || exit 1
+commit 'unit x'
+change $'\nx' two
+commit 'add a name that starts with a newline'
+label='a name that starts with a newline is a distinct path'
+run "$T/repo" "$plain_x"
+report prints 1 "unverified commits:
+  $(short HEAD) add a name that starts with a newline
+unverified paths:
+  "$'\nx'
+
+change ord_a.py one
+ord_first=$(candidate ord_a.py) || exit 1
+change ord_u.py unrelated
+g add -- ord_u.py && g commit -q -m 'unrelated between the bases' || exit 1
+change ord_b.py two
+ord_second=$(candidate ord_b.py) || exit 1
+commit 'land both ordered units'
+label='a candidate verified first on a newer base does not hide older commits'
+run "$T/repo" "$ord_second" "$ord_first"
+report prints 1 "unverified commits:
+  $(short HEAD~1) unrelated between the bases
+unverified paths:
+  ord_u.py"
+
 label='a missing candidate is a usage error'
 run "$T/repo"
 report rejects

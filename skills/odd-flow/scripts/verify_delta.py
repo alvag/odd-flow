@@ -55,15 +55,19 @@ def main():
             covered = tree(candidate)
         owners.update(dict.fromkeys(covered, candidate))
 
-    oldest = args.candidate[0]
-    since = f"{oldest}^..HEAD" if resolve(f"{oldest}^") else "HEAD"
+    # Verification order need not follow base order, so the range starts below every base.
+    parents = [f"{candidate}^" for candidate in args.candidate]
+    since = "HEAD"
+    if all(map(resolve, parents)):
+        since = output("merge-base", "--octopus", *parents).strip() + "..HEAD"
     # The \1 marks delimit each header; -c names a merge's paths only when it differs from every parent.
     log = output("log", "--root", "-c", "--name-only", "--no-renames", "-z", "--format=%x01%H%x00%h %s%x01", since)
     fields = log.split("\1")[1:]
     commits = []
     for header, names in zip(fields[::2], fields[1::2]):
         commit, line = header.split("\0")
-        touched = {name.lstrip("\n") for name in names.split("\0")} - {""}
+        # Only this exact prefix separates the names; any other newline belongs to a name.
+        touched = set(names.removeprefix("\0\n").split("\0")) - {""}
         commits.append((commit, line, touched))
 
     paths, unverified = [], set()
