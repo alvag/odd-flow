@@ -17,10 +17,11 @@ def main():
     args = parser.parse_args()
 
     def git(*command, cwd=None):
-        return subprocess.run(
-            ["git", *command],
-            cwd=cwd, capture_output=True, encoding="utf-8", errors="replace",
-        )
+        result = subprocess.run(["git", *command], cwd=cwd, capture_output=True)
+        # Text mode would turn a carriage return inside a path or subject into a newline.
+        result.stdout = result.stdout.decode("utf-8", "replace")
+        result.stderr = result.stderr.decode("utf-8", "replace")
+        return result
 
     # Diff paths are relative to the top level, so every later command runs there.
     found = git("rev-parse", "--show-toplevel")
@@ -60,19 +61,18 @@ def main():
     since = "HEAD"
     if all(map(resolve, parents)):
         since = output("merge-base", "--octopus", *parents).strip() + "..HEAD"
-    # The \1 marks delimit each header; -c names a merge's paths only when it differs from every parent.
-    log = output("log", "--root", "-c", "--name-only", "--no-renames", "-z", "--format=%x01%H%x00%h %s%x01", since)
-    fields = log.split("\1")[1:]
     commits = []
-    for header, names in zip(fields[::2], fields[1::2]):
-        commit, line = header.split("\0")
-        # Only this exact prefix separates the names; any other newline belongs to a name.
-        touched = set(names.removeprefix("\0\n").split("\0")) - {""}
-        commits.append((commit, line, touched))
+    # One call per commit: no in-band delimiter is safe, since paths and subjects can hold any byte but NUL.
+    for commit in output("rev-list", since).split():
+        # -c names a merge's paths only when it differs from every parent.
+        names = output(
+            "diff-tree", "--root", "-r", "-c", "--name-only", "--no-renames", "--no-commit-id", "-z", commit
+        )
+        commits.append((commit, set(names.split("\0")[:-1])))
 
     paths, unverified = [], set()
     # Covered paths count even when untouched: a candidate that never landed is not on HEAD.
-    for path in sorted(set(owners).union(*(touched for _, _, touched in commits))):
+    for path in sorted(set(owners).union(*(touched for _, touched in commits))):
         if path.startswith("odd/tasks/"):
             continue
         owner = owners.get(path)
@@ -80,17 +80,22 @@ def main():
             continue
         paths.append(path)
         landing = owner and next(
-            (commit for commit, _, _ in commits if tree(commit).get(path) == tree(owner).get(path)), None
+            (commit for commit, _ in commits if tree(commit).get(path) == tree(owner).get(path)), None
         )
         after = set(output("rev-list", f"{landing}..HEAD").split()) if landing else None
         unverified.update(
-            commit for commit, _, touched in commits if path in touched and (after is None or commit in after)
+            commit for commit, touched in commits if path in touched and (after is None or commit in after)
         )
 
     if not paths:
-        print("verified: HEAD matches the verified candidate")
+        print("verified: no unverified paths outside odd/tasks/")
         return 0
-    print("unverified commits:", *(line for commit, line, _ in commits if commit in unverified), sep="\n  ")
+    lines = [
+        output("log", "-1", "--format=%h %s", commit).removesuffix("\n")
+        for commit, _ in commits
+        if commit in unverified
+    ]
+    print("unverified commits:", *lines, sep="\n  ")
     print("unverified paths:", *paths, sep="\n  ")
     return 1
 

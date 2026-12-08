@@ -53,7 +53,7 @@ report() {
 prints() { [[ "$code" == "$1" && ! -s "$T/err" && "$(cat "$T/stdout")" == "$2" ]]; }
 rejects() { [[ "$code" == 2 && ! -s "$T/out" && "$(cat "$T/err")" == "odd-flow: "* ]]; }
 
-verified='verified: HEAD matches the verified candidate'
+verified='verified: no unverified paths outside odd/tasks/'
 
 git init -q "$T/repo" || exit 1
 change app.py base
@@ -303,6 +303,49 @@ report prints 1 "unverified commits:
   $(short HEAD~1) unrelated between the bases
 unverified paths:
   ord_u.py"
+
+change soh_ok.py one
+soh=$(candidate soh_ok.py) || exit 1
+change $'\001soh_sneak.py' unverified
+commit 'land soh_ok with an unverified file'
+label='a name that starts with SOH is a distinct unverified path'
+run "$T/repo" "$soh"
+report prints 1 "unverified commits:
+  $(short HEAD) land soh_ok with an unverified file
+unverified paths:
+  "$'\001soh_sneak.py'
+
+change soh_msg.py one
+soh_subject=$(candidate soh_msg.py) || exit 1
+commit 'land soh_msg'
+change soh_msg.py two
+commit $'tweak\001soh subject'
+label='a commit subject containing SOH is printed whole'
+run "$T/repo" "$soh_subject"
+report prints 1 "unverified commits:
+  $(short HEAD) "$'tweak\001soh subject'"
+unverified paths:
+  soh_msg.py"
+
+change $'cr_a\rb.py' one
+cr=$(candidate $'cr_a\rb.py') || exit 1
+commit 'land a name with a carriage return'
+change $'cr_a\nb.py' unverified
+commit 'add the line feed name'
+label='a line feed name beside a verified carriage return name is unverified'
+run "$T/repo" "$cr"
+report prints 1 "unverified commits:
+  $(short HEAD) add the line feed name
+unverified paths:
+  "$'cr_a\nb.py'
+
+change $'cr_a\rb.py' two
+commit 'tweak the carriage return name'
+label='a carriage return in a listed name is printed as is'
+run "$T/repo" "$cr"
+# The raw output, since the normalized copy drops carriage returns.
+keeps_cr() { [[ "$code" == 1 ]] && grep -qF $'  cr_a\rb.py' "$T/out"; }
+report keeps_cr
 
 label='a missing candidate is a usage error'
 run "$T/repo"
