@@ -9,6 +9,10 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ## [Unreleased]
 
+### Added
+
+- `skills/odd-flow/scripts/verify_delta.py` lists the commits and paths on `HEAD` that no verified candidate covers, so the close names them as unverified (#267).
+
 ### Fixed
 
 - Fixed broken inline code spans containing a literal backtick around the Windows Antigravity character class in `docs/permission-prompts.md` and `CHANGELOG.md` using CommonMark double-backtick spans (#264), told upgraders in `skills/odd-flow/references/orca-antigravity.md` to replace any older Windows rule rather than keeping both, noted in `docs/permission-prompts.md` that the personal-account probe's session `--settings` replaces the user's `ask` and `deny` lists for that run, and scoped the `--settings` and `ODD_FLOW_DISABLE=1` checks in `tests/agy-permission-rules-check.sh` to the safety section (#265).
