@@ -21,11 +21,11 @@ commit() {
   g add -A && g commit -q -m "$1" || exit 1
 }
 
-# A verify candidate: an unreferenced commit of one path on top of HEAD.
+# A verify candidate: an unreferenced commit of the given paths on top of HEAD.
 candidate() {
   local tree
   GIT_INDEX_FILE="$T/index" g read-tree HEAD &&
-    GIT_INDEX_FILE="$T/index" g add -- "$1" &&
+    GIT_INDEX_FILE="$T/index" g add -- "$@" &&
     tree=$(GIT_INDEX_FILE="$T/index" g write-tree) &&
     g commit-tree "$tree" -p HEAD -m candidate
 }
@@ -124,6 +124,166 @@ report prints 1 "unverified commits:
   $(short HEAD) tweak unit five
 unverified paths:
   b.py"
+
+change seq_a.py one
+seq_first=$(candidate seq_a.py) || exit 1
+commit 'seq unit one'
+change seq_a.py two
+change seq_b.py two
+seq_second=$(candidate seq_a.py seq_b.py) || exit 1
+commit 'seq unit two'
+change seq_a.py one
+commit 'revert seq_a'
+label='a revert to the file version of an earlier candidate is unverified'
+run "$T/repo" "$seq_first" "$seq_second"
+report prints 1 "unverified commits:
+  $(short HEAD) revert seq_a
+unverified paths:
+  seq_a.py"
+
+change seq_c.py late
+commit 'add seq_c'
+label='a revert is still named beside another unverified path'
+run "$T/repo" "$seq_first" "$seq_second"
+report prints 1 "unverified commits:
+  $(short HEAD) add seq_c
+  $(short HEAD~1) revert seq_a
+unverified paths:
+  seq_a.py
+  seq_c.py"
+
+change tri_a.py one
+tri_first=$(candidate tri_a.py) || exit 1
+commit 'tri unit one'
+change tri_b.py one
+tri_second=$(candidate tri_b.py) || exit 1
+commit 'tri unit two'
+change tri_c.py one
+tri_third=$(candidate tri_c.py) || exit 1
+commit 'tri unit three'
+g rm -q tri_b.py
+commit 'roll back tri_b'
+label='a rollback of a middle unit is unverified'
+run "$T/repo" "$tri_first" "$tri_second" "$tri_third"
+report prints 1 "unverified commits:
+  $(short HEAD) roll back tri_b
+unverified paths:
+  tri_b.py"
+
+change par_a.py one
+change par_b.py two
+par_first=$(candidate par_a.py) || exit 1
+par_second=$(candidate par_b.py) || exit 1
+g add -- par_a.py && g commit -q -m 'land parallel unit one' || exit 1
+commit 'land parallel unit two'
+change par_b.py three
+commit 'tweak parallel unit two'
+label='candidates from one base landed apart name neither landing commit'
+run "$T/repo" "$par_first" "$par_second"
+report prints 1 "unverified commits:
+  $(short HEAD) tweak parallel unit two
+unverified paths:
+  par_b.py"
+
+change both_a.py one
+change both_b.py two
+both_first=$(candidate both_a.py) || exit 1
+both_second=$(candidate both_b.py) || exit 1
+commit 'land both units'
+change both_a.py three
+commit 'tweak both_a'
+label='candidates from one base landed together do not name the landing commit'
+run "$T/repo" "$both_first" "$both_second"
+report prints 1 "unverified commits:
+  $(short HEAD) tweak both_a
+unverified paths:
+  both_a.py"
+
+change old_name.py kept
+commit 'add old_name'
+g mv old_name.py new_name.py
+renaming=$(candidate old_name.py new_name.py) || exit 1
+commit 'rename unit'
+label='a candidate that renames a file covers both names'
+run "$T/repo" "$renaming"
+report prints 0 "$verified"
+
+g mv new_name.py moved.py
+commit 'rename after verify'
+label='a rename after verify lists both names'
+run "$T/repo" "$renaming"
+report prints 1 "unverified commits:
+  $(short HEAD) rename after verify
+unverified paths:
+  moved.py
+  new_name.py"
+
+change 'glob/[v].py' one
+change glob/v.py one
+globbed=$(candidate glob) || exit 1
+commit 'glob unit'
+change glob/v.py two
+commit 'edit v'
+change 'glob/[v].py' two
+commit 'edit the bracketed name'
+change glob/v.py one
+commit 'restore v'
+label='a file name with glob characters matches only itself'
+run "$T/repo" "$globbed"
+report prints 1 "unverified commits:
+  $(short HEAD~1) edit the bracketed name
+unverified paths:
+  glob/[v].py"
+
+change near.py one
+near=$(candidate near.py) || exit 1
+commit 'near unit'
+change odd/tasks_other/x.md notes
+commit 'write beside the task directory'
+label='only the task directory itself is ignored'
+run "$T/repo" "$near"
+report prints 1 "unverified commits:
+  $(short HEAD) write beside the task directory
+unverified paths:
+  odd/tasks_other/x.md"
+
+change clash.py base
+clash=$(candidate clash.py) || exit 1
+commit 'clash unit'
+trunk=$(g symbolic-ref --short HEAD) || exit 1
+g checkout -q -b side || exit 1
+change clash.py side
+commit 'side edit'
+g checkout -q "$trunk" || exit 1
+change clash.py trunk
+commit 'trunk edit'
+g merge -q side >/dev/null 2>&1
+change clash.py resolved
+commit 'resolve the merge'
+label='a conflict resolution after verify is named with both sides'
+run "$T/repo" "$clash"
+resolution() {
+  [[ "$code" == 1 && ! -s "$T/err" && "$(wc -l <"$T/stdout" | tr -d ' ')" == 6 ]] &&
+    [[ "$(grep -cE ' (resolve the merge|side edit|trunk edit)$' "$T/stdout")" == 3 ]] &&
+    [[ "$(tail -n 1 "$T/stdout")" == '  clash.py' ]]
+}
+report resolution
+
+change never.py one
+never=$(candidate never.py) || exit 1
+label='a candidate that never landed leaves its path unverified'
+run "$T/repo" "$never"
+report prints 1 "unverified commits:
+unverified paths:
+  never.py"
+rm "$T/repo/never.py"
+
+label='a missing candidate is a usage error'
+run "$T/repo"
+report rejects
+label='an unknown flag is a usage error'
+run "$T/repo" --nope "$first"
+report rejects
 
 label='an unknown SHA is rejected'
 run "$T/repo" "$first" 0123456789012345678901234567890123456789
