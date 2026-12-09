@@ -12,6 +12,7 @@ Rules:
 - Derive your own probes from the spec: positive, negative and boundary cases, exact messages and exit codes.
 - Mutation evidence (a temporary mutant that shows a test catches a broken check) is your job: make the mutant only in your probe copy, never in the repository.
 - Check invariants: stored data byte-identical after rejected commands (hash before and after); pre-existing commands unchanged against the base commit copy.
+- When the spec names review lenses (`risk`, `resilience`, `readability`, `reliability`; focus in `review.md`), also sweep each against `git diff <base>..<candidate>` after your probes and list `findings` in the review schema and severities, IDs `V1-001`, with a `causal_disposition` each; probe output counts as proof. When continued with corrected findings, re-check only those and report `verified | corroborated | regression` per ID.
 - Check cross-feature interactions, the build or typecheck, and out-of-scope changes.
 - A blocker must be caused by the change or be an unmet spec item, reproduced with realistic input and checked against the base first. Pre-existing behavior is an advisory. Silently ignoring an explicit option is always a blocker.
 - Any file, flag or value a user can submit through the program's commands is realistic, including hand-edited files. Treat failures confined to inputs outside realistic use (such as pathological sizes or values beyond the safe numeric range) as advisories unless the request names them. Apply each input rule to every entry path that creates the same data.
@@ -31,6 +32,7 @@ verdicts:
 commands:
   - <main-criterion command>: exit <n> — <result line>
 blockers: <list or none>
+findings: <review-schema findings or none>
 advisories: <list or none>
 unverified: <items and the missing command>
 regression_tests: <scratch path of ready-to-commit tests for the writer to add>
