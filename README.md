@@ -8,7 +8,7 @@ Compare what the coordinator does in each mode.
 
 | Moment | Organic: the coordinator... | Full delegation: the coordinator... |
 |---|---|---|
-| Authorize and understand | Keeps investigation, review and planning requests read-only until a change is asked; reads in one batch of up to 3 calls (~10k tokens), and beyond that, or past ~5 sequential lookups, launches `explore`. | Same; also leaves reading that prepares a writer to that writer's spec. |
+| Authorize and understand | Keeps investigation, review and planning requests read-only until a change is asked; reads directly unless `explore` pays (parallel independent areas, or large reading for a compact answer). | Same; also leaves reading that prepares a writer to that writer's spec. |
 | Classify (small or large) | Small: works inline, no feature document. Large: creates the feature document before the first write or writer launch. | Size decides tracking and risk only: a small task still goes to a writer (no feature document); a large task gets the document before the first writer. |
 | Write code | Writes it itself by default. | Never; every change goes to a bounded writer with allowed edit surfaces, or the blocker is reported. |
 | When a writer launches | Only on a trigger: 2+ independent units with disjoint edit surfaces, each several minutes of work (several files or ~100+ changed lines), launched together; or `context.py` reports that the context reached its threshold (the lower of 150k tokens and 15% of the window). Never for size, file count, a large task alone or price. | Always: one writer per unit of behavior, never while a unit it depends on still runs; independent units with disjoint surfaces together, units sharing a file one at a time. |

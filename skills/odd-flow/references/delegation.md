@@ -4,7 +4,7 @@ Who writes, and the writer triggers, are the active mode file's rule. The trigge
 
 | Trigger | Condition | Role |
 |---|---|---|
-| Mapping | Understanding needs more than the parent's read budget (3 calls, ~10k tokens) or more than ~5 sequential lookups | `explore` |
+| Mapping | Independent areas can run in parallel, or large reading needs only a compact answer; otherwise read directly | `explore` |
 | Advise | (1) Before the first writer of a large or high-risk task, on plan and approach; (2) at a real design fork, before asking the user or deciding a delegated fork; (3) when stuck: a second correction round for the same problem, or a verified change that failed in real use | `advise` (optional) |
 | Verification | The change's Risk line names a high-risk item: one completion check covering the chosen review lenses (`review.md`) | `verify` |
 | Review | The user asks for review (ordinary or dual) | `review`, `refute`; dual also uses `review-second` |
