@@ -41,9 +41,9 @@ PAYLOADS = {
     ("session-start", "claude"): {"source": "startup", "session_id": "s"},
     ("session-start", "codex"): {"source": "startup", "session_id": "s"},
     ("session-start", "antigravity"): {"source": "startup", "conversationId": "s"},
-    ("prompt-submit", "claude"): {"session_id": "s", "prompt": "hello"},
-    ("prompt-submit", "codex"): {"session_id": "s", "prompt": "hello"},
-    ("prompt-submit", "antigravity"): {"conversationId": "s", "lastUserInput": "hello", "invocationNum": 0},
+    ("prompt-submit", "claude"): {"session_id": "w", "prompt": "# Role: write"},
+    ("prompt-submit", "codex"): {"session_id": "w", "prompt": "# Role: write"},
+    ("prompt-submit", "antigravity"): {"conversationId": "w", "lastUserInput": "# Role: write", "invocationNum": 0},
     ("pre-tool-use", "claude"): {"session_id": "s", "tool_name": "Write", "cwd": str(workspace),
                                  "tool_input": {"file_path": "code.py"}},
     ("pre-tool-use", "codex"): {"session_id": "s", "tool_name": "apply_patch", "cwd": str(workspace),
@@ -78,6 +78,8 @@ class OptOutCheck(unittest.TestCase):
                 with self.subTest(hook=hook, runtime=runtime, env=env):
                     result = run(hook, runtime, **env)
                     self.assertNotEqual(result.stdout, "")
+                    if hook == "prompt-submit":
+                        self.assertIn("dispatched worker", result.stdout)
                     if hook == "pre-tool-use":
                         self.assertIn("deny", result.stdout)
 
