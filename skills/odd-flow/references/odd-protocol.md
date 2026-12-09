@@ -11,7 +11,7 @@ Run these steps in order on every request.
 ## 2. Explore
 
 - Before proposing or writing, explore only for a map you need to decide or route. Never explore files that will be read anyway before the write.
-- Parent read budget: one parallel batch, ≤3 calls, ~10k tokens; beyond that, the mapping trigger holds (`delegation.md`).
+- Read directly unless `explore` pays: parallel independent areas, or large reading for a compact answer (`delegation.md`).
 
 ## 3. Resolve uncertainty
 
