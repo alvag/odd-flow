@@ -71,9 +71,10 @@ for rt in claude codex; do
   check "worker line persists [$rt]" '[ "$(run_ps w9 "\"hello\"" "$rt" "$@")" = "$worker_line" ]'
   check "advise role marks worker [$rt]" '[ "$(run_ps a9 "\"# Role: advise\"" "$rt" "$@")" = "$worker_line" ]'
   run_ps p9 '"hello"' "$rt" "$@" >/dev/null
-  check "parent stays coordinator [$rt]" '[[ "$(run_ps p9 "\"# Role: write\"" "$rt" "$@")" == "odd-flow mode: full-delegation"* ]]'
-  check "role must be whole first line [$rt]" '[[ "$(run_ps x9 "\"# Role: write extra\"" "$rt" "$@")" == "odd-flow mode: full-delegation"* ]]'
-  check "no data dir keeps coordinator [$rt]" '[[ "$(printf "%s\n" "{\"session_id\":\"n9\",\"prompt\":\"# Role: write\"}" | ODD_ORCHESTRATOR_MODE=full-delegation PLUGIN_ROOT="$root" python3 -I "$root/scripts/prompt-submit.py" "$@")" == *"odd-flow mode: full-delegation"* ]]'
+  check "parent gets no worker line [$rt]" '[[ "$(run_ps p9 "\"# Role: write\"" "$rt" "$@")" == "" ]]'
+  check "repeat prompt without a mode change emits nothing [$rt]" '[ -z "$(run_ps p9 "\"again\"" "$rt" "$@")" ]'
+  check "role must be whole first line [$rt]" '[[ "$(run_ps x9 "\"# Role: write extra\"" "$rt" "$@")" == "" ]]'
+  check "no data dir keeps coordinator [$rt]" '[[ "$(printf "%s\n" "{\"session_id\":\"n9\",\"prompt\":\"# Role: write\"}" | ODD_ORCHESTRATOR_MODE=full-delegation PLUGIN_ROOT="$root" python3 -I "$root/scripts/prompt-submit.py" "$@")" == "" ]]'
 done
 export ODD_FLOW_STATE_DIR="$tmp"
 windows_token_acl() {
@@ -131,7 +132,7 @@ out=$(marker_prompt trailing-worker "\\n  ODD-Flow-Worker: VeRiFy $token  \\n \\
 check "trailing token gives Codex worker context" '[ "$out" = "$worker_line" ]'
 check "accepted Codex token record is removed" '[ ! -e "$ODD_FLOW_STATE_DIR/worker-tokens/$(sha "$token")" ]'
 out=$(marker_prompt reused-token "odd-flow-worker: verify $token")
-check "reused token leaves Codex coordinator context" '[[ "$out" == "odd-flow mode: full-delegation"* ]]'
+check "reused token leaves Codex coordinator context" '[[ "$out" == "" ]]'
 
 token=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 issue "$token" write 0
@@ -142,10 +143,10 @@ for session in tokened-dispatch reused-tokened-dispatch; do
   check "$session leaves no Codex token record" '[ ! -e "$ODD_FLOW_STATE_DIR/worker-tokens/$(sha "$token")" ]'
 done
 out=$(run_ps copied-dispatch-marker "\"odd-flow-worker: write $token\"" codex --runtime codex)
-check "copied dispatch marker leaves the new Codex session in coordinator context" '[[ "$out" == "odd-flow mode: full-delegation"* ]]'
+check "copied dispatch marker leaves the new Codex session in coordinator context" '[[ "$out" == "" ]]'
 
 out=$(marker_prompt bare-marker "odd-flow-worker: verify")
-check "bare marker leaves Codex coordinator context" '[[ "$out" == "odd-flow mode: full-delegation"* ]]'
+check "bare marker leaves Codex coordinator context" '[[ "$out" == "" ]]'
 
 for scenario in wrong-role expired-token future-token malformed-token missing-record; do
   case "$scenario" in
@@ -156,7 +157,7 @@ for scenario in wrong-role expired-token future-token malformed-token missing-re
     missing-record) token=55555555555555555555555555555555 ;;
   esac
   out=$(marker_prompt "$scenario" "odd-flow-worker: verify $token")
-  check "$scenario leaves Codex coordinator context" '[[ "$out" == "odd-flow mode: full-delegation"* ]]'
+  check "$scenario leaves Codex coordinator context" '[[ "$out" == "" ]]'
 done
 
 quoted='\"Brief_9-a\"'
@@ -177,7 +178,7 @@ for scenario in quoted-worker unquoted-worker wrapped-parent double-closing; do
   out=$(marker_prompt "$scenario" "\\n<pasted_content id=$tag_id>\\nTask text\\n$tail")
   case "$scenario" in
     *-worker) check "$scenario gives Codex worker context" '[ "$out" = "$worker_line" ]' ;;
-    *) check "$scenario leaves Codex coordinator context" '[[ "$out" == "odd-flow mode: full-delegation"* ]]' ;;
+    *) check "$scenario leaves Codex coordinator context" '[[ "$out" == "" ]]' ;;
   esac
 done
 
@@ -189,7 +190,7 @@ else
   chmod 755 "$ODD_FLOW_STATE_DIR/worker-tokens"
 fi
 out=$(marker_prompt loose-worker-tokens "odd-flow-worker: verify $token")
-check "loose worker-tokens directory leaves Codex coordinator context" '[[ "$out" == "odd-flow mode: full-delegation"* ]]'
+check "loose worker-tokens directory leaves Codex coordinator context" '[[ "$out" == "" ]]'
 check "loose worker-tokens directory keeps the Codex token record" '[ -f "$ODD_FLOW_STATE_DIR/worker-tokens/$(sha "$token")" ]'
 
 printf 'export const value: number = 1;\n' > "$tmp/type-strip-probe.ts"

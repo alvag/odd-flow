@@ -345,15 +345,7 @@ def prompt_context(session_id):
         return (
             "You are a dispatched worker. Follow your spec's role rules, not the coordinator rules from session start."
         ) if full else ""
-    notice = mode_change_notice(session_id, state)
-    if not full:
-        return notice
-    line = (
-        f"odd-flow mode: full-delegation ({state.get('source')}). The parent coordinates and writes "
-        "only what the mode file lists; bounded writers make all other workspace changes. "
-        f"Rules: skills/odd-flow/{state.get('rules')}."
-    )
-    return f"{notice}\n{line}" if notice else line
+    return mode_change_notice(session_id, state)
 
 
 def antigravity_main():

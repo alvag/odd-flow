@@ -122,12 +122,8 @@ class AntigravityPluginCheck(unittest.TestCase):
 
         set_session_mode("full-delegation")
         self.run_hook(json.dumps({"conversationId": conversation, "source": "startup"}), hook_env)
-        self.assertEqual(
-            self.message(prompt(0)),
-            "odd-flow mode: full-delegation (session (ANTIGRAVITY_CONVERSATION_ID)). "
-            "The parent coordinates and writes only what the mode file lists; bounded writers "
-            "make all other workspace changes. Rules: skills/odd-flow/references/mode-full-delegation.md.",
-        )
+        self.assertEqual(prompt(0), [])
+        self.assertEqual(prompt(0), [])
         set_session_mode("organic")
         self.assertEqual(prompt(1), [])
         self.assertEqual(
@@ -170,13 +166,14 @@ class AntigravityPluginCheck(unittest.TestCase):
 
         def prompt(session, value):
             payload = json.dumps({"conversationId": session, "invocationNum": 0, "lastUserInput": value})
-            return self.message(self.run_hook(payload, hook_env, script="prompt-submit.py"))
+            steps = self.run_hook(payload, hook_env, script="prompt-submit.py")
+            return self.message(steps) if steps else ""
 
         def marker_context(session, tail):
             return prompt(session, "Updated Orca dispatch\n" + tail)
 
         def parent(context):
-            self.assertTrue(context.startswith("odd-flow mode: full-delegation"), context)
+            self.assertEqual(context, "")
 
         token = "1" * 32
         record = issue(token)

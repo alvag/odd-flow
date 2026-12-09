@@ -86,10 +86,8 @@ class PreInvocationCheck(unittest.TestCase):
         step, = steps
         return step["systemMessage"]["systemMessage"]
 
-    def test_parent_reinjection_only_on_first_invocation(self):
-        for number in (0, self.OMIT, None):
-            self.assertIn("odd-flow mode: full-delegation", self.text(self.invoke("parent", "hello", number=number)))
-        for number in (1, 2, "0"):
+    def test_steady_parent_emits_nothing(self):
+        for number in (0, self.OMIT, None, 1, 2, "0"):
             self.assertEqual(self.invoke("parent", "hello", number=number), [])
 
     def test_worker_marker_and_message(self):
