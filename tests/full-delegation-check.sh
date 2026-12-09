@@ -78,12 +78,11 @@ has "tracking: mirror only at close or unfinished stop" 'Mirror the full documen
 has "memory: report missing CLI" 'If the `engram` CLI is missing or its save fails, report that the save failed; do not try another path.' "$mem"
 
 out=$(hook prompt-submit.py '{"session_id":"s2","prompt":"hi"}' | ctx)
-has "full delegation prompts get the per-turn mode line" "odd-flow mode: full-delegation" "$out"
-has "per-turn line names the rules file" "references/mode-full-delegation.md" "$out"
-has "per-turn line keeps parent writes to the closed list" "The parent coordinates and writes only what the mode file lists; bounded writers make all other workspace changes." "$out"
+[ -z "$out" ] && ok "steady full delegation prompt emits nothing" || ko "steady full delegation prompt emits nothing" "${out:0:200}"
+out=$(hook prompt-submit.py '{"session_id":"s2","prompt":"again"}' | ctx)
+[ -z "$out" ] && ok "repeat full delegation prompt emits nothing" || ko "repeat full delegation prompt emits nothing" "${out:0:200}"
 
 # --- replay a mid-session mode switch on Claude ---
-full_line="$out"
 data="$T/claude-data"
 sid='{"session_id":"claude-switch","prompt":"hi"}'
 marker="$data/session-modes/$(printf claude-switch | sha256)"
@@ -97,7 +96,7 @@ for source in startup resume clear compact; do
 done
 $recorded && ok "Claude SessionStart overwrites the mode for every source" || ko "Claude SessionStart overwrites the mode for every source"
 out=$(hook prompt-submit.py "$sid" CLAUDE_PLUGIN_DATA="$data" | ctx)
-[[ "$out" == "$full_line" ]] && ok "unchanged Claude mode preserves exactly the per-turn line" || ko "unchanged Claude mode preserves exactly the per-turn line" "$out"
+[[ -z "$out" ]] && ok "unchanged Claude mode emits nothing" || ko "unchanged Claude mode emits nothing" "$out"
 hook session-start.py '{"source":"startup","session_id":"worker"}' CLAUDE_PLUGIN_DATA="$data" >/dev/null
 hook prompt-submit.py '{"session_id":"worker","prompt":"# Role: write"}' CLAUDE_PLUGIN_DATA="$data" >/dev/null
 
@@ -111,8 +110,7 @@ out=$(hook prompt-submit.py '{"session_id":"worker","prompt":"hi"}' ODD_ORCHESTR
 [[ -z "$out" ]] && ok "Claude worker gets no mode-change notice" || ko "Claude worker gets no mode-change notice" "$out"
 out=$(hook prompt-submit.py "$sid" ODD_ORCHESTRATOR_MODE=full-delegation CLAUDE_PLUGIN_DATA="$data" | ctx)
 back_line='odd-flow mode changed to full-delegation (env ODD_ORCHESTRATOR_MODE); the session-start organic rules no longer apply. Rules: skills/odd-flow/references/mode-full-delegation.md.'
-env_full_line=${full_line/'(profile A)'/'(env ODD_ORCHESTRATOR_MODE)'}
-[[ "$out" == "$back_line"$'\n'"$env_full_line" ]] && ok "Claude full switch adds one notice before the per-turn line" || ko "Claude full switch adds one notice before the per-turn line" "$out"
+[[ "$out" == "$back_line" ]] && ok "Claude full switch emits exactly the notice" || ko "Claude full switch emits exactly the notice" "$out"
 
 out=$(hook session-start.py '{"source":"startup","session_id":"s3"}' ODD_ORCHESTRATOR_MODE=bogus | ctx)
 has "unresolved mode falls back to organic and says so" "mode unresolved" "$out"
@@ -199,7 +197,7 @@ out=$(hook session-start.py '{"source":"startup","session_id":"s4"}' ODD_ORCHEST
 [[ "$out" == "$(tr -d '\r' < "$S/assets/core-block-full-delegation.md")"* ]] \
   && ok "env full-delegation survives an invalid profiles file" || ko "env full-delegation survives an invalid profiles file" "${out:0:200}"
 out=$(hook prompt-submit.py '{"session_id":"s4"}' ODD_ORCHESTRATOR_MODE=full-delegation | ctx)
-has "per-turn line with env override and invalid file" "odd-flow mode: full-delegation" "$out"
+[ -z "$out" ] && ok "env override with invalid file emits nothing per turn" || ko "env override with invalid file emits nothing per turn" "${out:0:200}"
 mv "$T/profiles.json.bak" "$T/profiles.json"
 
 echo "passed=$pass failed=$fail scratch=$T"

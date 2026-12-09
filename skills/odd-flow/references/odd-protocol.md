@@ -38,7 +38,7 @@ Small path: RED before fixing when a test applies; focused test and suite once e
 3. Contracts others consume: changing or removing public API, CLI flags, config formats, exports; unrequested changes in shared code. Adding a flag or optional field is not.
 4. Concurrency: locks, races, async ordering.
 5. Delivery or environment: installers, release, CI, deploy, dependencies.
-6. No test would catch a regression in what changes.
+6. No test would catch a regression in behavior other people or code depend on.
 
 "Unclear" counts as high only when a bounded look cannot tell whether items 1-5 apply.
 

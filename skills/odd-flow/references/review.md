@@ -5,12 +5,11 @@ Verification checks the request; review is an adversarial outside view of an alr
 ## When
 
 - Choose the review type first. Run dual review only on these requests: "revisión dual", "dual review", "doble revisión", "sométela a juicio", or "ponla a juicio"; "haz una segunda revisión" stays an ordinary review; if the request is unclear, ask "¿review normal o dual?" before launching either review. High risk alone does not trigger dual review. The forecast below applies only to ordinary review. For a dual request, use the forecast and steps in [Dual review](#dual-review).
-- If the user asks for review, give the one-line forecast (lenses, roles, at most one correction) and wait for a yes.
-- Otherwise, if the change names a high-risk item and verification passed, give the same forecast as a notice and launch without waiting for a yes.
+- If the user asks for review, give the one-line forecast (lenses, roles, at most one correction) as a notice, then launch.
 
 ## Candidate
 
-Run formatters, then pin before launching: base commit, candidate commit and changed paths. Reviewers read `git diff <base>..<candidate>`, never the live worktree.
+Run formatters, then pin before launching: base commit, candidate commit and changed paths. Reviewers and the completion check read `git diff <base>..<candidate>`, never the live worktree.
 
 ## Lenses
 
@@ -23,7 +22,7 @@ Pick only the lenses the change's consequences touch, one per concern.
 | `readability` | What others read or depend on changes: public APIs, messages, docs, structure |
 | `reliability` | Logic or observable behavior changes that tests should pin |
 
-Launch one `review` worker per lens together via `scripts/spec.py` (`review`) and the lens name.
+For an ordinary review, launch one `review` worker per lens together via `scripts/spec.py` (`review`) and the lens name.
 
 ## Reducing findings
 
@@ -32,9 +31,13 @@ Launch one `review` worker per lens together via `scripts/spec.py` (`review`) an
 3. One bounded correction: one batch fixing every corroborated finding and nothing else, only in the candidate's paths, at most `min(200, ceil(candidate_changed_lines / 2))` lines. Writer: the active mode file (Review correction).
 4. Validate once with a `verify` worker scoped to the original specs plus corrected findings. A regression or unfixed finding escalates to the user; no second correction or review round.
 
+## Completion check
+
+On a high-risk change, after the spot check, launch one `verify` worker on the pinned candidate, naming the lenses chosen above. No `review` worker follows. Apply step 1 of [Reducing findings](#reducing-findings). The parent judges each blocking finding from its repro; `refute` runs only for a finding the parent disputes (step 2 outcome rules). Then one bounded correction (step 3), and the same `verify` worker, continued, re-checks only the corrected findings. A regression or unfixed finding escalates to the user.
+
 ## Dual review
 
-Triggers: [When](#when). Give a one-line forecast and wait for a yes: both reviewers' agents and models from `resolve review` and `resolve review-second`, note if they share one model (same resolved agent and model), and at most two correction rounds.
+Triggers: [When](#when). Give a one-line forecast as a notice, then launch: both reviewers' agents and models from `resolve review` and `resolve review-second`, note if they share one model (same resolved agent and model), and at most two correction rounds.
 
 Pin the change as in [Candidate](#candidate). Launch both reviewers concurrently via `scripts/spec.py` (`review`) with `Mode: dual`, the pinned candidate, criteria, and assigned ID prefix (`D1` for `review`, `D2` for `review-second`). Each covers all four lenses in one sweep and reports once without seeing the other's output.
 
@@ -52,6 +55,8 @@ If dual review ran, report `Review: done (dual)` regardless of the `Risk:` line.
 
 Otherwise, if `Risk:` names a high-risk item, add exactly one line: `Review: done | declined | skipped (<reason>)`. With `Risk: none`, omit it.
 
-- `done`: Review ran. Report per lens: findings kept, refuted, follow-ups, correction commit, validation result.
-- `declined`: The user said no to the forecast.
+- `done`: Review ran, or on a high-risk change the completion check ran. Report per lens: findings kept, refuted, follow-ups, correction commit, validation result.
+- `declined`: The user stopped the review after the notice.
 - `skipped (<reason>)`: Review did not run for another reason (failed verification, user stop, worker launch failure).
+
+When the `verify` role resolves to the writer's agent, say in the close that the completion check was not cross-family.
