@@ -15,8 +15,8 @@ Compare what the coordinator does in each mode.
 | What it may write | Any workspace file; outside the workspace only after the user names the file and confirms the exact diff. | Only scratch outside the workspace, `odd/tasks/*.md`, Engram, Git operations (including resolving unmerged conflict files), and confirmed `profile.py` or `init.py` outputs; externally, the same named-file rule. In Claude Code, Codex and Antigravity, the parent guard denies other direct workspace edits (not shell writes). |
 | A writer returns | Re-runs the reported command that proves the main acceptance criterion (spot check; the RED-to-GREEN test when the writer worked test-first). If the report left it out, runs it from the spec's `## Verification` and says so in the close. Also checks the changed files against the edit surface. | Same. |
 | The user names another agent | Launches the role that matches the request ("have Codex check this"). | Same. |
-| Completion check (`verify`) | When the change's Risk line names a high-risk item: one `verify` also covers the chosen review lenses; `refute` runs only on a finding the parent disputes. | Same. |
-| Review (`review`, `refute`) | When the user asks (ordinary or dual). | Same. |
+| Independent verification (`verify`) | When the change's Risk line names a high-risk item. | Same. |
+| Review (`review`, `refute`) | When the user asks (ordinary or dual), or verification passed on a high-risk change. | Same. |
 | Review corrections | Inline or with one writer. | Always one writer, with the corrected findings as its spec and the candidate's paths as its surface. |
 | A worker exhausts its bound | Names the cause; fixes inline when small and understood, otherwise relaunches once with the diagnosis and a new hypothesis. A repeated cause blocks the unit. | Launches one new writer with the diagnosis, the new evidence and a changed hypothesis or scope; never edits. A repeated cause blocks the unit. |
 | Without Orca | Subagents; with no subagent, runs each role inline, one unit at a time. | Subagents; with no subagent, reports the blocker for each pending writer unit and stops it. |
