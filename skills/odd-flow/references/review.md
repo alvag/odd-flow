@@ -6,10 +6,11 @@ Verification checks the request; review is an adversarial outside view of an alr
 
 - Choose the review type first. Run dual review only on these requests: "revisión dual", "dual review", "doble revisión", "sométela a juicio", or "ponla a juicio"; "haz una segunda revisión" stays an ordinary review; if the request is unclear, ask "¿review normal o dual?" before launching either review. High risk alone does not trigger dual review. The forecast below applies only to ordinary review. For a dual request, use the forecast and steps in [Dual review](#dual-review).
 - If the user asks for review, give the one-line forecast (lenses, roles, at most one correction) as a notice, then launch.
+- Otherwise, if the change names a high-risk item and verification passed, give the same forecast as a notice, then launch.
 
 ## Candidate
 
-Run formatters, then pin before launching: base commit, candidate commit and changed paths. Reviewers and the completion check read `git diff <base>..<candidate>`, never the live worktree.
+Run formatters, then pin before launching: base commit, candidate commit and changed paths. Reviewers read `git diff <base>..<candidate>`, never the live worktree.
 
 ## Lenses
 
@@ -22,7 +23,7 @@ Pick only the lenses the change's consequences touch, one per concern.
 | `readability` | What others read or depend on changes: public APIs, messages, docs, structure |
 | `reliability` | Logic or observable behavior changes that tests should pin |
 
-For an ordinary review, launch one `review` worker per lens together via `scripts/spec.py` (`review`) and the lens name.
+Launch one `review` worker per lens together via `scripts/spec.py` (`review`) and the lens name.
 
 ## Reducing findings
 
@@ -30,10 +31,6 @@ For an ordinary review, launch one `review` worker per lens together via `script
 2. Send every blocking finding in one batch to a `refute` worker. `corroborated` stays; `refuted` becomes advisory; `inconclusive` or missing escalates to the user. A parent-run `refute` (`orca-dispatch.md`, Without Orca) is not independent and never demotes: a finding it would refute goes to the user unchanged, refutation attached.
 3. One bounded correction: one batch fixing every corroborated finding and nothing else, only in the candidate's paths, at most `min(200, ceil(candidate_changed_lines / 2))` lines. Writer: the active mode file (Review correction).
 4. Validate once with a `verify` worker scoped to the original specs plus corrected findings. A regression or unfixed finding escalates to the user; no second correction or review round.
-
-## Completion check
-
-On a high-risk change, after the spot check, launch one `verify` worker on the pinned candidate, naming the lenses chosen above. No `review` worker follows. Apply step 1 of [Reducing findings](#reducing-findings). The parent judges each blocking finding from its repro; `refute` runs only for a finding the parent disputes (step 2 outcome rules). Then one bounded correction (step 3), and the same `verify` worker, continued, re-checks only the corrected findings. A regression or unfixed finding escalates to the user.
 
 ## Dual review
 
@@ -55,8 +52,8 @@ If dual review ran, report `Review: done (dual)` regardless of the `Risk:` line.
 
 Otherwise, if `Risk:` names a high-risk item, add exactly one line: `Review: done | declined | skipped (<reason>)`. With `Risk: none`, omit it.
 
-- `done`: Review ran, or on a high-risk change the completion check ran. Report per lens: findings kept, refuted, follow-ups, correction commit, validation result.
+- `done`: Review ran. Report per lens: findings kept, refuted, follow-ups, correction commit, validation result.
 - `declined`: The user stopped the review after the notice.
 - `skipped (<reason>)`: Review did not run for another reason (failed verification, user stop, worker launch failure).
 
-When the `verify` role resolves to the writer's agent, say in the close that the completion check was not cross-family.
+When `resolve review` gives the same agent and model as the writer or `verify`, say so in the close: the review added no second model.

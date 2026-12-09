@@ -24,7 +24,7 @@ In full delegation, hooks in Claude Code, Codex and Antigravity deny the parent'
 - Pass the user's request verbatim, or `Spec: odd/tasks/<feature>.md, T<n>, S<a>-S<b>`, as `delegation.md` (What the parent passes) says.
 - The writer runs `## Verification` checks and reports `<command>: <observed result>`, observing RED before it writes when a test applies.
 - For folders without Git, follow `no-git-folders.md`.
-- After it returns: re-run the reported command that proves the main acceptance criterion as a spot check and check the surface (`delegation.md`).
+- After it returns: re-run the reported command that proves the main acceptance criterion as a spot check and check the surface (`delegation.md`). A high-risk `Risk:` item still adds one independent `verify`.
 
 ## Without Orca
 

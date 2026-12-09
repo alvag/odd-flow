@@ -6,8 +6,8 @@ Who writes, and the writer triggers, are the active mode file's rule. The trigge
 |---|---|---|
 | Mapping | Independent areas can run in parallel, or large reading needs only a compact answer; otherwise read directly | `explore` |
 | Advise | (1) Before the first writer of a large or high-risk task, on plan and approach; (2) at a real design fork, before asking the user or deciding a delegated fork; (3) when stuck: a second correction round for the same problem, or a verified change that failed in real use | `advise` (optional) |
-| Verification | The change's Risk line names a high-risk item: one completion check covering the chosen review lenses (`review.md`) | `verify` |
-| Review | The user asks for review (ordinary or dual) | `review`, `refute`; dual also uses `review-second` |
+| Verification | The change's Risk line names a high-risk item | `verify` |
+| Review | The user asks for review (ordinary or dual), or verification passed on a change that names a high-risk item | `review`, `refute`; dual also uses `review-second` |
 | Named agent | User explicitly requests another agent ("have Codex check this") | matching role |
 
 Optional `advise`: skip silently with no fallback when `profile.py resolve advise` reports `configured: false`. One consultation per trigger, no back-and-forth, no other uses; pass context, options, and lean. Not a gate: nothing waits on it beyond its own answer, and the main session may set it aside with a stated reason.
