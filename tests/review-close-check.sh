@@ -24,7 +24,8 @@ need "$skill/SKILL.md" '(references/odd-protocol.md#7-close)' &&
 when=$(sed -n '/^## When$/,/^## Candidate$/p' "$refs/review.md")
 review_row=$(grep '^| Review |' "$refs/delegation.md")
 verify_row=$(grep '^| Verification |' "$refs/delegation.md")
-grep -qE '^- If the user asks for review, .*wait for a yes' <<< "$when" &&
+grep -qE '^- If the user asks for review, give the one-line forecast .* as a notice, then launch\.$' <<< "$when" &&
+    ! grep -qF 'yes' <<< "$when" &&
     ! grep -qF 'verification passed' <<< "$when" &&
     ! grep -qF 'high-risk' <<< "$review_row" &&
     ! grep -qF 'verification passed' <<< "$review_row" &&
@@ -44,6 +45,8 @@ grep -qF 'one `verify` worker' <<< "$check" &&
     fail 'S3: a high-risk change gets one verify worker covering the lenses, parent-judged findings, one correction and a same-worker re-check'
 
 close=$(sed -n '/^## Close$/,$p' "$refs/review.md")
+grep -qF '`declined`: The user stopped the review after the notice.' <<< "$close" ||
+    fail 'S5: declined means the user stopped the review after the forecast notice'
 grep -qF 'not cross-family' <<< "$close" &&
     grep -qF 'completion check' <<< "$close" ||
     fail 'S4: Close names the completion check under done and the not cross-family note'

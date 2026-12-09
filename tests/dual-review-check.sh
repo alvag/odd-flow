@@ -30,6 +30,9 @@ grep -qF 'High risk alone does not trigger dual review.' <<< "$when" ||
     fail 'S3: high risk alone cannot trigger dual review'
 grep -qF 'The forecast below applies only to ordinary review. For a dual request, use the forecast and steps in [Dual review](#dual-review).' <<< "$when" ||
     fail 'S3: dual requests use the dual forecast, not the ordinary forecast'
+grep -qF 'Give a one-line forecast as a notice, then launch:' <<< "$dual" &&
+    ! grep -qF 'yes' <<< "$dual" ||
+    fail 'S4: dual forecast is a notice followed by launch, not a wait for a yes'
 grep -qF 'note if they share one model (same resolved agent and model)' <<< "$dual" ||
     fail 'S4: forecast when both reviewers share an agent and model'
 grep '^| Review |' "$skill/references/delegation.md" | grep -qF 'dual also uses `review-second`' ||
