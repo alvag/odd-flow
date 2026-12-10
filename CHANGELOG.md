@@ -20,6 +20,8 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Fixed
 
+- `docs/permission-prompts.md` gives one method for Claude Code permission probes: sign in through the real config directory with `--setting-sources ""`, `--no-session-persistence`, a scratch `--settings` file and `CLAUDE_CODE_PLUGIN_DIRS` unset, and lists what it still writes. The Codex and Antigravity bullets no longer contradict it (#274).
+
 - `skills/odd-flow/references/orca-antigravity.md` tells an Antigravity parent in a linked Git worktree on macOS to run `git` and full test suites outside the sandbox, because inside it a suite can skip checks and still pass. `docs/permission-prompts.md` records the measured runs (#279).
 
 - In a linked Git worktree on macOS (`agy` 1.5.28, upstream `antigravity-cli#1988`), sandboxed `git` exits 128 because the sandbox blocks the common Git directory, and reading `.git` with a file tool prompts with deny only even when `allowNonWorkspaceAccess` is on. `skills/odd-flow/references/orca-antigravity.md` adds the sentence the parent puts in linked-worktree Antigravity specs so workers run `git` outside the sandbox and skip `.git` file reads, `docs/permission-prompts.md` records the measured runs and extends the `--add-dir` note to the Git directory, and `tests/agy-permission-rules-check.sh` pins the spec sentence (#278).
