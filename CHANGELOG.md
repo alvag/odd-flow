@@ -20,6 +20,10 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Fixed
 
+- With `allowNonWorkspaceAccess` off, Antigravity in Auto prompts when a file tool edits or overwrites an existing file outside the workspace (`agy` 1.5.28, macOS), and Orca offers only deny; creating a file does not prompt. `skills/odd-flow/references/orca-antigravity.md` has the sentence the parent adds to each Antigravity spec, so workers write new files in scratch. `docs/permission-prompts.md` records the trigger by mode, the optional `write_file` temp directory rule, and why odd-flow does not pass `--add-dir`: it can move the default working directory of commands (#275).
+
+- `docs/permission-prompts.md` notes that `sed_file` and `notebook_edit` appear in `agy` 1.5.28's tool list but no model could call them, so odd-flow's hook matcher does not list them (#273).
+
 - `skills/odd-flow/assets/roles/verify.md` now instructs `verify` workers to build probe copies inside Git repositories via a local `git clone --shared --no-checkout` and detached checkout into scratch rather than `git worktree add` or a plain copy (and to copy or extract from the shadow Git directory outside Git), and to report any skip caused by the copy under `unverified` (#276).
 
 - Fixed broken inline code spans containing a literal backtick around the Windows Antigravity character class in `docs/permission-prompts.md` and `CHANGELOG.md` using CommonMark double-backtick spans (#264), told upgraders in `skills/odd-flow/references/orca-antigravity.md` to replace any older Windows rule rather than keeping both, noted in `docs/permission-prompts.md` that the personal-account probe's session `--settings` replaces the user's `ask` and `deny` lists for that run, and scoped the `--settings` and `ODD_FLOW_DISABLE=1` checks in `tests/agy-permission-rules-check.sh` to the safety section (#265).
