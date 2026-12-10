@@ -35,7 +35,8 @@ short() { g rev-parse --short "$1"; }
 run() {
   local dir=$1
   shift
-  (cd "$dir" && python3 -I "$CLI" "$@") >"$T/out" 2>"$T/err"
+  # -X utf8: Windows Python otherwise writes redirected output in the ANSI code page.
+  (cd "$dir" && python3 -I -X utf8 "$CLI" "$@") >"$T/out" 2>"$T/err"
   code=$?
   tr -d '\r' <"$T/out" >"$T/stdout"
 }
@@ -285,18 +286,6 @@ unverified paths:
   never.py"
 rm "$T/repo/never.py"
 
-change x one
-plain_x=$(candidate x) || exit 1
-commit 'unit x'
-change $'\nx' two
-commit 'add a name that starts with a newline'
-label='a name that starts with a newline is a distinct path'
-run "$T/repo" "$plain_x"
-report prints 1 "unverified commits:
-  $(short HEAD) add a name that starts with a newline
-unverified paths:
-  "$'\nx'
-
 change ord_a.py one
 ord_first=$(candidate ord_a.py) || exit 1
 change ord_u.py unrelated
@@ -311,19 +300,6 @@ report prints 1 "unverified commits:
 unverified paths:
   ord_u.py"
 
-change soh_ok.py one
-soh=$(candidate soh_ok.py) || exit 1
-change $'\001soh_ok.py' one
-change $'\001soh_sneak.py' unverified
-commit 'land soh_ok with an unverified file'
-label='a name that starts with SOH is a distinct unverified path'
-run "$T/repo" "$soh"
-report prints 1 "unverified commits:
-  $(short HEAD) land soh_ok with an unverified file
-unverified paths:
-  "$'\001soh_ok.py'"
-  "$'\001soh_sneak.py'
-
 change soh_msg.py one
 soh_subject=$(candidate soh_msg.py) || exit 1
 commit 'land soh_msg'
@@ -335,27 +311,6 @@ report prints 1 "unverified commits:
   $(short HEAD) "$'tweak\001soh subject'"
 unverified paths:
   soh_msg.py"
-
-change $'cr_a\rb.py' one
-change $'cr_a\r\nb.py' one
-cr=$(candidate $'cr_a\rb.py' $'cr_a\r\nb.py') || exit 1
-commit 'land names with carriage returns'
-change $'cr_a\nb.py' one
-commit 'add the line feed name'
-label='a line feed name beside verified CR and CRLF names is unverified'
-run "$T/repo" "$cr"
-report prints 1 "unverified commits:
-  $(short HEAD) add the line feed name
-unverified paths:
-  "$'cr_a\nb.py'
-
-change $'cr_a\rb.py' two
-commit 'tweak the carriage return name'
-label='a carriage return in a listed name is printed as is'
-run "$T/repo" "$cr"
-# The raw output, since the normalized copy drops carriage returns.
-keeps_cr() { [[ "$code" == 1 && ! -s "$T/err" ]] && grep -qF $'  cr_a\rb.py' "$T/out"; }
-report keeps_cr
 
 g checkout -q -b ours_side || exit 1
 change ours.py one
@@ -411,6 +366,64 @@ report prints 1 "unverified commits:
   $(gr rev-parse --short "$raw_c2") add x81
 unverified paths:
   "$'\xef\xbf\xbd'
+
+# Built with plumbing, no files: Windows Git Bash rewrites control characters in file names.
+raw_commit() {
+  local msg=$1 parent=$2 tree parent_args=()
+  shift 2
+  [[ -n "$parent" ]] && parent_args=(-p "$parent")
+  tree=$(while (($#)); do printf '100644 blob %s\t%s\0' "$1" "$2"; shift 2; done | gr mktree -z) &&
+    gr commit-tree "$tree" ${parent_args[@]+"${parent_args[@]}"} -m "$msg"
+}
+blob_one=$(printf 'one\n' | gr hash-object -w --stdin) || exit 1
+blob_two=$(printf 'two\n' | gr hash-object -w --stdin) || exit 1
+blob_bad=$(printf 'unverified\n' | gr hash-object -w --stdin) || exit 1
+rawshort() { gr rev-parse --short "$1"; }
+
+base=$(raw_commit base '') || exit 1
+plain_x=$(raw_commit candidate "$base" "$blob_one" x) || exit 1
+unit_x=$(raw_commit 'unit x' "$base" "$blob_one" x) || exit 1
+nl_c=$(raw_commit 'add a name that starts with a newline' "$unit_x" "$blob_one" x "$blob_two" $'\nx') || exit 1
+gr update-ref HEAD "$nl_c" || exit 1
+label='a name that starts with a newline is a distinct path'
+run "$T/rawrepo" "$plain_x"
+report prints 1 "unverified commits:
+  $(rawshort HEAD) add a name that starts with a newline
+unverified paths:
+  "$'\nx'
+
+soh=$(raw_commit candidate "$base" "$blob_one" soh_ok.py) || exit 1
+soh_land=$(raw_commit 'land soh_ok with an unverified file' "$base" "$blob_one" soh_ok.py "$blob_one" $'\001soh_ok.py' "$blob_bad" $'\001soh_sneak.py') || exit 1
+gr update-ref HEAD "$soh_land" || exit 1
+label='a name that starts with SOH is a distinct unverified path'
+run "$T/rawrepo" "$soh"
+report prints 1 "unverified commits:
+  $(rawshort HEAD) land soh_ok with an unverified file
+unverified paths:
+  "$'\001soh_ok.py'"
+  "$'\001soh_sneak.py'
+
+# Bash on Windows drops a carriage return written as $'...' inside $( ).
+cr_name=$'cr_a\rb.py'
+crlf_name=$'cr_a\r\nb.py'
+cr=$(raw_commit candidate "$base" "$blob_one" "$cr_name" "$blob_one" "$crlf_name") || exit 1
+cr_land=$(raw_commit 'land names with carriage returns' "$base" "$blob_one" "$cr_name" "$blob_one" "$crlf_name") || exit 1
+cr_lf=$(raw_commit 'add the line feed name' "$cr_land" "$blob_one" "$cr_name" "$blob_one" "$crlf_name" "$blob_one" $'cr_a\nb.py') || exit 1
+gr update-ref HEAD "$cr_lf" || exit 1
+label='a line feed name beside verified CR and CRLF names is unverified'
+run "$T/rawrepo" "$cr"
+report prints 1 "unverified commits:
+  $(rawshort HEAD) add the line feed name
+unverified paths:
+  "$'cr_a\nb.py'
+
+cr_tweak=$(raw_commit 'tweak the carriage return name' "$cr_lf" "$blob_two" "$cr_name" "$blob_one" "$crlf_name" "$blob_one" $'cr_a\nb.py') || exit 1
+gr update-ref HEAD "$cr_tweak" || exit 1
+label='a carriage return in a listed name is printed as is'
+run "$T/rawrepo" "$cr"
+# The raw output, since the normalized copy drops carriage returns; grep reads a lone carriage return as a line end on Windows.
+keeps_cr() { [[ "$code" == 1 && ! -s "$T/err" && "$(<"$T/out")" == *"  $cr_name"* ]]; }
+report keeps_cr
 
 label='a missing candidate is a usage error'
 run "$T/repo"
