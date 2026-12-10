@@ -52,6 +52,7 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Changed
 
+- Write, verify and explore prompts now tell the worker to stop the background processes it started, children included, by PID or task id and never by name or port, and to list any it could not stop (#286).
 - `scripts/prompt-submit.py` accepts a valid `odd-flow-worker:` marker on any full line of the first prompt instead of only the last one, so text that a runtime or launcher adds around a brief no longer hides the worker. It uses only the first valid token.
 - Explore and write reports now carry bugs seen outside the task, and the close lists them as follow-ups for the person instead of fixing them in the branch (#269).
 - Added a correction-bound rule in `skills/odd-flow/references/delegation.md` forbidding unchanged retries after a worker refusal or content-filter stop (#268).
