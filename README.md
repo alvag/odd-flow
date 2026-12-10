@@ -1,6 +1,6 @@
 # odd-flow
 
-Claude Code and Codex plugin for Organic Driven Development (ODD): Engram memory discipline and Orca role workers with per-role agent, model and effort profiles. Each profile runs the orchestrator in one of two peer modes: `organic` (inline by default, delegation for a named reason) or `full-delegation` (bounded writers make workspace changes, in Git or not, except for the [parent's closed write list](skills/odd-flow/references/mode-full-delegation.md#who-writes)). In both modes, the parent writes a user-named file outside the workspace only after the user confirms the exact diff. Outside Orca, delegated roles run as subagents; in organic mode, inline when no subagent can run.
+Claude Code and Codex plugin for Organic Driven Development (ODD): Engram memory discipline and Orca role workers with per-role agent, model and effort profiles. Each profile runs the orchestrator in one of two peer modes: `organic` (inline by default, delegation for a named reason) or `full-delegation` (bounded writers make workspace changes, in Git or not, except for the [parent's closed write list](skills/odd-flow/references/mode-full-delegation.md#who-writes)). In both modes, the parent writes a user-named file outside the workspace only after the user confirms the exact diff. Outside Orca, delegated roles run as subagents; in organic mode, inline when no subagent can run. In [T3 Code](#use-in-t3-code), roles on another agent run as child threads.
 
 ## Organic and full delegation compared
 
@@ -30,6 +30,7 @@ The modes differ only in who writes and what follows from it; exploring, verifyi
 | Path | Purpose |
 |---|---|
 | `skills/odd-flow/` | The `odd-flow` skill (progressive disclosure: `SKILL.md` plus references and assets) |
+| `skills/odd-flow/references/t3-dispatch.md` | How the coordinator launches, answers, corrects and stops role workers in T3 Code |
 | [`orca-plugin/`](orca-plugin/README.md) | Orca panel, status item, and commands for switching session profiles and modes |
 | `hooks/hooks.json` | Claude Code hooks: `SessionStart` on startup, resume, clear and compact; `UserPromptSubmit` and `PreToolUse` |
 | `hooks/codex-hooks.json` | Codex hooks: `SessionStart` on startup, resume, clear and compact; `UserPromptSubmit`; `PreToolUse` for `apply_patch`, `spawn_agent`, `Bash` and `delegate_task` |
@@ -85,7 +86,7 @@ Verified on 2026-11-24 at `bc59916` with a scratch home and `CODEX_HOME`: the co
 
 On 2026-11-23, reinstalling odd-flow 0.1.0 with `codex plugin add odd-flow@odd-flow` refreshed its cache without a version bump. A `diff -rq --exclude=.git` against the checkout found seven differing files and a missing `tests/codex-runtime-check.sh` before reinstalling, and no differences afterward. With Codex CLI 0.171.0, SessionStart and UserPromptSubmit completed in each live `codex exec --dangerously-bypass-hook-trust` run. Asked to list the short replies under “Authorized work continuity” without using tools, the parent returned “yes”, “go ahead”, and “eso mismo”, which only the core block lists. A `# Role: write` worker wrote `hello.txt` with a single shell command, made no Orca or subagent attempt, answered `ROLE`, and had a `worker` marker.
 
-Codex uses its own `PreToolUse` manifest. In full delegation, it checks every target of a coordinator's direct local `apply_patch` call. In either mode, it checks the allowed edit surfaces of identifiable writer launches through supported native `spawn_agent`, `delegate_task` and local Orca forms. It does not enforce writer surfaces after launch or inspect shell write targets. See the [parent edit guard](skills/odd-flow/references/guards.md#parent-edit-guard) and [writer surface checks](skills/odd-flow/references/guards.md#writer-launch-admission).
+Codex uses its own `PreToolUse` manifest. In full delegation, it checks every target of a coordinator's direct local `apply_patch` call. In either mode, it checks the allowed edit surfaces of identifiable writer launches through supported native `spawn_agent`, T3 Code's `delegate_task` and local Orca forms. It does not enforce writer surfaces after launch or inspect shell write targets. See the [parent edit guard](skills/odd-flow/references/guards.md#parent-edit-guard) and [writer surface checks](skills/odd-flow/references/guards.md#writer-launch-admission).
 
 ## Install (Antigravity)
 
@@ -128,6 +129,12 @@ Not validated live or promised: `write_to_file`, `replace_file_content` and `mul
 
 The optional [ODD Flow Orca plugin](orca-plugin/README.md) shows and switches the odd-flow profile and mode of coordinator sessions in the focused workspace without sending a prompt. The [GitHub catalog install](orca-plugin/README.md#install-from-the-github-catalog) needs no clone and was verified live on Orca 1.4.278. You can also [clone and install from a folder](orca-plugin/README.md#install-from-a-folder-verified). Before switching from a folder install to the catalog, run `orca plugin uninstall local.odd-flow-profiles --json` to avoid keeping both copies.
 
+## Use in T3 Code
+
+Install odd-flow for each agent as above and run `/odd-flow` in a T3 Code thread. When neither Orca nor `hc` is active, `profile.py` detects the thread from `T3CODE_THREAD_ID`. A role whose profile agent is Claude, Codex or Antigravity, and not the session's agent, then runs through T3 Code's `delegate_task` as a child thread with the profile's model and effort. Other roles stay native subagents. Children share the parent's checkout, and you answer their permission prompts in their own threads. See the [T3 Code dispatch reference](skills/odd-flow/references/t3-dispatch.md) and the versions checked in [Compatibility](docs/compatibility.md).
+
+T3 Code runs Antigravity on private profiles in `~/.t3/userdata/providers/antigravity/`, which do not load your installed plugins. Without odd-flow linked there, an Antigravity worker has no odd-flow hooks and an Antigravity coordinator has no odd-flow at all. After [installing odd-flow for Antigravity](#install-antigravity), run `/odd-flow check`: it prints the command that links each profile. odd-flow never creates the link itself.
+
 ## Updating
 
 Run `/odd-flow check [--json]` for a read-only install report, or run `python3 -I skills/odd-flow/scripts/install_check.py [--json]` from the checkout you want to compare against. The report lists missing, changed, or extra shipped files. For each installed ODD Flow Orca plugin, it shows the key, version, source, commit if available, status, and any error when the plugin is not running. It treats a copy as a catalog install only if `source.kind` is a non-empty string other than `local-path`. It compares catalog versions with the newest release in `orca-catalog.json` and all other copies with the checkout. If the catalog versions match, different commits are reported as a difference. If either commit is missing, the text report shows the commit as unknown and compares versions only. The report warns if more than one copy is enabled, since each runs a worker and a prompt hook. Neither command reinstalls anything.
@@ -135,6 +142,8 @@ Run `/odd-flow check [--json]` for a read-only install report, or run `python3 -
 The report also checks, without writing, the core block that `/odd-flow init` installs in `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, and `~/.gemini/GEMINI.md`. It compares each installed block with the one for the orchestrator mode resolved now, and warns with the command to re-run init if the block belongs to the other mode, matches neither, or the file cannot be read as init expects (for example, a symlink or unbalanced markers). A missing file or block is not a warning. JSON includes the results in `init_blocks`; if the mode or the checkout's blocks cannot be read, it holds `status: "unreadable"` and `reason`. This check does not affect the exit code.
 
 If the resolved mode is session-only (`ODD_ORCHESTRATOR_MODE` or `session-mode`), the report says so, compares the blocks with the persistent mode (resolved without `ODD_ORCHESTRATOR_MODE`, `ODD_PROFILE`, or session bindings), and never advises re-running init. If the persistent mode cannot be resolved, it only reports each installed block's mode, with status `installed`, and warns only about unreadable files. In JSON, `init_blocks` then adds `session_only`, `session_mode`, and `session_mode_source`; `expected_mode` and `mode_source` describe the persistent mode, or are replaced by `persistent_mode_error`.
+
+If T3 Code has Antigravity profiles, the report says for each one whether odd-flow is `linked`, `missing` or `broken` (a dangling link, or a directory without `hooks.json`), and warns with the link command when it is missing. JSON lists them in `t3_antigravity`, or holds `status: "unreadable"` and `reason` there if the profiles cannot be read; without such profiles, the key is absent. This does not affect the exit code.
 
 The report also counts session bindings, prompt-hook records, and mode-notice records of any age without deleting them. JSON includes these counts in `session_state` as `session_bindings`, `prompt_sessions`, and `session_modes`. If the state cannot be read, the text report shows `Session state: unreadable (<reason>)` and JSON includes `status: "unreadable"` and `reason` in `session_state`; this does not affect the exit code.
 

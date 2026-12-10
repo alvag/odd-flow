@@ -1,0 +1,61 @@
+# T3 Code dispatch
+
+Load when `resolve --json` reports `t3_thread`. In Codex the session-start context cannot see T3 Code, which gives the thread id only to shell commands: trust the `resolve` output.
+
+## Route
+
+- `t3_target` present: launch with T3 Code's `delegate_task`; the feature-document route is `t3:<role>`.
+- `t3_target` absent: the role runs on the session's agent. Use a native subagent as [Without Orca](orca-dispatch.md#without-orca) says, with the profile's model and effort when the tool takes them; the route is `subagent:<role>`.
+- No `delegate_task` tool in the session (an agent started by hand in T3 Code's terminal also has `T3CODE_THREAD_ID`): take the native subagent fallback, then the active mode file's, for every role.
+
+## Launch workers
+
+1. Resolve the role: `python3 <skill-dir>/scripts/profile.py resolve <role> --json`; print `notice`, stop and report an error, never guess a target or switch agent or model.
+2. Before the first launch of the thread, call `orchestrator_capabilities` once.
+3. Write the spec body from `assets/spec-template.md` (file tool, no heredocs) outside the worktree (`$TMPDIR/odd-flow/<session>/<task-id>.body.md`).
+4. Right before launching, run `python3 <skill-dir>/scripts/spec.py build --role <role> --body <body-file> --out <spec-file> --worker-token` (`--role review` for `review-*`). The token identifies the worker to the hooks, lasts 15 minutes and works once: every relaunch needs a new build. If the build fails, report it; never launch without the marker.
+5. Call `delegate_task` with:
+   - `task`: the whole built file, unchanged, starting at its `# Role:` line.
+   - `target`: `t3_target`, unchanged.
+   - `title`: `<T# role: short title>`.
+   - No `role`, `runtimeMode` or `isolation`: the child shares the checkout.
+
+   Call the MCP tool directly, never through `tool_call` or a shell transport: the [launch check](guards.md#writer-launch-admission) sees only the direct call (`call_mcp_tool` in Antigravity).
+6. Keep `taskId` and `childThreadId`, and show the person the child's `link`.
+
+Launch independent writers with disjoint surfaces together in one turn. If T3 Code rejects the provider or model, report role, profile and error (hard rule 3); never switch.
+
+## Wait for completion
+
+End the turn when no other work is left. Completion wakes the thread; never poll.
+
+## Questions and approvals
+
+- A worker asks by ending with `status: interaction_required` and a closed `question:`. Settle it by [escalation.md](escalation.md) and answer in the same child: `t3_thread_send` to `childThreadId`.
+- Only the person answers a permission prompt in a child, in that child's thread: give them its `link`, the command and why it is needed, and carry on with other work.
+
+## Collect report and verify
+
+- The completion message is the report. Handle `status: interaction_required` as above.
+- Run the `worker_done` checks ([delegation.md](delegation.md#correction-bounds)): Return format, proof command, `git diff --name-only` vs `## Allowed edit surfaces`, then update the feature document. For parallel writers in one worktree, check the union of changed files against the union of surfaces, and re-run each proof command after the batch completes before marking `done`.
+- Corrections within a worker's bound continue the same child with `t3_thread_send` to `childThreadId`; keep the new `taskId` it returns. Reviews and re-checks are new launches.
+
+## Stop a worker
+
+Run `task_cancel` with the current `taskId`. Check a stopped writer's partial edits against its surface before relaunching or continuing.
+
+## Antigravity profiles
+
+T3 Code runs Antigravity on a private profile that isolates plugins. Without odd-flow linked there, a worker still works, since its spec carries the role rules, but has no hooks; an Antigravity coordinator has no odd-flow at all.
+
+`/odd-flow check` reports each profile (`~/.t3/userdata/providers/antigravity/<id>`) and prints the exact command for a missing link. With odd-flow installed for Antigravity:
+
+```sh
+mkdir -p "<profile-dir>/config/plugins" && ln -s ~/.gemini/config/plugins/odd-flow "<profile-dir>/config/plugins/odd-flow"
+```
+
+The link is outside the workspace: only the person decides to create it.
+
+## Limits
+
+T3 Code cannot turn Engram off per child: the role prompts' ban on memory tools is the only barrier.

@@ -1298,6 +1298,87 @@ bin=$saved_bin
 unset HC_VERSION_OUT HC_VERSION_STDERR HC_VERSION_EXIT HC_CORE_OUT HC_CORE_STDERR HC_CORE_EXIT \
     HERDR_VERSION_OUT HERDR_VERSION_STDERR HERDR_VERSION_EXIT HC_LOG HERDR_LOG
 
+# T3 Code runs Antigravity on private profiles that load only the plugins linked there.
+set_home "$scratch/t3-home"
+mkdir -p "$HOME"
+check t3-no-profile 0 --json
+cp out t3-no-profile.json
+check human-t3-no-profile 0
+refute_output 'T3 Code'
+
+t3_profiles="$HOME/.t3/userdata/providers/antigravity"
+mkdir -p "$t3_profiles"
+printf 'ignored\n' > "$t3_profiles/.DS_Store"
+check t3-empty-profiles 0 --json
+diff t3-no-profile.json out
+
+t3_install="$HOME/.gemini/config/plugins/odd-flow"
+copy_install "$t3_install"
+mkdir -p "$t3_profiles/linked/config/plugins" "$t3_profiles/missing" \
+    "$t3_profiles/dangling/config/plugins" "$t3_profiles/no hooks/config/plugins/odd-flow"
+link_fixture "$t3_install" "$t3_profiles/linked/config/plugins/odd-flow"
+link_fixture "$HOME/gone" "$t3_profiles/dangling/config/plugins/odd-flow"
+find "$HOME" | sort > t3-before
+check t3-profiles 0 --json
+"$python" -I - "$(native "$t3_profiles")" "$(native "$t3_install")" > t3-warnings <<'PY'
+import json
+from pathlib import Path
+import shlex
+import sys
+
+profiles, install = Path(sys.argv[1]), sys.argv[2]
+assert not Path("err").read_text()
+report = json.loads(Path("out").read_text())
+
+def plugin(name):
+    return str(profiles / name / "config/plugins/odd-flow")
+
+missing = profiles / "missing/config/plugins"
+command = f"{shlex.join(['mkdir', '-p', str(missing)])} && {shlex.join(['ln', '-s', install, plugin('missing')])}"
+assert report["t3_antigravity"] == [
+    {"path": plugin("dangling"), "status": "broken", "reason": "dangling link"},
+    {"path": plugin("linked"), "status": "linked"},
+    {"path": plugin("missing"), "status": "missing", "command": command},
+    {"path": plugin("no hooks"), "status": "broken", "reason": "no hooks.json"},
+], report["t3_antigravity"]
+warnings = [
+    f"T3 Code Antigravity profile: odd-flow link is broken (dangling link) [{plugin('dangling')}]",
+    f"T3 Code Antigravity profile: odd-flow is not linked, so its hooks and skill do not load there; run: {command}",
+    f"T3 Code Antigravity profile: odd-flow link is broken (no hooks.json) [{plugin('no hooks')}]",
+]
+assert report["warnings"] == warnings, report["warnings"]
+print("\n".join(f"Warning: {warning}" for warning in warnings))
+PY
+if [[ -n "$windows" ]]; then sed -i 's/\r$//' t3-warnings; fi
+check human-t3-profiles 0
+while IFS= read -r line; do
+    grep -Fx -- "$line" out
+done < t3-warnings
+for state in 'dangling:broken (dangling link)' 'linked:linked' 'missing:missing' 'no hooks:broken (no hooks.json)'; do
+    grep -Fx "T3 Code Antigravity profile: ${state#*:} [$(native "$t3_profiles/${state%%:*}/config/plugins/odd-flow")]" out
+done
+find "$HOME" | sort | diff t3-before -
+if [[ -z "$windows" ]]; then
+    # The printed command links the profile it names.
+    sh -c "$(sed -n 's/^Warning: .* run: //p' out)"
+    check t3-linked-by-command 0
+    grep -Fx "T3 Code Antigravity profile: linked [$t3_profiles/missing/config/plugins/odd-flow]" out
+fi
+rm -rf -- "$t3_profiles"
+printf 'not a directory\n' > "$t3_profiles"
+check t3-unreadable 0 --json
+"$python" -I - <<'PY'
+import json
+from pathlib import Path
+
+report = json.loads(Path("out").read_text())
+assert report["t3_antigravity"] == {
+    "status": "unreadable", "reason": "cannot read T3 Code profiles",
+}, report
+PY
+check human-t3-unreadable 0
+grep -Fx 'T3 Code Antigravity profiles: unreadable (cannot read T3 Code profiles)' out
+
 check usage 2 --unknown
 test ! -s out
 grep -F 'usage:' err

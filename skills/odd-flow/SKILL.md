@@ -41,6 +41,7 @@ Load a reference only when its step starts.
 | A delegation trigger may hold, or any writer launch | `references/delegation.md` |
 | Launching a worker, and on every wake | `references/orca-dispatch.md` (outside Orca: Without Orca section) |
 | Launching a worker in an hc terminal (no Orca) | `references/hc-dispatch.md` |
+| `resolve --json` reports `t3_thread` | `references/t3-dispatch.md` |
 | Launching a worker | `assets/spec-template.md` |
 | Resolved agent is codex | `references/orca-codex.md` |
 | Parent or worker is antigravity | `references/orca-antigravity.md` |

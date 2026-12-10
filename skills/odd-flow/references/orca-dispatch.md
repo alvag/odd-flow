@@ -56,10 +56,11 @@ Write every `ORCA orchestration send` and `reply` body, even one line, with the 
 `profile.py show` (`orca:` line) and resolve JSON (`orca_terminal`, `orca_chat`) show availability. Missing Orca never stops ODD. Route without asking when `orca_terminal` and `orca_chat` are null, `orca` is missing, `ORCA status --json` fails, or a start fails without an active sender or at readiness:
 
 1. `hc` terminal, if `hc_terminal` is present: launch per [hc-dispatch.md](hc-dispatch.md).
-2. Subagent, when available (Claude Code: Agent tool). Pass the same spec and role prompt; its final message is the Return-format report. Hard rule 5 applies (no commits, staging, scratch deletion, further workers). Launch parallel writers in one message.
-3. No subagent: follow the active mode file (Without Orca).
+2. T3 Code, if `t3_thread` is present: route per [t3-dispatch.md](t3-dispatch.md).
+3. Subagent, when available (Claude Code: Agent tool). Pass the same spec and role prompt; its final message is the Return-format report. Hard rule 5 applies (no commits, staging, scratch deletion, further workers). Launch parallel writers in one message.
+4. No subagent: follow the active mode file (Without Orca).
 
-Non-`hc` fallbacks run on the session agent: pass profile model and effort only if the agent matches and the tool accepts them (Claude Code's does). Print `notice` with the mode file's fallback name and any unapplied fields.
+Subagent and later fallbacks run on the session agent: pass profile model and effort only if the agent matches and the tool accepts them (Claude Code's does). Print `notice` with the mode file's fallback name and any unapplied fields.
 
 After a non-`hc` fallback, Orca messaging steps (release, `question`, `escalation`) do not apply, but report checks do: check the role's Return format, spot-check the reported command that proves the main acceptance criterion (`delegation.md`, Correction bounds), compare a writer's changed files with its surface, then update the feature document with the active mode file's route.
 

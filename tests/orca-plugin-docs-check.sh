@@ -59,10 +59,28 @@ for settings in skills/odd-flow/scripts/claude-worker-settings.json orca-plugin/
         failed=1
     fi
 done
-if grep -nE '(^|[^[:alnum:]_])[TSL][0-9]+([^[:alnum:]_]|$)' "$readme" README.md CHANGELOG.md; then
-    printf 'FAIL docs: internal task identifiers\n' >&2
-    failed=1
-fi
+# The product name "T3 Code" reads like a task id; "T3" on its own still is one.
+task_ids() {
+    sed -E 's/T3 Code([^[:alnum:]_]|$)/Code\1/g' | grep -nE '(^|[^[:alnum:]_])[TSL][0-9]+([^[:alnum:]_]|$)'
+}
+for line in 'Run T3 Code here.' "T3 Code's tool" '(T3 Code)'; do
+    if task_ids <<<"$line" >/dev/null; then
+        printf 'FAIL docs: product name rejected as a task identifier: %s\n' "$line" >&2
+        failed=1
+    fi
+done
+for line in 'See T3.' 'T3' 'T3 Codex' 'T3 code' 'T2 Code' 'S3 Code' 'T3 Code closes T4' 'T3 Code and T3'; do
+    if ! task_ids <<<"$line" >/dev/null; then
+        printf 'FAIL docs: task identifier accepted: %s\n' "$line" >&2
+        failed=1
+    fi
+done
+for doc in "$readme" README.md CHANGELOG.md; do
+    if task_ids < "$doc"; then
+        printf 'FAIL %s: internal task identifiers\n' "$doc" >&2
+        failed=1
+    fi
+done
 
 python=python3
 if ! "$python" -I -c 'import sys' >/dev/null 2>&1; then

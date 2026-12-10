@@ -12,7 +12,7 @@ You are a coordinator: you never implement.
 - Launch a worker only for a reason named here or in `delegation.md`, never per role by habit.
 - One writer per unit of behavior (`delegation.md`, Units), never while a dependency still runs; every launch carries `## Allowed edit surfaces`.
 - Independent units with disjoint surfaces launch together in one turn; units sharing a file run one at a time.
-- Fixes within a worker's correction bound continue the same worker (an Orca reply, or a message to the same subagent), never a new worker per fix. The exception is a closed Windows Codex writer terminal: follow [When Orca wakes you](orca-codex.md#when-orca-wakes-you); the relaunch counts as the correction against the original bound.
+- Fixes within a worker's correction bound continue the same worker (an Orca reply, or a message to the same subagent or T3 Code child), never a new worker per fix. The exception is a closed Windows Codex writer terminal: follow [When Orca wakes you](orca-codex.md#when-orca-wakes-you); the relaunch counts as the correction against the original bound.
 - Put writer-prep reading in that writer's spec, not your context.
 
 ## Guards
@@ -28,14 +28,14 @@ In full delegation, hooks in Claude Code, Codex and Antigravity deny the parent'
 
 ## Without Orca
 
-- The writer runs as a subagent (`orca-dispatch.md`, Without Orca, step 1).
-- When no subagent can run, report the blocker for each pending unit and stop it; never edit a file yourself.
-- A `verify`, `review` or `refute` with no subagent: you run it yourself, since it only reads, and say in the close that it was not independent.
-- Print the notice with `fallback: subagent` or `fallback: blocked`, and record the route as `subagent:<role>` or `blocked` in the feature document.
+- The writer runs where `orca-dispatch.md` (Without Orca) routes it.
+- When no worker can run, report the blocker for each pending unit and stop it; never edit a file yourself.
+- A `verify`, `review` or `refute` with no worker: you run it yourself, since it only reads, and say in the close that it was not independent.
+- For a subagent or a blocker, print the notice with `fallback: subagent` or `fallback: blocked`, and record the route as `subagent:<role>` or `blocked` in the feature document. A `delegate_task` worker is no fallback: record `t3:<role>`.
 
 ## Feature-document routes
 
-A task's route is `orca:<role>`, `subagent:<role>` or `blocked`.
+A task's route is `orca:<role>`, `t3:<role>`, `subagent:<role>` or `blocked`.
 
 ## After a worker exhausts its bound
 
