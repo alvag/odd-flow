@@ -20,6 +20,8 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Fixed
 
+- `skills/odd-flow/scripts/verify_delta.py` now names merges that discard one parent's changes (such as `git merge -s ours`) via `rev-list --full-history --simplify-merges` without naming ordinary clean merges, reports `candidates share no common ancestor` on exit 2 when `git merge-base --octopus` fails with empty stderr, and keeps path keys as raw bytes so distinct non-UTF-8 paths do not collapse into one key; `tests/verify-delta-check.sh` covers these fixes and closes the root-commit, SOH, CR/CRLF/LF, and error-reason test gaps (#270).
+
 - `skills/odd-flow/references/orca-antigravity.md` tells an Antigravity parent in a linked Git worktree on macOS to run `git` and full test suites outside the sandbox, because inside it a suite can skip checks and still pass. `docs/permission-prompts.md` records the measured runs (#279).
 
 - In a linked Git worktree on macOS (`agy` 1.5.28, upstream `antigravity-cli#1988`), sandboxed `git` exits 128 because the sandbox blocks the common Git directory, and reading `.git` with a file tool prompts with deny only even when `allowNonWorkspaceAccess` is on. `skills/odd-flow/references/orca-antigravity.md` adds the sentence the parent puts in linked-worktree Antigravity specs so workers run `git` outside the sandbox and skip `.git` file reads, `docs/permission-prompts.md` records the measured runs and extends the `--add-dir` note to the Git directory, and `tests/agy-permission-rules-check.sh` pins the spec sentence (#278).

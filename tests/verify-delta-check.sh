@@ -51,13 +51,20 @@ report() {
 }
 
 prints() { [[ "$code" == "$1" && ! -s "$T/err" && "$(cat "$T/stdout")" == "$2" ]]; }
-rejects() { [[ "$code" == 2 && ! -s "$T/out" && "$(cat "$T/err")" == "odd-flow: "* ]]; }
+rejects() { [[ "$code" == 2 && ! -s "$T/out" && "$(cat "$T/err")" == "odd-flow: "?* ]]; }
 
 verified='verified: no unverified paths outside odd/tasks/'
 
 git init -q "$T/repo" || exit 1
 change app.py base
 commit base
+empty_cand=$(g commit-tree "$(g mktree </dev/null)" -m empty) || exit 1
+label='a root commit without a covering candidate is named'
+run "$T/repo" "$empty_cand"
+report prints 1 "unverified commits:
+  $(short HEAD) base
+unverified paths:
+  app.py"
 
 change app.py one
 first=$(candidate app.py) || exit 1
@@ -306,6 +313,7 @@ unverified paths:
 
 change soh_ok.py one
 soh=$(candidate soh_ok.py) || exit 1
+change $'\001soh_ok.py' one
 change $'\001soh_sneak.py' unverified
 commit 'land soh_ok with an unverified file'
 label='a name that starts with SOH is a distinct unverified path'
@@ -313,6 +321,7 @@ run "$T/repo" "$soh"
 report prints 1 "unverified commits:
   $(short HEAD) land soh_ok with an unverified file
 unverified paths:
+  "$'\001soh_ok.py'"
   "$'\001soh_sneak.py'
 
 change soh_msg.py one
@@ -328,11 +337,12 @@ unverified paths:
   soh_msg.py"
 
 change $'cr_a\rb.py' one
-cr=$(candidate $'cr_a\rb.py') || exit 1
-commit 'land a name with a carriage return'
-change $'cr_a\nb.py' unverified
+change $'cr_a\r\nb.py' one
+cr=$(candidate $'cr_a\rb.py' $'cr_a\r\nb.py') || exit 1
+commit 'land names with carriage returns'
+change $'cr_a\nb.py' one
 commit 'add the line feed name'
-label='a line feed name beside a verified carriage return name is unverified'
+label='a line feed name beside verified CR and CRLF names is unverified'
 run "$T/repo" "$cr"
 report prints 1 "unverified commits:
   $(short HEAD) add the line feed name
@@ -344,8 +354,63 @@ commit 'tweak the carriage return name'
 label='a carriage return in a listed name is printed as is'
 run "$T/repo" "$cr"
 # The raw output, since the normalized copy drops carriage returns.
-keeps_cr() { [[ "$code" == 1 ]] && grep -qF $'  cr_a\rb.py' "$T/out"; }
+keeps_cr() { [[ "$code" == 1 && ! -s "$T/err" ]] && grep -qF $'  cr_a\rb.py' "$T/out"; }
 report keeps_cr
+
+g checkout -q -b ours_side || exit 1
+change ours.py one
+ours_cand=$(candidate ours.py) || exit 1
+commit 'land ours candidate'
+g checkout -q "$trunk" || exit 1
+g merge -q -s ours ours_side -m 'discard ours_side' >/dev/null || exit 1
+label='a merge that discards a verified branch names the merge commit'
+run "$T/repo" "$ours_cand"
+report prints 1 "unverified commits:
+  $(short HEAD) discard ours_side
+unverified paths:
+  ours.py"
+
+change clean_ok.py one
+clean_cand=$(candidate clean_ok.py) || exit 1
+commit 'land clean_ok'
+g checkout -q -b clean_side || exit 1
+change clean_unverified.py one
+commit 'side unverified change'
+clean_side_sha=$(short HEAD)
+g checkout -q "$trunk" || exit 1
+change clean_ok2.py two
+clean_cand2=$(candidate clean_ok2.py) || exit 1
+commit 'land clean_ok2'
+g merge -q --no-edit clean_side -m 'merge clean_side' >/dev/null || exit 1
+label='an ordinary clean merge of an unverified branch does not name the merge commit'
+run "$T/repo" "$clean_cand" "$clean_cand2"
+report prints 1 "unverified commits:
+  $clean_side_sha side unverified change
+unverified paths:
+  clean_unverified.py"
+
+root_a=$(g commit-tree "$(g mktree </dev/null)" -m 'root a') || exit 1
+cand_a=$(g commit-tree "$(g mktree </dev/null)" -p "$root_a" -m 'cand a') || exit 1
+root_b=$(g commit-tree "$(g mktree </dev/null)" -m 'root b') || exit 1
+cand_b=$(g commit-tree "$(g mktree </dev/null)" -p "$root_b" -m 'cand b') || exit 1
+label='candidates from unrelated histories fail with a reason'
+run "$T/repo" "$cand_a" "$cand_b"
+report rejects
+
+git init -q "$T/rawrepo" || exit 1
+gr() { git -C "$T/rawrepo" -c user.name=t -c user.email=t@example.invalid "$@"; }
+raw_blob=$(printf 'same\n' | gr hash-object -w --stdin) || exit 1
+raw_tree1=$(printf '100644 blob %s\t\200\0' "$raw_blob" | gr mktree -z) || exit 1
+raw_c1=$(gr commit-tree "$raw_tree1" -m 'add x80') || exit 1
+raw_tree2=$({ printf '100644 blob %s\t\200\0' "$raw_blob"; printf '100644 blob %s\t\201\0' "$raw_blob"; } | gr mktree -z) || exit 1
+raw_c2=$(gr commit-tree "$raw_tree2" -p "$raw_c1" -m 'add x81') || exit 1
+gr update-ref HEAD "$raw_c2" || exit 1
+label='two distinct non-UTF-8 path names do not collapse into one key'
+run "$T/rawrepo" "$raw_c1"
+report prints 1 "unverified commits:
+  $(gr rev-parse --short "$raw_c2") add x81
+unverified paths:
+  "$'\xef\xbf\xbd'
 
 label='a missing candidate is a usage error'
 run "$T/repo"
