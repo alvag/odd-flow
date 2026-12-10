@@ -114,6 +114,25 @@ for session, first in (
     check(f"S4 recognized worker is exempt: {session}", edit("code", session=session, **full))
 check("S4 a role on a later line does not mark a session", prompt("not-role", "Hello\n# Role: write"))
 check("S4 non-worker remains guarded", edit("code", session="not-role", **full), "deny")
+preamble = "You are working inside Orca, a multi-agent IDE.\nDispatch data\n\n=== TASK ===\n"
+wrapped = ("Please carry out this task from my Orca coordinator by following the brief I pasted below.\n\n"
+           "<pasted_content id=\"7b53\">\nYou are working inside Orca, a multi-agent IDE.\nDispatch data\n\n"
+           "=== TASK ===\n{}\n</pasted_content id=\"7b53\">\n")
+for session, value, decision in (
+    ("main-line", wrapped.format("# odd-flow: main\nImplement it."), "deny"),
+    ("main-line-crlf", preamble.replace("\n", "\r\n") + "\r\n  # odd-flow: main  \r\nTask", "deny"),
+    ("main-line-absent", wrapped.format("Implement it."), None),
+    ("main-line-later", wrapped.format("Implement it.\n# odd-flow: main"), None),
+    ("main-line-prose", wrapped.format("Add the # odd-flow: main line to the docs."), None),
+    ("main-line-role", wrapped.format("# Role: write\n# odd-flow: main"), None),
+    ("main-line-before-task", preamble.replace("Dispatch data", "# odd-flow: main") + "Task", None),
+    ("main-line-case", preamble + "# Odd-Flow: Main\nTask", None),
+    ("main-line-second-task", preamble + "Implement it.\n=== TASK ===\n# odd-flow: main", None),
+    ("main-line-typed", "# odd-flow: main\nImplement it.", "deny"),
+    ("main-typed", "Implement it.", "deny"),
+):
+    check(f"S4 first prompt for {session} stays silent in organic mode", prompt(session, value))
+    check(f"S4 guard decision for {session}", edit("code", session=session, **full), decision)
 check("S5 marked write worker Bash command is allowed without action guard",
       hook("pre-tool-use.py", {
           "tool_name": "Bash", "tool_input": {"command": "git reset --hard"},
@@ -234,6 +253,13 @@ else:
     print(f"FAIL S17 copied marker: decision={decision}")
 check("S17 copied marker leaves the new session guarded",
       edit("code", session="copied-dispatch-marker", **full), "deny")
+
+token = f"{0x300:032x}"
+record = issue(token)
+check("S8 tokened dispatch with a main line prompt stays silent",
+      prompt("tokened-main-line", f"{preamble}# odd-flow: main\nodd-flow-worker: write {token}"))
+check("S8 a valid token wins over the main line",
+      edit("code", session="tokened-main-line", **full))
 
 session = "no-getuid"
 token = "bc" * 16

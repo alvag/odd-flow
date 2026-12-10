@@ -243,6 +243,9 @@ class AntigravityPluginCheck(unittest.TestCase):
 
         self.assertEqual(prompt("preamble", "You are working inside Orca, a multi-agent IDE.\nTask"), worker)
         self.assertEqual(prompt("first-line-role", "# Role: review\nTask"), worker)
+        bare = "You are working inside Orca, a multi-agent IDE.\nDispatch data\n\n=== TASK ===\n"
+        parent(prompt("dispatched-main", bare + "# odd-flow: main\nTask"))
+        self.assertEqual(prompt("dispatched-role", bare + "# Role: review\nTask"), worker)
 
         token = "0" * 32
         record = issue(token)

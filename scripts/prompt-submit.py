@@ -31,6 +31,7 @@ ORCA_WORKER_PREFIXES = (
     "Please carry out this task from my Orca coordinator by following the brief I pasted below.",
     "You are a worker started by Orca, the multi-agent IDE you are running in.",
 )
+MAIN_LINE = "# odd-flow: main"
 WORKER_ROLES = r"(explore|write|verify|review|refute|advise)"
 WORKER_ROLE = re.compile(rf"# Role: {WORKER_ROLES}", re.IGNORECASE | re.ASCII)
 WORKER_MARKER = re.compile(rf"odd-flow-worker: {WORKER_ROLES} ((?-i:[0-9a-f]{{32}}))", re.IGNORECASE | re.ASCII)
@@ -263,6 +264,14 @@ def consume_worker_token(line):
     return True
 
 
+def dispatched_main(lines):
+    """True when the first non-empty line after the first task header is the main-session line."""
+    for index, line in enumerate(lines):
+        if line.strip() == "=== TASK ===":
+            return next((rest.strip() for rest in lines[index + 1:] if rest.strip()), "") == MAIN_LINE
+    return False
+
+
 def mark_first_prompt(session_id, prompt):
     marker = session_marker(session_id)
     if marker is None:
@@ -277,7 +286,8 @@ def mark_first_prompt(session_id, prompt):
             # any() stops at the first valid token, so one prompt never consumes two.
             token_valid = any(consume_worker_token(line.strip()) for line in lines)
             first_role = bool(lines) and bool(WORKER_ROLE.fullmatch(lines[0].rstrip()))
-            worker = bool(lines) and (token_valid or prompt.startswith(ORCA_WORKER_PREFIXES) or first_role)
+            orca_worker = prompt.startswith(ORCA_WORKER_PREFIXES) and not dispatched_main(lines)
+            worker = bool(lines) and (token_valid or orca_worker or first_role)
             stream.write("worker" if worker else "parent")
     except (OSError, ValueError):
         pass

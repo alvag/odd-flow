@@ -75,6 +75,8 @@ for rt in claude codex; do
   check "repeat prompt without a mode change emits nothing [$rt]" '[ -z "$(run_ps p9 "\"again\"" "$rt" "$@")" ]'
   check "role must be whole first line [$rt]" '[[ "$(run_ps x9 "\"# Role: write extra\"" "$rt" "$@")" == "" ]]'
   check "no data dir keeps coordinator [$rt]" '[[ "$(printf "%s\n" "{\"session_id\":\"n9\",\"prompt\":\"# Role: write\"}" | ODD_ORCHESTRATOR_MODE=full-delegation PLUGIN_ROOT="$root" python3 -I "$root/scripts/prompt-submit.py" "$@")" == "" ]]'
+  check "dispatched main session gets no worker line [$rt]" '[[ "$(run_ps m9 "\"You are working inside Orca, a multi-agent IDE.\nDispatch data\n\n=== TASK ===\r\n# odd-flow: main\r\nTask\"" "$rt" "$@")" == "" ]]'
+  check "dispatched role worker keeps the worker line [$rt]" '[ "$(run_ps r9 "\"You are working inside Orca, a multi-agent IDE.\nDispatch data\n\n=== TASK ===\n# Role: write\nTask\"" "$rt" "$@")" = "$worker_line" ]'
 done
 export ODD_FLOW_STATE_DIR="$tmp"
 windows_token_acl() {
