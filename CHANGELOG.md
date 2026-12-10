@@ -21,6 +21,7 @@ separately; see the [compatibility table](docs/compatibility.md).
 ### Fixed
 
 - `docs/permission-prompts.md` gives one method for Claude Code permission probes: sign in through the real config directory with `--setting-sources ""`, `--no-session-persistence`, a scratch `--settings` file and `CLAUDE_CODE_PLUGIN_DIRS` unset, and lists what it still writes. The Codex and Antigravity bullets no longer contradict it (#274).
+- `skills/odd-flow/scripts/verify_delta.py` now names merges that discard one parent's changes (such as `git merge -s ours`) via `rev-list --full-history --simplify-merges` without naming ordinary clean merges, reports `candidates share no common ancestor` on exit 2 when `git merge-base --octopus` fails with empty stderr, and keeps path keys as raw bytes so distinct non-UTF-8 paths do not collapse into one key; `tests/verify-delta-check.sh` covers these fixes and closes the root-commit, SOH, CR/CRLF/LF, and error-reason test gaps (#270).
 
 - `skills/odd-flow/references/orca-antigravity.md` tells an Antigravity parent in a linked Git worktree on macOS to run `git` and full test suites outside the sandbox, because inside it a suite can skip checks and still pass. `docs/permission-prompts.md` records the measured runs (#279).
 
