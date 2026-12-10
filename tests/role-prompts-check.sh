@@ -28,6 +28,8 @@ need "$roles/verify.md" 'For setup, treat this as a missing prerequisite'
 need "$roles/verify.md" 'If a documented probe command cannot run from the copy, report it under `unverified` and continue with the other probes'
 need "$roles/verify.md" 'For every `unverified` entry, include the exact command, reason and any output'
 need "$roles/verify.md" 'Mutation evidence (a temporary mutant that shows a test catches a broken check) is your job: make the mutant only in your probe copy, never in the repository.'
+need "$roles/verify.md" 'In a Git repository, make each copy a local clone into scratch (`git clone --shared --no-checkout`, then `git checkout --detach <commit>`) rather than `git worktree add`, which writes to the repository; outside Git, copy or extract from the shadow Git directory.'
+need "$roles/verify.md" 'Report any skip caused by the copy under `unverified`.'
 
 need "$roles/explore.md" 'If a probe or measurement that spawns a process fails with a sandbox denial such as `EPERM`, report it as blocked, quote the command and error, and leave the measurement to the parent. Never return it as "no output".'
 
