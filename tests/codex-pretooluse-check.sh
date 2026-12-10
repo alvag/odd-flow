@@ -6,6 +6,7 @@ scratch=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX") || exit 1
 trap 'rm -rf -- "$scratch"' EXIT
 printf 'Codex PreToolUse check scratch: %s\n' "$scratch"
 python3 -I - "$root" "$scratch" <<'PY'
+import itertools
 import json
 import os
 from pathlib import Path
@@ -198,9 +199,10 @@ class CodexPreToolUseCheck(unittest.TestCase):
         self.check("spawn_agent", {"message": "# Role: explore", "agent_type": "write"})
 
     def test_delegated_writer_task_in_both_modes(self):
-        tool = "mcp__t3_code__delegate_task"
-        for session in ("parent", "organic"):
-            with self.subTest(session=session):
+        servers = ("t3_code", "t3_code_direct")
+        for server, session in itertools.product(servers, ("parent", "organic")):
+            tool = f"mcp__{server}__delegate_task"
+            with self.subTest(tool=tool, session=session):
                 self.check(tool, {"task": writer}, "missing ## Allowed edit surfaces", session=session)
                 self.check(tool, {"task": invalid}, "../bad", session=session)
                 self.check(tool, {"task": valid}, session=session)

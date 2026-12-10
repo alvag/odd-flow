@@ -25,7 +25,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "^(apply_patch|spawn_agent|Bash|mcp__t3_code__delegate_task)$",
+        "matcher": "^(apply_patch|spawn_agent|Bash|mcp__t3_code(_direct)?__delegate_task)$",
         "hooks": [
           {
             "type": "command",

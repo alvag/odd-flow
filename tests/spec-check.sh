@@ -189,6 +189,17 @@ else
   ko "spec.py --worker-token adds the marker after the role line and records its token" "exit=$ec out=$out $token_res"
 fi
 
+mkdir -p "$T/unwritable/out-dir"
+out=$(build_spec "$T/state-unwritable" "$T/unwritable/out-dir" --worker-token)
+ec=$?
+check_nz "spec.py --worker-token refuses a directory as --out with a reason" "$ec" "$out" "cannot write spec file"
+left=$(find "$T/state-unwritable/worker-tokens" "$T/unwritable" -mindepth 1 ! -path "$T/unwritable/out-dir")
+if [[ -d "$T/unwritable/out-dir" && -z "$left" ]]; then
+  ok "spec.py --worker-token leaves no token record or partial spec when the write fails"
+else
+  ko "spec.py --worker-token leaves no token record or partial spec when the write fails" "$left"
+fi
+
 check_token_refused() {
   local label=$1 state=$2 needle=$3 out ec
   rm -f "$T/refused.md"
@@ -203,8 +214,27 @@ check_token_refused() {
 }
 check_token_refused "a relative state directory" relative-state "must be an absolute path"
 if [[ -n "$windows" ]]; then
-  echo "SKIP spec.py --worker-token directory mode and symlink checks: POSIX only"
+  echo "SKIP spec.py --worker-token file mode, directory mode and symlink checks: POSIX only"
 else
+  file_mode() { python3 -I -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))' "$1"; }
+  check_mode() {
+    local label=$1 want=$2 file=$3 out ec
+    shift 3
+    out=$(umask 022; build_spec "$T/state-token" "$file" "$@")
+    ec=$?
+    if [[ "$ec" -eq 0 && "$(file_mode "$file")" == "$want" ]] && grep -q '^# Role: write$' "$file"; then
+      ok "$label"
+    else
+      ko "$label" "exit=$ec mode=$(file_mode "$file") out=$out"
+    fi
+  }
+  echo old >"$T/mode-wide.md"
+  echo old >"$T/mode-kept.md"
+  chmod 666 "$T/mode-wide.md" "$T/mode-kept.md"
+  check_mode "spec.py --worker-token creates an owner-only spec" 0o600 "$T/mode-new.md" --worker-token
+  check_mode "spec.py --worker-token makes an existing spec owner-only" 0o600 "$T/mode-wide.md" --worker-token
+  check_mode "spec.py without --worker-token creates a spec with the default mode" 0o644 "$T/mode-default.md"
+  check_mode "spec.py without --worker-token keeps the mode of an existing spec" 0o666 "$T/mode-kept.md"
   mkdir -p "$T/state-loose/worker-tokens" "$T/state-link" "$T/link-target"
   chmod 755 "$T/state-loose/worker-tokens"
   chmod 700 "$T/link-target"

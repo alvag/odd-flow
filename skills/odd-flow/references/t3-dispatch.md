@@ -5,12 +5,17 @@ Load when `resolve --json` reports `t3_thread`. In Codex the session-start conte
 ## Route
 
 - `t3_target` present: launch with T3 Code's `delegate_task`; the feature-document route is `t3:<role>`.
-- `t3_target` absent: the role runs on the session's agent. Use a native subagent as [Without Orca](orca-dispatch.md#without-orca) says, with the profile's model and effort when the tool takes them; the route is `subagent:<role>`.
+- `t3_target` absent, by the first case that applies:
+  - `configured: false`: follow [delegation.md](delegation.md#delegation-triggers); optional `advise` is skipped silently.
+  - The role's agent is the session's own: use a native subagent, with the profile's model and effort when the tool takes them.
+  - The role's agent has no T3 Code driver (such as Grok): take the subagent fallback of [Without Orca](orca-dispatch.md#without-orca) on the session's agent; print `notice` and name the profile's model and effort as not applied.
+
+  A subagent's route is `subagent:<role>`.
 - No `delegate_task` tool in the session (an agent started by hand in T3 Code's terminal also has `T3CODE_THREAD_ID`): take the native subagent fallback, then the active mode file's, for every role.
 
 ## Launch workers
 
-1. Resolve the role: `python3 <skill-dir>/scripts/profile.py resolve <role> --json`; print `notice`, stop and report an error, never guess a target or switch agent or model.
+1. Resolve the role: `python3 <skill-dir>/scripts/profile.py resolve <role> --json`. On success print `notice` and continue; on non-zero exit, stop and report the error. Never guess a target or switch agent or model.
 2. Before the first launch of the thread, call `orchestrator_capabilities` once.
 3. Write the spec body from `assets/spec-template.md` (file tool, no heredocs) outside the worktree (`$TMPDIR/odd-flow/<session>/<task-id>.body.md`).
 4. Right before launching, run `python3 <skill-dir>/scripts/spec.py build --role <role> --body <body-file> --out <spec-file> --worker-token` (`--role review` for `review-*`). The token identifies the worker to the hooks, lasts 15 minutes and works once: every relaunch needs a new build. If the build fails, report it; never launch without the marker.
@@ -37,7 +42,7 @@ End the turn when no other work is left. Completion wakes the thread; never poll
 ## Collect report and verify
 
 - The completion message is the report. Handle `status: interaction_required` as above.
-- Run the `worker_done` checks ([delegation.md](delegation.md#correction-bounds)): Return format, proof command, `git diff --name-only` vs `## Allowed edit surfaces`, then update the feature document. For parallel writers in one worktree, check the union of changed files against the union of surfaces, and re-run each proof command after the batch completes before marking `done`.
+- Run the `worker_done` checks ([delegation.md](delegation.md#correction-bounds)): Return format, proof command, changed files vs `## Allowed edit surfaces`, then update the feature document. List changed files with `git status --porcelain --untracked-files=all`, which includes new untracked files; in a folder without Git, use the [shadow status](no-git-folders.md#shadow-snapshots). For parallel writers in one worktree, check the union of changed files against the union of surfaces, and re-run each proof command after the batch completes before marking `done`.
 - Corrections within a worker's bound continue the same child with `t3_thread_send` to `childThreadId`; keep the new `taskId` it returns. Reviews and re-checks are new launches.
 
 ## Stop a worker

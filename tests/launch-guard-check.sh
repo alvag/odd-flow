@@ -49,6 +49,7 @@ SHELL_RUNTIMES = (
 DELEGATE_RUNTIMES = (
     {"runtime": "claude", "tool": "mcp__t3-code__delegate_task"},
     {"runtime": "codex", "tool": "mcp__t3_code__delegate_task"},
+    {"runtime": "codex", "tool": "mcp__t3_code_direct__delegate_task"},
     {"runtime": "antigravity", "tool": "call_mcp_tool"},
 )
 

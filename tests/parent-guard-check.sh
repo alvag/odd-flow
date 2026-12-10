@@ -319,9 +319,9 @@ for i, (session, before, after) in enumerate((
     marker_check(session, f"{before}odd-flow-worker: write {token}{after}")
     if record.exists():
         failed += 1
-        print(f"FAIL S8 {session} left the token record behind")
+        print(f"FAIL {session} left the token record behind")
     else:
-        print(f"PASS S8 {session} left no token record")
+        print(f"PASS {session} left no token record")
 
 first_token, second_token = f"{0x200:032x}", f"{0x201:032x}"
 first_record, second_record = issue(first_token), issue(second_token)
