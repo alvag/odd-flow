@@ -43,6 +43,7 @@ need "${guide##*/}" "$docs" 'is verified'
 need "${guide##*/}" "$docs" 'Windows'
 need "${guide##*/}" "$docs" 'Replace any older Windows rule rather than keeping both'
 need "${guide##*/}" "$docs" 'Run git outside the terminal sandbox and do not read `.git` with a file tool.'
+need "${guide##*/}" "$docs" 'In a linked Git worktree, also run `git` and full test suites with the sandbox bypassed: inside it, `git` exits 128, and a suite can skip checks and still pass.'
 
 page_docs=$(cat "$page") || exit 1
 forbid "${page##*/}" "$page_docs" 'this pattern is not yet verified on one'

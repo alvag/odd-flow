@@ -6,6 +6,8 @@ Load when the worker or this parent session is Antigravity. It adds to [orca-dis
 
 Run `pane.py open` with the sandbox bypassed (for example, `BypassSandbox: true`), not as an auto-approved sandboxed command. Antigravity's macOS sandbox blocks (`EPERM`) the process list, outer pane TTY, odd-flow profiles and Orca runtime metadata. Placement then fails before starting or, when only width is unreadable, uses the unknown-width rule: split below if a right column exists, else open a tab. `--cols <n>` overrides measured width without bypassing the sandbox.
 
+In a linked Git worktree, also run `git` and full test suites with the sandbox bypassed: inside it, `git` exits 128, and a suite can skip checks and still pass.
+
 ## Workspace trust prompt
 
 Antigravity may ask for trust in a new worktree. If terminal step 3 of [Launch one worker](orca-dispatch.md#launch-one-worker) exits 1 with `"blockedReason": "agent-trust-workspace"`, keep the terminal open and hold step 4. Read the prompt with `ORCA terminal read --terminal <handle> --screen` and relay it and its options to the user unchanged. Only the user decides for that worktree. Re-run the wait after applying the user's choice and continue to step 4 once it succeeds.
