@@ -10,7 +10,7 @@ type TokenOptions = {
   stateDir?: string; now?: () => number; randomBytes?: (size: number) => Buffer; log?: (message: string) => void
 }
 export type WindowsDaclVerdict = { ok: true } | { ok: false; reason: string }
-const ROLE_LINE = /^# Role: (explore|write|verify|review|refute|advise)$/i
+export const ROLE_LINE = /^# Role: (explore|write|verify|review|refute|advise)$/i
 const MARKER_LINE = /^odd-flow-worker: (?:explore|write|verify|review|refute|advise) ([0-9a-f]{32})$/i
 const TOKEN_LIFETIME_MS = 15 * 60 * 1000
 const WINDOWS_CHECK_TIMEOUT_MS = 1500

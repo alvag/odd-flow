@@ -368,12 +368,32 @@ already launched worker.
 
 Without a dispatch dashboard, worker agent rows fall back to a title line
 using the task title or, when absent, the terminal title. Orca can leave
-`agents.list`'s `task` field null for terminal workers, so the plugin checks
-the local dispatch list too. Any matching dispatch terminal counts when
-deciding whether to allow profile controls, regardless of dispatch state.
-If that check fails, the panel shows the error and leaves only the title
-lines; the worker blocks profile reads and binding changes rather than
-guessing.
+`agents.list`'s `task` field null for terminal workers, and can also launch
+non-worker main sessions (both terminal and chat) with `worker-start`, so the
+plugin classifies dispatches by their task spec: it reads
+`orca orchestration worker-list --environment local --json`, resolves each
+relevant dispatch's Run with `orca orchestration worker-show --environment local --dispatch <id> --json`,
+and checks every task in that Run with `orca orchestration task-list --environment local --run <runId> --json --full`
+for a `# Role: <role>` line (`explore`, `write`, `verify`, `review`, `refute`,
+or `advise`, case-insensitive). Dispatched terminal and chat sessions whose
+spec has no matching `# Role:` line are treated as sessions—showing profile
+and mode controls, status bar state, and **ODD Flow: Toggle mode** (chat rows
+still omit dashboards when `terminalId` is null). Active chat rows are matched
+by task title against resolved active chat dispatches, hiding a chat if any
+matching candidate has a `# Role:` line or if no candidate matches while an
+active chat lookup is unresolved. Terminal dispatches fail closed across all
+dispatches on that terminal for missing IDs, `run_not_found`, missing or
+non-string-spec tasks, or CLI lookup errors, keeping rows hidden as workers
+without exposing task spec text in state, errors, or logs. Because active chat
+rows are matched by task title, in rare cases (such as a plugin restart, a
+settled or headerless follow-up chat, or two chats sharing a title) a chat role
+worker can appear as a session card, and while a chat lookup is unresolved, a
+chat main session whose title matches no active task can stay hidden. Lookups
+are cached in memory (with permanent
+negatives never retried and transient errors retried up to a small cap with
+backoff). If the `worker-list` check fails, the panel shows the error and
+leaves only the title lines; the worker blocks profile reads and binding
+changes rather than guessing.
 
 The plugin revalidates the target session and dispatches before a write.
 It changes odd-flow bindings only through `profile.py use`,
@@ -429,8 +449,12 @@ in Orca. The panel and status item still show the worker as needing attention.
   The worker looks for `orca` at an absolute file path in `ORCA_CLI_COMMAND`,
   on `PATH`, then at
   `/Applications/Orca.app/Contents/Resources/bin/orca`. It runs the read-only
-  `orca orchestration worker-list --environment local --json`. Missing,
-  invalid, Run-scoped, or timed-out results block profile reads and changes.
+  `orca orchestration worker-list --environment local --json` (and, on cache
+  miss for relevant dispatches, `worker-show --environment local --dispatch <id> --json`
+  and `task-list --environment local --run <runId> --json --full`). Missing,
+  invalid, Run-scoped, or timed-out `worker-list` results block profile reads
+  and changes; per-dispatch `worker-show` or `task-list` failures fail closed
+  on the affected dispatched rows.
 - If the command or shortcut appears to do nothing, check the worker logs
   for the local install (substitute the installed key if different):
 
@@ -498,7 +522,10 @@ the install fails, the script prints a `SKIP` line and exits 0 without
 typechecking.
 
 The worker invokes Orca and Python directly with argument arrays, without
-a shell. The dispatch cache lives in the worker process. A cold scan reads
+a shell. The dispatch page cache, per-dispatch `runId` cache (`worker-show`),
+and permanent per-task classification cache (`task-list --full`) live in the
+worker process; concurrent lookups are deduplicated, and transient lookup
+failures use bounded backoff retries. A cold scan reads
 all pages; later scans start at the newest page and stop after processing a
 page with a known dispatch ID. Each page has up to five seconds, with a
 60-second cap per scan. Failed scans do not advance the cache; restarting

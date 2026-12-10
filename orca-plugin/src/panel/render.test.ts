@@ -215,6 +215,60 @@ test('renders worker fallback rows without controls', () => {
   assert.ok(!/<select/.test(withError), 'failed worker check view must not show a select')
 })
 
+test('renders a dispatched chat main session card with title and enabled controls while keeping a chat role worker in fallback', () => {
+  const base = dashboardFixture()
+  const odd = base.agents[0].odd
+  assert.ok(odd && typeof odd === 'object')
+  const chatMainHtml = render(
+    {
+      script: base.script,
+      profiles: base.profiles,
+      agents: [
+        {
+          terminalId: null,
+          title: null,
+          agent: 'claude',
+          state: 'working',
+          sessionId: 'chat-main-sid',
+          task: { title: 'Investigate dispatched chat session' },
+          odd
+        }
+      ]
+    },
+    ui()
+  )
+  assert.match(chatMainHtml, /<h4>Session<\/h4>/)
+  assert.match(chatMainHtml, /class="session-title">Investigate dispatched chat session<\/strong>/)
+  assert.match(chatMainHtml, /<select[^>]*data-action="use"/)
+  assert.ok(!/<select[^>]*data-action="use"[^>]*disabled/.test(chatMainHtml), 'profile select should be enabled')
+  assert.ok(!/data-action="sessionMode"[^>]*disabled/.test(chatMainHtml), 'mode buttons should be enabled')
+  assert.ok(!/data-action="clear"[^>]*disabled/.test(chatMainHtml), 'reset button should be enabled')
+
+  const chatWorkerHtml = render(
+    {
+      script: base.script,
+      profiles: base.profiles,
+      agents: [
+        {
+          terminalId: null,
+          title: null,
+          agent: 'claude',
+          state: 'working',
+          sessionId: 'chat-worker-sid',
+          task: { title: 'Explore widget layout' },
+          isWorker: true,
+          odd: null,
+          reason: 'Dispatched worker.'
+        }
+      ]
+    },
+    ui()
+  )
+  assert.match(chatWorkerHtml, /class="worker-fallback">Explore widget layout — claude — working<\/div>/)
+  assert.ok(!/<h4>Session<\/h4>/.test(chatWorkerHtml), 'chat role worker must not render a session card')
+  assert.ok(!/<select/.test(chatWorkerHtml), 'chat role worker must not render controls')
+})
+
 test('renders the attention callout only when needed', () => {
   const clean = render(dashboardFixture(), ui())
   assert.ok(!/class="callout"/.test(clean), 'clean state must not show a callout')
