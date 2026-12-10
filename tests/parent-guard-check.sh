@@ -300,24 +300,84 @@ for session, tag_id, digit in (
     marker_check(session, f"<pasted_content id={tag_id}>\nTask text\n"
                  f"odd-flow-worker: write {token}\n \t\n</pasted_content id={tag_id}>\n")
 
+wrapped = '<pasted_content id="ef22">\nTask text\n'
+closing = '</pasted_content id="ef22">'
+marker_check("wrapped-parent", wrapped + closing, "deny")
+for i, (session, before, after) in enumerate((
+    ("non-trailing-marker", "", "\nTask text"),
+    ("double-closing", wrapped, "\n" + closing + "\n" + closing),
+    ("fenced-marker", "Look:\n```\n", "\n```\n"),
+    ("bad-tag-0", wrapped, '\n</pasted_content id="ef22>'),
+    ("bad-tag-1", wrapped, '\n</pasted_content id=ef22">'),
+    ("bad-tag-2", wrapped, '\n</pasted_content id="">'),
+    ("bad-tag-3", wrapped, "\n</pasted_content>"),
+    ("invalid-then-valid", f"odd-flow-worker: write {'5' * 32}\nodd-flow-worker: write\n", "\nTask text"),
+)):
+    # Each case needs its own token: a shared one would already be used.
+    token = f"{0x100 + i:032x}"
+    record = issue(token)
+    marker_check(session, f"{before}odd-flow-worker: write {token}{after}")
+    if record.exists():
+        failed += 1
+        print(f"FAIL S8 {session} left the token record behind")
+    else:
+        print(f"PASS S8 {session} left no token record")
+
+first_token, second_token = f"{0x200:032x}", f"{0x201:032x}"
+first_record, second_record = issue(first_token), issue(second_token)
+marker_check("two-valid-markers", f"odd-flow-worker: write {first_token}\nodd-flow-worker: write {second_token}")
+if not first_record.exists() and second_record.is_file():
+    print("PASS one prompt consumes only its first valid token")
+else:
+    failed += 1
+    print(f"FAIL one prompt consumes only its first valid token: first exists={first_record.exists()}, "
+          f"second exists={second_record.exists()}")
+
+body, built = scratch / "body.md", scratch / "built.md"
+body.write_text("## Task\n\nEdit the file.\n\n## Allowed edit surfaces\n\nsrc/code.py\n", encoding="utf-8")
+records_before = set(tokens.iterdir())
+build = subprocess.run(
+    [sys.executable, "-I", str(root / "skills/odd-flow/scripts/spec.py"), "build", "--worker-token",
+     "--role", "write", "--body", str(body), "--out", str(built)],
+    cwd=scratch, env=env, capture_output=True, text=True, timeout=12,
+)
+issued = set(tokens.iterdir()) - records_before
+if build.returncode == 0 and len(issued) == 1:
+    print("PASS spec.py --worker-token issues one record")
+else:
+    failed += 1
+    print(f"FAIL spec.py --worker-token issues one record: {build!r}, issued={issued}")
+surface = subprocess.run(
+    [sys.executable, "-I", str(root / "skills/odd-flow/scripts/surface.py"), "check", str(built)],
+    cwd=scratch, env=env, capture_output=True, text=True, timeout=12,
+)
+if surface.returncode == 0:
+    print("PASS a tokened write spec passes surface.py check")
+else:
+    failed += 1
+    print(f"FAIL a tokened write spec passes surface.py check: {surface!r}")
+brief = built.read_text(encoding="utf-8") if built.is_file() else ""
+check("tokened spec wrapped by T3 prompt stays silent", prompt(
+    "t3-built-spec",
+    '<t3_code_instructions>\nUse the T3 tools.\n</t3_code_instructions>\n<user_request>\n'
+    '[T3 Code: the agent in T3 thread "x" sent this message, not the user.]\n\n'
+    f"{brief}</user_request><runtime_info>\nmacOS\n</runtime_info>"))
+check("tokened spec wrapped by T3 marks an exempt worker", edit("code", session="t3-built-spec", **full))
+if issued and not any(path.exists() for path in issued):
+    print("PASS the wrapped spec consumes its token record")
+else:
+    failed += 1
+    print(f"FAIL the wrapped spec consumes its token record: {issued}")
+
 token = "8" * 32
 record = issue(token)
 trailing = f"odd-flow-worker: write {token}"
-wrapped = '<pasted_content id="ef22">\nTask text\n'
-closing = '</pasted_content id="ef22">'
-marker_check("non-trailing-marker", trailing + "\nTask text", "deny")
-marker_check("wrapped-parent", wrapped + closing, "deny")
-marker_check("double-closing", wrapped + trailing + "\n" + closing + "\n" + closing, "deny")
-for i, tag in enumerate(('</pasted_content id="ef22>', '</pasted_content id=ef22">',
-                         '</pasted_content id="">', '</pasted_content>')):
-    marker_check(f"bad-tag-{i}", wrapped + trailing + "\n" + tag, "deny")
 prompt("non-ascii-role", "# Role: rev" + chr(0x131) + "ew\nTask")
 check("S11 a non-ASCII first-line role leaves the parent guarded",
       edit("code", session="non-ascii-role", **full), "deny")
 review_token = "9" * 32
 issue(review_token, "review")
 marker_check("non-ascii-marker", f"odd-flow-worker: rev{chr(0x131)}ew {review_token}", "deny")
-marker_check("fenced-marker", "Look:\n```\n" + trailing + "\n```\n", "deny")
 for i, tail in enumerate((f"odd-flow-worker: deploy {token}", trailing + " now",
                           "> " + trailing, f"odd-flow-worker:write {token}")):
     marker_check(f"bad-marker-{i}", tail, "deny")

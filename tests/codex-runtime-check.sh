@@ -161,12 +161,12 @@ for scenario in wrong-role expired-token future-token malformed-token missing-re
 done
 
 quoted='\"Brief_9-a\"'
-for scenario in quoted-worker unquoted-worker wrapped-parent double-closing; do
+for scenario in quoted-worker unquoted-worker wrapped-parent double-closing-worker; do
   tag_id=$quoted
   case "$scenario" in
     quoted-worker) token=66666666666666666666666666666666 ;;
     unquoted-worker) token=77777777777777777777777777777777; tag_id=Brief_9-a ;;
-    double-closing) token=88888888888888888888888888888888 ;;
+    double-closing-worker) token=88888888888888888888888888888888 ;;
   esac
   closing="</pasted_content id=$tag_id>"
   tail=$closing
@@ -174,13 +174,18 @@ for scenario in quoted-worker unquoted-worker wrapped-parent double-closing; do
     issue "$token" verify 0
     tail="odd-flow-worker: verify $token\\n \\t\\n$closing"
   fi
-  if [ "$scenario" = double-closing ]; then tail="$tail\\n$closing"; fi
+  if [ "$scenario" = double-closing-worker ]; then tail="$tail\\n$closing"; fi
   out=$(marker_prompt "$scenario" "\\n<pasted_content id=$tag_id>\\nTask text\\n$tail")
   case "$scenario" in
     *-worker) check "$scenario gives Codex worker context" '[ "$out" = "$worker_line" ]' ;;
     *) check "$scenario leaves Codex coordinator context" '[[ "$out" == "" ]]' ;;
   esac
 done
+
+token=99999999999999999999999999999999
+issue "$token" verify 0
+out=$(run_ps t3-wrapped "\"[T3 Code: the agent in T3 thread \\\"x\\\" sent this message, not the user.]\n\n# Role: verify\n\nodd-flow-worker: verify $token\n\n## Task\n\nCheck it.\"" codex --runtime codex)
+check "marker inside a T3 message gives Codex worker context" '[ "$out" = "$worker_line" ]'
 
 token=00000000000000000000000000000000
 issue "$token" verify 0

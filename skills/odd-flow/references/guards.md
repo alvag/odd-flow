@@ -6,9 +6,9 @@ Hooks fail open everywhere: anything a hook cannot decide (unresolved mode, inva
 
 ## Worker prompt context
 
-In Claude Code, Codex and Antigravity, the prompt hook marks a session as a worker only so the parent edit guard exempts it, when its first prompt starts with a known Orca dispatch preamble or recognized `# Role:` header, or its last non-empty line is a valid `odd-flow-worker: <role> <token>` marker (unwrapping a trailing `</pasted_content id="...">` tag first).
+In Claude Code, Codex and Antigravity, the prompt hook marks a session as a worker only so the parent edit guard exempts it, when its first prompt starts with a known Orca dispatch preamble or recognized `# Role:` header, or any full line is a valid `odd-flow-worker: <role> <token>` marker (the first valid token is used, even inside a code fence).
 
-The ODD Flow Orca plugin issues a token when an orchestration dispatch contains a recognized `# Role:` line. A token is accepted when the role matches (`explore`, `write`, `verify`, `review`, `refute`, `advise`), the token is 32 lowercase hex characters, its record matches the role within 15 minutes old to 60 seconds future, and the hook removes it. Bare markers and invalid or reused tokens do not identify a worker.
+The ODD Flow Orca plugin issues a token when an orchestration dispatch contains a recognized `# Role:` line; `scripts/spec.py build --worker-token` issues one and writes the marker after that line, or fails without writing the spec. A token is accepted when the role matches (`explore`, `write`, `verify`, `review`, `refute`, `advise`), the token is 32 lowercase hex characters, its record matches the role within 15 minutes old to 60 seconds future, and the hook removes it. Bare markers and invalid or reused tokens do not identify a worker.
 
 Records live under `$ODD_FLOW_STATE_DIR/worker-tokens/` (default `~/.odd-flow/worker-tokens/`), which must be a real user-owned directory with mode `0700` on POSIX, or owner-/`SYSTEM`-/`Administrators`-only DACL on Windows (see `orca-plugin/README.md`).
 

@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import secrets
 import stat
 import sys
 import time
@@ -33,7 +34,6 @@ ORCA_WORKER_PREFIXES = (
 WORKER_ROLES = r"(explore|write|verify|review|refute|advise)"
 WORKER_ROLE = re.compile(rf"# Role: {WORKER_ROLES}", re.IGNORECASE | re.ASCII)
 WORKER_MARKER = re.compile(rf"odd-flow-worker: {WORKER_ROLES} ((?-i:[0-9a-f]{{32}}))", re.IGNORECASE | re.ASCII)
-PASTED_CONTENT_CLOSE = re.compile(r'</pasted_content id=(?:"[A-Za-z0-9_-]+"|[A-Za-z0-9_-]+)>')
 
 
 def session_marker(session_id, bucket="prompt-sessions"):
@@ -199,31 +199,51 @@ def _windows_token_dir_trusted(tokens_dir):
         return False
 
 
+def worker_tokens_path():
+    state_dir = os.environ.get("ODD_FLOW_STATE_DIR")
+    if state_dir and not Path(state_dir).is_absolute():
+        raise ValueError("ODD_FLOW_STATE_DIR must be an absolute path")
+    return Path(state_dir or Path.home() / ".odd-flow") / "worker-tokens"
+
+
+def check_worker_tokens_dir(tokens_dir):
+    """Raise when another account could read or write the token records."""
+    directory = tokens_dir.lstat()
+    if os.name == "nt":
+        reparse_point = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
+        if (not stat.S_ISDIR(directory.st_mode)
+                or (getattr(directory, "st_file_attributes", 0) & reparse_point)
+                or not _windows_token_dir_trusted(tokens_dir)):
+            raise ValueError(f"{tokens_dir} must be a real directory owned by the current user, with access "
+                             "only for that user, SYSTEM and Administrators")
+    else:
+        getuid = getattr(os, "getuid", None)
+        if (getuid is None or not stat.S_ISDIR(directory.st_mode) or directory.st_uid != getuid()
+                or stat.S_IMODE(directory.st_mode) != 0o700):
+            raise ValueError(f"{tokens_dir} must be a real directory owned by the current user, with mode 0700")
+
+
+def issue_worker_token(role):
+    tokens_dir = worker_tokens_path()
+    # On Windows, recent Python versions turn mode 0o700 into a DACL with an OWNER RIGHTS entry, which the
+    # directory check refuses; the default mode inherits the parent's DACL instead.
+    tokens_dir.mkdir(mode=0o777 if os.name == "nt" else 0o700, parents=True, exist_ok=True)
+    check_worker_tokens_dir(tokens_dir)
+    token = secrets.token_hex(16)
+    record = tokens_dir / hashlib.sha256(token.encode("ascii")).hexdigest()
+    with os.fdopen(os.open(record, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="ascii") as stream:
+        json.dump({"role": role, "issuedAt": time.time_ns() // 1_000_000}, stream, separators=(",", ":"))
+    return token
+
+
 def consume_worker_token(line):
     match = WORKER_MARKER.fullmatch(line)
     if match is None:
         return False
     role, token = match.groups()
     try:
-        state_dir = os.environ.get("ODD_FLOW_STATE_DIR")
-        if state_dir and not Path(state_dir).is_absolute():
-            return False
-        tokens_dir = Path(state_dir or Path.home() / ".odd-flow") / "worker-tokens"
-        if os.name == "nt":
-            directory = tokens_dir.lstat()
-            reparse_point = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
-            if (not stat.S_ISDIR(directory.st_mode)
-                    or (getattr(directory, "st_file_attributes", 0) & reparse_point)
-                    or not _windows_token_dir_trusted(tokens_dir)):
-                return False
-        else:
-            getuid = getattr(os, "getuid", None)
-            if getuid is None:
-                return False
-            directory = tokens_dir.lstat()
-            if (not stat.S_ISDIR(directory.st_mode) or directory.st_uid != getuid()
-                    or stat.S_IMODE(directory.st_mode) != 0o700):
-                return False
+        tokens_dir = worker_tokens_path()
+        check_worker_tokens_dir(tokens_dir)
         key = hashlib.sha256(token.encode("ascii")).hexdigest()
         record = tokens_dir / key
         if not stat.S_ISREG(record.lstat().st_mode):
@@ -249,16 +269,13 @@ def mark_first_prompt(session_id, prompt):
         return
     prompt = prompt.lstrip() if isinstance(prompt, str) else ""
     lines = prompt.rstrip().splitlines()
-    last_line = lines[-1] if lines else ""
-    if PASTED_CONTENT_CLOSE.fullmatch(last_line):
-        # Claude Code can wrap an Orca brief in pasted_content.
-        last_line = next(filter(None, map(str.strip, reversed(lines[:-1]))), "")
     try:
         marker.parent.mkdir(parents=True, exist_ok=True)
         # Exclusive creation keeps any later prompt from changing the recorded role.
         with marker.open("x", encoding="ascii") as stream:
-            token_line = last_line.strip()
-            token_valid = bool(lines) and consume_worker_token(token_line)
+            # Claude Code and T3 Code can wrap a brief in their own text, so the marker may be on any line.
+            # any() stops at the first valid token, so one prompt never consumes two.
+            token_valid = any(consume_worker_token(line.strip()) for line in lines)
             first_role = bool(lines) and bool(WORKER_ROLE.fullmatch(lines[0].rstrip()))
             worker = bool(lines) and (token_valid or prompt.startswith(ORCA_WORKER_PREFIXES) or first_role)
             stream.write("worker" if worker else "parent")

@@ -213,7 +213,7 @@ class AntigravityPluginCheck(unittest.TestCase):
             ("quoted-worker", '"Brief_9-a"', "6"),
             ("unquoted-worker", "Brief_9-a", "7"),
             ("wrapped-parent", '"Brief_9-a"', None),
-            ("double-closing", '"Brief_9-a"', "8"),
+            ("double-closing-worker", '"Brief_9-a"', "8"),
         ):
             with self.subTest(scenario=session):
                 closing = f"</pasted_content id={tag_id}>"
@@ -223,13 +223,23 @@ class AntigravityPluginCheck(unittest.TestCase):
                     issue(token)
                     value += f"odd-flow-worker: review {token}\n \t\n"
                 value += closing
-                if session == "double-closing":
+                if session == "double-closing-worker":
                     value += "\n" + closing
                 context = marker_context(session, value)
                 if session.endswith("-worker"):
                     self.assertEqual(context, worker)
                 else:
                     parent(context)
+
+        token = "9" * 32
+        issue(token)
+        with self.subTest(scenario="t3-wrapped"):
+            self.assertEqual(prompt("t3-wrapped", (
+                "<t3_code_instructions>\nUse the T3 tools.\n</t3_code_instructions>\n<user_request>\n"
+                '[T3 Code: the agent in T3 thread "x" sent this message, not the user.]\n\n'
+                f"# Role: review\n\nodd-flow-worker: review {token}\n\n## Task\n\nReview it.\n"
+                "</user_request><runtime_info>\nmacOS\n</runtime_info>"
+            )), worker)
 
         self.assertEqual(prompt("preamble", "You are working inside Orca, a multi-agent IDE.\nTask"), worker)
         self.assertEqual(prompt("first-line-role", "# Role: review\nTask"), worker)

@@ -12,6 +12,7 @@ separately; see the [compatibility table](docs/compatibility.md).
 ### Added
 
 - `skills/odd-flow/scripts/verify_delta.py` lists the commits and paths on `HEAD` that no verified candidate covers, so the close names them as unverified (#267).
+- `skills/odd-flow/scripts/spec.py build --worker-token` issues a one-use worker token and writes its `odd-flow-worker:` marker after the `# Role:` line, or fails without writing the spec.
 
 ### Fixed
 
@@ -31,6 +32,7 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Changed
 
+- `scripts/prompt-submit.py` accepts a valid `odd-flow-worker:` marker on any full line of the first prompt instead of only the last one, so text that a runtime or launcher adds around a brief no longer hides the worker. It uses only the first valid token.
 - Explore and write reports now carry bugs seen outside the task, and the close lists them as follow-ups for the person instead of fixing them in the branch (#269).
 - Added a correction-bound rule in `skills/odd-flow/references/delegation.md` forbidding unchanged retries after a worker refusal or content-filter stop (#268).
 

@@ -2,6 +2,7 @@
 """Build a worker spec from a role prompt and a body file."""
 
 import argparse
+import importlib.util
 import os
 from pathlib import Path
 import sys
@@ -13,10 +14,22 @@ from profile import PROMPT_ROLES, ProfileError, configure_cli_output
 
 
 ROLES_DIR = Path(__file__).resolve().parents[1] / "assets" / "roles"
+PROMPT_HOOK = Path(__file__).resolve().parents[3] / "scripts" / "prompt-submit.py"
 
 
 def available_roles():
     return tuple(role for role in PROMPT_ROLES if (ROLES_DIR / f"{role}.md").is_file())
+
+
+def issue_worker_token(role):
+    try:
+        # The hook that consumes the token also owns the record format and the directory checks.
+        spec = importlib.util.spec_from_file_location("odd_flow_prompt_submit", PROMPT_HOOK)
+        hook = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hook)
+        return hook.issue_worker_token(role)
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise RuntimeError(f"cannot issue worker token: {exc}") from exc
 
 
 def build_spec(args):
@@ -46,6 +59,8 @@ def build_spec(args):
     clean_body = stripped_body.lstrip("\r\n").rstrip("\r\n")
     if clean_body:
         parts.append(clean_body)
+    if args.worker_token:
+        parts.insert(1, f"odd-flow-worker: {args.role} {issue_worker_token(args.role)}")
     content = "\n\n".join(parts) + "\n"
 
     out_path = Path(args.out)
@@ -66,6 +81,10 @@ def main(argv=None):
     build_cmd.add_argument("--role", required=True, help="worker role (explore, write, verify, review, refute, advise)")
     build_cmd.add_argument("--body", required=True, help="path to the spec body file")
     build_cmd.add_argument("--out", required=True, help="output spec file path")
+    build_cmd.add_argument(
+        "--worker-token", action="store_true",
+        help="issue a one-use token (valid for 15 minutes) and write its worker marker after the role line",
+    )
     args = parser.parse_args(argv)
     try:
         out_path = build_spec(args)
