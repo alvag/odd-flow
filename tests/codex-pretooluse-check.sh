@@ -197,6 +197,17 @@ class CodexPreToolUseCheck(unittest.TestCase):
                    session="organic")
         self.check("spawn_agent", {"message": "# Role: explore", "agent_type": "write"})
 
+    def test_delegated_writer_task_in_both_modes(self):
+        tool = "mcp__t3_code__delegate_task"
+        for session in ("parent", "organic"):
+            with self.subTest(session=session):
+                self.check(tool, {"task": writer}, "missing ## Allowed edit surfaces", session=session)
+                self.check(tool, {"task": invalid}, "../bad", session=session)
+                self.check(tool, {"task": valid}, session=session)
+                self.check(tool, {"task": "# Role: explore", "role": "write"}, session=session)
+                self.check(tool, {"role": "write"}, session=session)
+                self.check(tool, {"task": [writer]}, session=session)
+
 
 unittest.main(verbosity=2)
 PY

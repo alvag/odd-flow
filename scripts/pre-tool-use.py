@@ -17,6 +17,8 @@ ROOT_VAR = "PLUGIN_ROOT" if CODEX else "CLAUDE_PLUGIN_ROOT"
 PLUGIN_ROOT = Path((None if ANTIGRAVITY else os.environ.get(ROOT_VAR)) or Path(__file__).resolve().parents[1])
 SURFACE_SCRIPT = PLUGIN_ROOT / "skills" / "odd-flow" / "scripts" / "surface.py"
 EDIT_PATH_FIELDS = {"Edit": "file_path", "Write": "file_path", "NotebookEdit": "notebook_path"}
+# Codex replaces the hyphen of the T3 Code server name; antigravity_main reuses the other name.
+DELEGATE_TOOL = "mcp__t3_code__delegate_task" if CODEX else "mcp__t3-code__delegate_task"
 LAUNCH_COMMAND = re.compile(r"(?<![\w-])orca[ \t]+orchestration[ \t]+(?:worker-start|task-create)(?![\w-])")
 LITERAL_SPEC_FILE = re.compile(
     r"(?:^|[ \t])--spec-file(?:[ \t]+|=)"
@@ -509,8 +511,11 @@ def denial_reason(payload):
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):
         return None
-    if (CODEX and tool == "spawn_agent") or (not CODEX and tool in {"Agent", "Task"}):
-        prompt = codex_spawn_prompt(tool_input) if CODEX else tool_input.get("prompt")
+    if tool == DELEGATE_TOOL or (CODEX and tool == "spawn_agent") or (not CODEX and tool in {"Agent", "Task"}):
+        if tool == DELEGATE_TOOL:
+            prompt = tool_input.get("task")
+        else:
+            prompt = codex_spawn_prompt(tool_input) if CODEX else tool_input.get("prompt")
         if not isinstance(prompt, str):
             return None
         try:
@@ -595,6 +600,10 @@ def antigravity_main():
         args = args if isinstance(args, dict) else {}
         if name in ANTIGRAVITY_EDIT_TOOLS:
             decision, reason = antigravity_edit_decision(payload, args, ANTIGRAVITY_EDIT_TOOLS[name])
+        elif name == "call_mcp_tool":
+            if args.get("ServerName") == "t3-code" and args.get("ToolName") == "delegate_task":
+                reason = denial_reason({"tool_name": DELEGATE_TOOL, "tool_input": args.get("Arguments")})
+                decision = "deny" if reason else None
         elif name in {"run_command", "invoke_subagent"}:
             workspaces = payload.get("workspacePaths")
             normalized = {

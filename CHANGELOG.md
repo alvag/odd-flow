@@ -13,6 +13,7 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 - `skills/odd-flow/scripts/verify_delta.py` lists the commits and paths on `HEAD` that no verified candidate covers, so the close names them as unverified (#267).
 - `skills/odd-flow/scripts/spec.py build --worker-token` issues a one-use worker token and writes its `odd-flow-worker:` marker after the `# Role:` line, or fails without writing the spec.
+- `scripts/pre-tool-use.py` checks `## Allowed edit surfaces` on writer briefs sent through the `delegate_task` MCP tool in Claude Code, Codex and Antigravity, in both modes, with the same denial as a native subagent launch.
 
 ### Fixed
 

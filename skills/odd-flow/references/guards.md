@@ -39,6 +39,7 @@ Checks parent `write_file`, `edit_file`, `write_to_file`, `replace_file_content`
 In both modes across Claude Code, Codex and Antigravity, `PreToolUse` checks `## Allowed edit surfaces` only for literal writer briefs (`# Role: write`):
 
 - `Agent`/`Task`, `spawn_agent` (plaintext `message` or v1 text `items`), and `invoke_subagent` (`Prompt`): checks the prompt text directly.
+- T3 Code's `delegate_task` (`mcp__t3-code__delegate_task`, `mcp__t3_code__delegate_task` in Codex, `call_mcp_tool` with server `t3-code` in Antigravity): checks the `task` text; its `role` argument is ignored.
 - `Bash`, `PowerShell`, and `run_command`: only when a plain single command contains `orca orchestration worker-start` or `orca orchestration task-create` with one literal readable `--spec-file` path (bare or matching single/double quotes, without `$`, backtick, `*`, `?`, `~`, `%`, or line breaks), checks that file.
 
 Non-literal paths, missing or unreadable files, inline `--spec` text, `worker-start --task`, multi-command lines, heredocs, and substitutions skip the check and are allowed.
