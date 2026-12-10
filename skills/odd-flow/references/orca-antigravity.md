@@ -24,6 +24,14 @@ The parent adds this sentence, exactly, to the body of each Antigravity spec:
 
 In Auto with `allowNonWorkspaceAccess` off, Antigravity can prompt when a file tool edits or overwrites an existing file outside the workspace, and Orca offers only deny; creating a file does not prompt. The optional temp directory rule is in the Antigravity section of the permission prompts page, `docs/permission-prompts.md`.
 
+## Linked worktree git
+
+When the worker runs in a linked Git worktree, the parent adds this sentence, exactly, to the body of each Antigravity spec:
+
+> Run git outside the terminal sandbox and do not read `.git` with a file tool.
+
+On macOS (`agy` 1.5.28, upstream `antigravity-cli#1988`), sandboxed `git` in a linked worktree exits 128 because the sandbox blocks the common Git directory, and a file-tool read of `.git` prompts with deny only even when `allowNonWorkspaceAccess` is on. Do not pass `--add-dir` for the Git directory (`antigravity-cli#2319` can move shell `pwd`); see `docs/permission-prompts.md` for measured runs.
+
 ## Lifecycle allow rule
 
 To avoid repeated prompts, the user can add the OS-matching JSON string to `permissions.allow` in `~/.gemini/antigravity-cli/settings.json` (Windows: `%USERPROFILE%\.gemini\antigravity-cli\settings.json`). Do not add it with `agy --settings`: `--settings` replaces each named list (`allow`, `ask`, `deny`), so a session allow list drops the user's own allow rules for that session.
