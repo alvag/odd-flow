@@ -1099,5 +1099,140 @@ if [[ "$ec" == 0 && "$out" != *hc_terminal* ]]; then pass=$((pass+1)); echo "PAS
 out=$(set -o pipefail; env -i HOME="$HOME" USERPROFILE="$USERPROFILE" PATH="$T/hc-empty-path" ODD_FLOW_HOME="$HC_HOME" CLAUDE_CONFIG_DIR="$CLAUDE_CONFIG_DIR" CODEX_HOME="$CODEX_HOME" CLAUDE_CODE_SESSION_ID=s1 HC_TERMINAL_ID=t42 "$PYEXE" -I "$P" resolve verify --json 2>&1 | tr -d '\r'); ec=$?
 if [[ "$ec" == 0 && "$out" != *hc_terminal* ]]; then pass=$((pass+1)); echo "PASS hc missing: resolve --json omits hc_terminal"; else fail=$((fail+1)); echo "FAIL hc missing: resolve --json: $out"; fi
 
+# --- T3 Code thread detection ---
+T3_HOME="$T/t3-code"; mkdir -p "$T3_HOME"
+cat > "$T3_HOME/profiles.json" <<'JSON'
+{"default": "mixed", "profiles": {"mixed": {
+  "explore": {"agent": "antigravity", "model": "Gemini 3.6 Flash (High)", "effort": "medium"},
+  "write": {"agent": "claude", "model": "claude-sonnet-5-5", "effort": "high"},
+  "verify": {"agent": "codex", "model": "gpt-6.2-sol", "effort": "xhigh"},
+  "review": {"agent": "codex", "model": "gpt-6.2-sol"},
+  "refute": {"agent": "codex"},
+  "review-risk": {"agent": "grok", "model": "grok-5"}
+}}}
+JSON
+if "$PYEXE" -I - "$P" "$T3_HOME" "$HOME" "$PATH" "$hc_cli" "$T/hc.log" <<'PY'
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+
+script, odd_home, home, path, hc_cli, hc_log = sys.argv[1:]
+THREAD = "3dc98956-07f0-4b3c-ad83-e7378d227fb0"
+CHILD = f"thread:delegated-task:command%3Amcp%3A{THREAD}%3Adelegate-task%3A{THREAD}"
+CLAUDE = {"CLAUDE_CODE_SESSION_ID": "s1"}
+ORCA = {"ORCA_TERMINAL_HANDLE": "term_abc"}
+CHAT = {"ORCA_STRUCTURED_SESSION": "1", "ORCA_AGENT_SESSION_ID": "chat_1"}
+HC = {"HC_TERMINAL_ID": "t42", "HC_CLI_COMMAND": hc_cli, "HC_LOG": hc_log}
+ENV = {"HOME": home, "USERPROFILE": home, "PATH": path, "ODD_FLOW_HOME": odd_home}
+ENV.update({key: os.environ[key] for key in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "SYSTEMROOT") if key in os.environ})
+COMMANDS = (("show",), ("show", "--json"), ("resolve", "verify"), ("resolve", "verify", "--json"),
+            ("resolve", "advise", "--json"))
+
+
+def run(args, *envs):
+    env = dict(ENV)
+    for extra in envs:
+        env.update(extra)
+    result = subprocess.run([sys.executable, "-I", script, *args], env=env, capture_output=True, encoding="utf-8")
+    assert result.returncode == 0 and not result.stderr, (args, result)
+    return result.stdout
+
+
+def resolve(role, *envs):
+    return json.loads(run(("resolve", role, "--json"), *envs))
+
+
+def thread(value=THREAD):
+    return {"T3CODE_THREAD_ID": value}
+
+
+class T3Code(unittest.TestCase):
+    def test_show_changes_only_the_orca_line_and_adds_one_line(self):
+        for value in (THREAD, CHILD):
+            with self.subTest(value=value):
+                base = run(("show",), CLAUDE).splitlines()
+                self.assertTrue(base[-1].startswith("orca: "), base)
+                self.assertEqual(run(("show",), CLAUDE, thread(value)).splitlines(), base[:-1] + [
+                    "orca: no Orca terminal (ORCA_TERMINAL_HANDLE unset); workers launch through T3 Code",
+                    f"t3: thread {value}; roles on another agent go through delegate_task, "
+                    "roles on the session's agent go to native subagents",
+                ])
+
+    def test_show_names_t3_code_after_a_malformed_orca_handle(self):
+        self.assertIn("orca: ORCA_TERMINAL_HANDLE is malformed (ignored); workers launch through T3 Code\n",
+                      run(("show",), CLAUDE, thread(), {"ORCA_TERMINAL_HANDLE": "bad`handle"}))
+
+    def test_json_adds_the_thread_and_keeps_the_other_fields(self):
+        for args in (("show", "--json"), ("resolve", "write", "--json"), ("resolve", "advise", "--json")):
+            with self.subTest(args=args):
+                base = json.loads(run(args, CLAUDE))
+                self.assertNotIn("t3_thread", base)
+                got = json.loads(run(args, CLAUDE, thread(CHILD)))
+                self.assertEqual(list(got.items()), [*base.items(), ("t3_thread", CHILD)])
+
+    def test_active_orca_or_hc_keeps_every_output(self):
+        for name, host in (("terminal", ORCA), ("chat", CHAT), ("hc", HC), ("terminal and hc", {**ORCA, **HC})):
+            for args in COMMANDS:
+                with self.subTest(host=name, args=args):
+                    self.assertEqual(run(args, CLAUDE, host, thread()), run(args, CLAUDE, host))
+
+    def test_unusable_hc_falls_through_to_t3_code(self):
+        host = {**HC, "HC_FAKE_MODE": "fail"}
+        out = run(("show",), CLAUDE, host, thread())
+        self.assertIn("orca: no Orca terminal (ORCA_TERMINAL_HANDLE unset); workers launch through T3 Code\n", out)
+        self.assertIn("hc: HC_TERMINAL_ID ignored (exit_error); workers launch through T3 Code\n", out)
+        self.assertIn(f"t3: thread {THREAD}; ", out)
+        self.assertEqual(resolve("verify", CLAUDE, host, thread())["t3_thread"], THREAD)
+
+    def test_each_command_probes_hc_once(self):
+        for mode in ("ok", "fail"):
+            for args in COMMANDS:
+                with self.subTest(mode=mode, args=args):
+                    Path(hc_log).write_text("")
+                    run(args, CLAUDE, HC, thread(), {"HC_FAKE_MODE": mode})
+                    self.assertEqual(len(Path(hc_log).read_text().splitlines()), 1)
+
+    def test_malformed_thread_counts_as_absent(self):
+        for value in ("", "bad`id", "t\n```\ninjected", "two words", "a/b", "a" * 201):
+            for args in COMMANDS:
+                with self.subTest(value=value, args=args):
+                    self.assertEqual(run(args, CLAUDE, thread(value)), run(args, CLAUDE))
+
+    def test_target_for_each_agent(self):
+        codex = {"CODEX_THREAD_ID": "c1"}
+        for role, session, want in (
+            ("explore", CLAUDE, {"driverKind": "antigravity", "model": "Gemini 3.6 Flash (High)",
+                                 "options": {"thought_level": "medium"}}),
+            ("write", codex, {"driverKind": "claudeAgent", "model": "claude-sonnet-5-5",
+                              "options": {"effort": "high"}}),
+            ("verify", CLAUDE, {"driverKind": "codex", "model": "gpt-6.2-sol",
+                                "options": {"reasoningEffort": "xhigh"}}),
+            ("review", CLAUDE, {"driverKind": "codex", "model": "gpt-6.2-sol"}),
+            ("refute", CLAUDE, {"driverKind": "codex"}),
+        ):
+            with self.subTest(role=role):
+                self.assertEqual(resolve(role, session, thread())["t3_target"], want)
+
+    def test_no_target_for_the_session_agent_or_an_unmapped_agent(self):
+        for role, session in (("write", CLAUDE), ("verify", {"CODEX_THREAD_ID": "c1"}),
+                              ("explore", {"ANTIGRAVITY_CONVERSATION_ID": "a1"}), ("review-risk", CLAUDE)):
+            with self.subTest(role=role):
+                got = resolve(role, session, thread())
+                self.assertEqual(got["t3_thread"], THREAD)
+                self.assertNotIn("t3_target", got)
+
+    def test_unknown_session_agent_needs_a_target(self):
+        self.assertEqual(resolve("write", thread())["t3_target"]["driverKind"], "claudeAgent")
+
+
+unittest.main(argv=["t3-code"])
+PY
+then pass=$((pass+1)); echo "PASS T3 Code thread detection and delegate target"
+else fail=$((fail+1)); echo "FAIL T3 Code thread detection or delegate target"
+fi
+
 echo "passed=$pass failed=$fail scratch=$T"
 [ "$fail" -eq 0 ]

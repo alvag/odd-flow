@@ -76,7 +76,12 @@ class CodexPluginCheck(unittest.TestCase):
         submit, = config["UserPromptSubmit"]
         self.assertNotIn("matcher", submit)
         pre, = config["PreToolUse"]
-        self.assertEqual(pre["matcher"], "^(apply_patch|spawn_agent|Bash)$")
+        self.assertEqual(pre["matcher"], "^(apply_patch|spawn_agent|Bash|mcp__t3_code(_direct)?__delegate_task)$")
+        for tool in ("mcp__t3_code__delegate_task", "mcp__t3_code_direct__delegate_task"):
+            self.assertRegex(tool, pre["matcher"])
+        for tool in ("mcp__t3_code_other__delegate_task", "mcp__t3_code_direct__delegate_task_all",
+                     "mcp__t3-code__delegate_task", "xmcp__t3_code__delegate_task"):
+            self.assertNotRegex(tool, pre["matcher"])
         for entry, script in ((start, "session-start.py"), (submit, "prompt-submit.py"),
                               (pre, "pre-tool-use.py")):
             hook, = entry["hooks"]

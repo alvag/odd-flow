@@ -29,7 +29,7 @@ Waiting on the person stops only the work that needs the answer.
 
 ## Worker permission prompts
 
-In Orca, answer a permission prompt only with `approve` or `deny`; never send keystrokes to the worker's pane. For `hc` workers, see [hc-dispatch.md](hc-dispatch.md#blocked-prompts-and-questions).
+In Orca, answer a permission prompt only with `approve` or `deny`; never send keystrokes to the worker's pane. For `hc` workers, see [hc-dispatch.md](hc-dispatch.md#blocked-prompts-and-questions); for T3 Code, [t3-dispatch.md](t3-dispatch.md#questions-and-approvals).
 
 1. **Detect.** An escalation carries `stopReason=needs-input`. Check both `ORCA agent list --state waiting` and `--state blocked`: the state depends on the agent.
 2. **Read** the tool, the exact command and `approval.approvalId` from the escalation. Without an approval id, only a person can answer, in the worker's terminal: tell the person which worker waits, the command and why, and carry on with other work.

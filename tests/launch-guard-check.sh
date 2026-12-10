@@ -29,6 +29,7 @@ valid = "# Role: write\n\n## Allowed edit surfaces\nsrc/code.py\n"
 bad = "# Role: write\n\n## Allowed edit surfaces\n../bad\n"
 missing_heading = "# Role: write\n\nDo the work.\n"
 explore = "# Role: explore\n\nInspect the repo.\n"
+marker = f"# Role: write\n\nodd-flow-worker: write {'0' * 32}\n\n"
 
 (scratch / "valid.md").write_text(valid, encoding="utf-8")
 (scratch / "valid spec.md").write_text(valid, encoding="utf-8")
@@ -43,6 +44,13 @@ SHELL_RUNTIMES = (
     {"runtime": "claude", "tool": "PowerShell"},
     {"runtime": "codex", "tool": "Bash"},
     {"runtime": "antigravity", "tool": "run_command"},
+)
+
+DELEGATE_RUNTIMES = (
+    {"runtime": "claude", "tool": "mcp__t3-code__delegate_task"},
+    {"runtime": "codex", "tool": "mcp__t3_code__delegate_task"},
+    {"runtime": "codex", "tool": "mcp__t3_code_direct__delegate_task"},
+    {"runtime": "antigravity", "tool": "call_mcp_tool"},
 )
 
 
@@ -64,10 +72,15 @@ class LaunchGuardCheck(unittest.TestCase):
         if runtime == "antigravity":
             if tool == "invoke_subagent":
                 payload["toolCall"] = {"name": "invoke_subagent", "args": {"Prompt": prompt}}
+            elif tool == "call_mcp_tool":
+                payload["toolCall"] = {"name": tool, "args": {
+                    "ServerName": "t3-code", "ToolName": "delegate_task", "Arguments": {"task": prompt}}}
             else:
                 payload["toolCall"] = {"name": "run_command", "args": {"CommandLine": command}}
         elif tool == "spawn_agent":
             payload.update(tool_name="spawn_agent", tool_input={"message": prompt})
+        elif tool.endswith("__delegate_task"):
+            payload.update(tool_name=tool, tool_input={"task": prompt, "role": "worker"})
         elif tool in ("Agent", "Task"):
             payload.update(tool_name=tool, tool_input={"prompt": prompt})
         else:
@@ -163,6 +176,7 @@ class LaunchGuardCheck(unittest.TestCase):
             {"runtime": "claude", "tool": "Task"},
             {"runtime": "codex", "tool": "spawn_agent"},
             {"runtime": "antigravity", "tool": "invoke_subagent"},
+            *DELEGATE_RUNTIMES,
         )
         for opts in tools:
             with self.subTest(case="bad", **opts):
@@ -173,6 +187,43 @@ class LaunchGuardCheck(unittest.TestCase):
                 self.allow(prompt=valid, **opts)
             with self.subTest(case="explore", **opts):
                 self.allow(prompt=explore, **opts)
+
+    def test_delegated_brief_with_worker_marker(self):
+        surfaces = "## Allowed edit surfaces\n"
+        for opts in DELEGATE_RUNTIMES:
+            with self.subTest(**opts):
+                self.allow(prompt=f"{marker}{surfaces}src/code.py\n", **opts)
+                self.deny("../bad", prompt=f"{marker}{surfaces}../bad\n", **opts)
+                self.deny(f"missing {surfaces.strip()}", prompt=marker, **opts)
+
+    def test_delegated_brief_gets_native_denial_text(self):
+        for brief in (bad, missing_heading):
+            native = self.decision(prompt=brief, tool="Agent")
+            for opts in DELEGATE_RUNTIMES:
+                with self.subTest(brief=brief, **opts):
+                    self.assertEqual(self.decision(prompt=brief, **opts), native)
+
+    def test_delegated_task_that_is_not_text_allows(self):
+        for task in (None, 7, [bad], {"task": bad}):
+            for opts in DELEGATE_RUNTIMES:
+                with self.subTest(task=task, **opts):
+                    self.allow(prompt=task, **opts)
+
+    def test_claude_delegated_brief_is_checked_in_both_modes(self):
+        for mode in ("organic", "full-delegation"):
+            with self.subTest(mode=mode):
+                opts = {
+                    "tool": "mcp__t3-code__delegate_task", "session_id": "parent",
+                    "hook_env": dict(env, CLAUDE_CODE_SESSION_ID="parent", ODD_ORCHESTRATOR_MODE=mode),
+                }
+                self.deny("../bad", prompt=bad, **opts)
+                self.allow(prompt=valid, **opts)
+
+    def test_claude_matcher_selects_launch_tools(self):
+        # Claude Code compares a matcher made of names, hyphens and pipes as a list of exact names.
+        entry, = json.loads((root / "hooks/hooks.json").read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+        self.assertRegex(entry["matcher"], r"\A[\w|-]+\Z")
+        self.assertLessEqual({"Agent", "Task", "mcp__t3-code__delegate_task"}, set(entry["matcher"].split("|")))
 
     def test_internal_error_fails_open(self):
         broken = dict(env, CLAUDE_PLUGIN_ROOT=str(scratch / "missing"), PLUGIN_ROOT=str(scratch / "missing"))

@@ -137,6 +137,117 @@ else
   ko "spec.py build write output passes surface.py check" "$surface_out"
 fi
 
+# --- Opt-in worker token ---
+printf '## Task\n\nEdit it.\n\n## Allowed edit surfaces\n\nsrc/a.py\n' >"$T/token-body.md"
+build_spec() {
+  local state=$1 out_spec=$2
+  shift 2
+  (cd "$T" && ODD_FLOW_STATE_DIR="$state" python3 -I "$SPEC_SCRIPT" build --role write \
+    --body "$T/token-body.md" --out "$out_spec" "$@" 2>&1)
+}
+
+out=$(build_spec "$T/state-plain" "$T/plain.md")
+ec=$?
+{ printf '# Role: write\n\n'; cat "$ROLES_DIR/write.md"; printf '\n'; cat "$T/token-body.md"; } >"$T/plain-expected.md"
+if [[ "$ec" -eq 0 && ! -e "$T/state-plain" ]] && cmp -s "$T/plain-expected.md" "$T/plain.md"; then
+  ok "spec.py without --worker-token keeps its output and issues nothing"
+else
+  ko "spec.py without --worker-token keeps its output and issues nothing" "exit=$ec out=$out"
+fi
+
+out=$(build_spec "$T/state-token" "$T/tokened.md" --worker-token)
+ec=$?
+token_res=$(python3 -I - "$T/tokened.md" "$T/plain.md" "$T/state-token/worker-tokens" 2>&1 <<'PY'
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+import time
+
+tokened, plain = (Path(name).read_bytes().decode("utf-8") for name in sys.argv[1:3])
+tokens = Path(sys.argv[3])
+header = "# Role: write\n\n"
+match = re.match(header + r"odd-flow-worker: write ([0-9a-f]{32})\n\n", tokened)
+assert match, tokened[:120]
+assert header + tokened[match.end():] == plain, "the marker is not the only difference"
+record, = tokens.iterdir()
+assert record.name == hashlib.sha256(match.group(1).encode("ascii")).hexdigest(), record.name
+data = json.loads(record.read_text(encoding="utf-8"))
+assert set(data) == {"role", "issuedAt"} and data["role"] == "write", data
+assert type(data["issuedAt"]) is int and 0 <= time.time() * 1000 - data["issuedAt"] < 60_000, data
+if os.name != "nt":
+    assert stat.S_IMODE(record.stat().st_mode) == 0o600
+    assert stat.S_IMODE(tokens.stat().st_mode) == 0o700
+PY
+)
+if [[ $? -eq 0 && "$ec" -eq 0 ]]; then
+  ok "spec.py --worker-token adds the marker after the role line and records its token"
+else
+  ko "spec.py --worker-token adds the marker after the role line and records its token" "exit=$ec out=$out $token_res"
+fi
+
+mkdir -p "$T/unwritable/out-dir"
+out=$(build_spec "$T/state-unwritable" "$T/unwritable/out-dir" --worker-token)
+ec=$?
+check_nz "spec.py --worker-token refuses a directory as --out with a reason" "$ec" "$out" "cannot write spec file"
+left=$(find "$T/state-unwritable/worker-tokens" "$T/unwritable" -mindepth 1 ! -path "$T/unwritable/out-dir")
+if [[ -d "$T/unwritable/out-dir" && -z "$left" ]]; then
+  ok "spec.py --worker-token leaves no token record or partial spec when the write fails"
+else
+  ko "spec.py --worker-token leaves no token record or partial spec when the write fails" "$left"
+fi
+
+check_token_refused() {
+  local label=$1 state=$2 needle=$3 out ec
+  rm -f "$T/refused.md"
+  out=$(build_spec "$state" "$T/refused.md" --worker-token)
+  ec=$?
+  check_nz "spec.py --worker-token refuses $label with a reason" "$ec" "$out" "$needle"
+  if [[ ! -e "$T/refused.md" && -z "$(find "$T" -path "$T/state-token" -prune -o -path '*worker-tokens/*' -print)" ]]; then
+    ok "spec.py --worker-token writes no spec or record for $label"
+  else
+    ko "spec.py --worker-token writes no spec or record for $label" "file created"
+  fi
+}
+check_token_refused "a relative state directory" relative-state "must be an absolute path"
+if [[ -n "$windows" ]]; then
+  echo "SKIP spec.py --worker-token file mode, directory mode and symlink checks: POSIX only"
+else
+  file_mode() { python3 -I -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))' "$1"; }
+  check_mode() {
+    local label=$1 want=$2 file=$3 out ec
+    shift 3
+    out=$(umask 022; build_spec "$T/state-token" "$file" "$@")
+    ec=$?
+    if [[ "$ec" -eq 0 && "$(file_mode "$file")" == "$want" ]] && grep -q '^# Role: write$' "$file"; then
+      ok "$label"
+    else
+      ko "$label" "exit=$ec mode=$(file_mode "$file") out=$out"
+    fi
+  }
+  echo old >"$T/mode-wide.md"
+  echo old >"$T/mode-kept.md"
+  chmod 666 "$T/mode-wide.md" "$T/mode-kept.md"
+  check_mode "spec.py --worker-token creates an owner-only spec" 0o600 "$T/mode-new.md" --worker-token
+  check_mode "spec.py --worker-token makes an existing spec owner-only" 0o600 "$T/mode-wide.md" --worker-token
+  check_mode "spec.py without --worker-token creates a spec with the default mode" 0o644 "$T/mode-default.md"
+  check_mode "spec.py without --worker-token keeps the mode of an existing spec" 0o666 "$T/mode-kept.md"
+  mkdir -p "$T/state-loose/worker-tokens" "$T/state-link" "$T/link-target"
+  chmod 755 "$T/state-loose/worker-tokens"
+  chmod 700 "$T/link-target"
+  ln -s "$T/link-target" "$T/state-link/worker-tokens"
+  check_token_refused "a loose token directory" "$T/state-loose" "mode 0700"
+  check_token_refused "a symlinked token directory" "$T/state-link" "real directory"
+  if [[ -z "$(ls -A "$T/link-target")" ]]; then
+    ok "spec.py --worker-token writes nothing through the symlink"
+  else
+    ko "spec.py --worker-token writes nothing through the symlink" "$(ls -A "$T/link-target")"
+  fi
+fi
+
 # --- 2. spec.py build failure cases ---
 for bad_role in unknown review-risk ../write ""; do
   rm -f "$T/bad-role.md"

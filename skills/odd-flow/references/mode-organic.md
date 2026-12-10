@@ -33,15 +33,15 @@ The trigger threshold is `min(150000, max(1, floor(0.15 × window)))` tokens, or
 
 ## Without Orca
 
-When no subagent can run (`orca-dispatch.md`, Without Orca):
+When no worker can run (`orca-dispatch.md`, Without Orca):
 
 - Inline otherwise: the parent runs the role itself, one unit at a time. A `verify`, `review` or `refute` run inline is not independent; say so in the close.
 
-Print the notice with `fallback: subagent` or `fallback: inline`, and record the route as `subagent:<role>` or `inline` in the feature document.
+For a subagent or inline run, print the notice with `fallback: subagent` or `fallback: inline`, and record the route as `subagent:<role>` or `inline` in the feature document. A `delegate_task` worker is no fallback: record `t3:<role>`.
 
 ## Feature-document routes
 
-A task's route is `inline`, `orca:<role>` or `subagent:<role>`.
+A task's route is `inline`, `orca:<role>`, `t3:<role>` or `subagent:<role>`.
 
 ## After a worker exhausts its bound
 

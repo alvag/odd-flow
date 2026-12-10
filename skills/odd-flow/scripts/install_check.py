@@ -27,6 +27,8 @@ OUTPUT_SPACE = re.compile(r"[\s\x00-\x1f\x7f-\x9f]+")
 HOOKS_MIN_VERSION = (0, 4, 0)
 PLUGIN_LIST_TIMEOUT_SECS = 30
 CLI_PROBE_TIMEOUT_SECS = 5
+ANTIGRAVITY_PLUGIN = ".gemini/config/plugins/odd-flow"
+T3_LABEL = "T3 Code Antigravity profile"
 ORCA_PLUGIN_SUFFIX = ".odd-flow-profiles"
 MANIFEST_BY_RUNTIME = {
     "claude": ".claude-plugin/plugin.json",
@@ -173,7 +175,7 @@ def installations(runtime):
                 if VERSION.fullmatch(path.name):
                     yield path, None
     else:
-        yield Path.home() / ".gemini/config/plugins/odd-flow", None
+        yield Path.home() / ANTIGRAVITY_PLUGIN, None
 
 
 def status(runtime, state, **details):
@@ -377,6 +379,48 @@ def check_herdr_app():
         return {"status": "unreadable", "reason": "cannot probe herdr-app"}
 
 
+def t3_antigravity_profile(profile):
+    """Return the odd-flow link state of one T3 Code Antigravity profile."""
+    plugin = profile / "config/plugins/odd-flow"
+    row = {"path": str(plugin)}
+    if not os.path.lexists(plugin):
+        mkdir = shlex.join(["mkdir", "-p", str(plugin.parent)])
+        link = shlex.join(["ln", "-s", str(Path.home() / ANTIGRAVITY_PLUGIN), str(plugin)])
+        return {**row, "status": "missing", "command": f"{mkdir} && {link}"}
+    if not plugin.exists():
+        return {**row, "status": "broken", "reason": "dangling link"}
+    if not (plugin / "hooks.json").is_file():
+        return {**row, "status": "broken", "reason": "no hooks.json"}
+    return {**row, "status": "linked"}
+
+
+def check_t3_antigravity(warnings):
+    try:
+        profiles = Path.home() / ".t3/userdata/providers/antigravity"
+        if not profiles.exists():
+            return []
+        rows = [t3_antigravity_profile(path) for path in sorted(profiles.iterdir()) if path.is_dir()]
+    except (OSError, RuntimeError):
+        # Host diagnostics must not prevent the install report or change its exit code.
+        return {"status": "unreadable", "reason": "cannot read T3 Code profiles"}
+    for row in rows:
+        if row["status"] == "missing":
+            warnings.append(f"{T3_LABEL}: odd-flow is not linked, so its hooks and skill do not load there; "
+                            f'run: {row["command"]}')
+        elif row["status"] == "broken":
+            warnings.append(f'{T3_LABEL}: odd-flow link is broken ({row["reason"]}) [{row["path"]}]')
+    return rows
+
+
+def print_t3_antigravity(rows):
+    if isinstance(rows, dict):
+        print(f'{T3_LABEL}s: unreadable ({sanitize_human_output(rows["reason"])})')
+        return
+    for row in rows:
+        reason = f' ({row["reason"]})' if "reason" in row else ""
+        print(f'{T3_LABEL}: {row["status"]}{reason} [{sanitize_human_output(row["path"])}]')
+
+
 def resolve_persistent_mode(init):
     """Return (mode, source) that init would resolve without session-only overrides."""
     profile = runpy.run_path(init["PROFILE_SCRIPT"])
@@ -532,6 +576,8 @@ def check(root):
     report["session_state"] = count_session_state()
     report["hc"] = check_hc()
     report["herdr_app"] = check_herdr_app()
+    if t3_antigravity := check_t3_antigravity(report["warnings"]):
+        report["t3_antigravity"] = t3_antigravity
     report["init_blocks"] = check_init_blocks(report["warnings"])
     return report
 
@@ -623,6 +669,8 @@ def print_report(report, root):
     hc = report["hc"]
     hc_detail = format_hc_core(hc) if hc.get("status") == "installed" else None
     print(f'{format_host_cli("hc", hc, hc_detail)}; {format_host_cli("herdr-app", report["herdr_app"])}')
+    if "t3_antigravity" in report:
+        print_t3_antigravity(report["t3_antigravity"])
 
 
 def main():

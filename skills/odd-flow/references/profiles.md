@@ -38,6 +38,8 @@ Each profile's parent mode is `organic` (default, `mode-organic.md`) or `full-de
 
 `show`, `use`, `session-mode` and `mode` print `mode: <mode> (<source>); rules: references/mode-<mode>.md`; `list` shows each profile's saved mode. `use` drops a session mode, so the bound profile's mode applies; `clear` removes binding and session mode. `list` and `show` accept `--json` (read-only; a profile error goes to stderr with exit status 2).
 
+When `T3CODE_THREAD_ID` holds a valid thread id and neither Orca nor `hc` is active, `show` adds a `t3:` line, and `show --json` and `resolve --json` add `t3_thread`. `resolve --json` also adds `t3_target`, the `target` for T3 Code's `delegate_task` (`driverKind`, plus `model` and `options` when the profile sets a model and an effort), if the role's agent is Claude, Codex or Antigravity and is not the session's agent.
+
 A switch applies from the next request, with no new session: load the mode file the latest `mode:` line names.
 ## Which profile applies
 
@@ -66,7 +68,7 @@ The session binding is keyed by the first variable present: `CLAUDE_CODE_SESSION
 
 - `prune` removes session bindings and plugin-data hook records older than 30 days by default (file modification time); SessionStart also prunes them automatically.
 - A resumed pruned session uses the default profile and mode unless another override applies.
-- If cleanup prunes a coordinator's prompt-hook record, the next prompt marks the session as a worker if it starts with an Orca dispatch preamble or a first-line `# Role:` header, or ends with a valid worker token marker; in full delegation that session is then exempt from the parent edit guard and receives the worker reminder.
+- If cleanup prunes a coordinator's prompt-hook record, the next prompt marks the session as a worker if it starts with an Orca dispatch preamble or a first-line `# Role:` header, or has a valid worker token marker on any line; in full delegation that session is then exempt from the parent edit guard and receives the worker reminder.
 
 A bare profile name (`/odd-flow B`) is not a command: ask whether the user meant `--profile B`.
 

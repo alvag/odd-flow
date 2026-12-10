@@ -187,8 +187,8 @@ for f in "$S/references/tracking.md" "$S/assets/feature-doc-template.md"; do
   hits=$(grep -n -E '`inline`|\| inline \|' "$f")
   [[ -z "$hits" ]] && ok "closure: route in ${f#$S/}" || ko "closure: route in ${f#$S/}" "$hits"
 done
-has "organic names its feature-document routes" '`inline`, `orca:<role>` or `subagent:<role>`' "$organic"
-has "full delegation names its feature-document routes" '`orca:<role>`, `subagent:<role>` or `blocked`' "$full"
+has "organic names its feature-document routes" '`inline`, `orca:<role>`, `t3:<role>` or `subagent:<role>`' "$organic"
+has "full delegation names its feature-document routes" '`orca:<role>`, `t3:<role>`, `subagent:<role>` or `blocked`' "$full"
 
 # an explicit ODD_ORCHESTRATOR_MODE wins even when the profiles file is invalid
 cp "$T/profiles.json" "$T/profiles.json.bak"

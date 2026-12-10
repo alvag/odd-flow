@@ -181,6 +181,23 @@ check(
     f"rc={res_valid.returncode}, stderr={res_valid.stderr!r}, marker={marker_value(data_dir, 'win-valid')!r}, exists={valid_record.exists()}",
 )
 
+issuer_state = scratch / "issuer-state"
+issuer_state.mkdir()
+make_private(issuer_state)
+issuer = subprocess.run(
+    [sys.executable, "-I", "-c",
+     "import runpy, sys; print(runpy.run_path(sys.argv[1])['issue_worker_token']('write'))",
+     str(root / "scripts/prompt-submit.py")],
+    env={"PATH": os.environ["PATH"], "SystemRoot": system_root, "ODD_FLOW_STATE_DIR": str(issuer_state)},
+    capture_output=True, text=True, timeout=12,
+)
+res_issued = run_claude_hook(data_dir, issuer_state, "win-issued", issuer.stdout.strip())
+check(
+    "token issued into a new Windows directory marks worker",
+    issuer.returncode == 0 and res_issued.returncode == 0 and marker_value(data_dir, "win-issued") == "worker",
+    f"issuer={issuer!r}, marker={marker_value(data_dir, 'win-issued')!r}",
+)
+
 subprocess.run(
     [icacls_exe, str(private_tokens), "/grant", "*S-1-1-0:R"],
     capture_output=True,

@@ -153,7 +153,7 @@ class PreToolUseCheck(unittest.TestCase):
         import re
         entry, = hooks["PreToolUse"]
         for tool in ("write_file", "edit_file", "write_to_file", "replace_file_content",
-                     "multi_replace_file_content", "run_command", "invoke_subagent"):
+                     "multi_replace_file_content", "run_command", "invoke_subagent", "call_mcp_tool"):
             self.assertRegex(tool, entry["matcher"])
 
     def test_closed_parent_paths(self):
@@ -277,6 +277,25 @@ class PreToolUseCheck(unittest.TestCase):
                 self.check("invoke_subagent", {"Prompt": valid}, conversation=conversation)
         self.check("run_command", {"CommandLine": "printf x > code.py"})
         self.check("invoke_subagent", {"Prompt": "# Role: explore"})
+
+    def test_delegated_writer_task_in_both_modes(self):
+        def args(arguments, server="t3-code", tool="delegate_task"):
+            return {"ServerName": server, "ToolName": tool, "Arguments": arguments}
+
+        for conversation in ("parent", "organic-session"):
+            with self.subTest(conversation=conversation):
+                self.check("call_mcp_tool", args({"task": writer}), "deny", "missing ## Allowed edit surfaces",
+                           conversation=conversation)
+                self.check("call_mcp_tool", args({"task": invalid}), "deny", "../bad", conversation=conversation)
+                self.check("call_mcp_tool", args({"task": valid}), conversation=conversation)
+                self.check("call_mcp_tool", args({"task": "# Role: explore", "role": "write"}),
+                           conversation=conversation)
+                for arguments in ({}, {"task": [writer]}, None, writer):
+                    self.check("call_mcp_tool", args(arguments), conversation=conversation)
+                self.check("call_mcp_tool", args({"task": writer}, server="other"), conversation=conversation)
+                self.check("call_mcp_tool", args({"task": writer}, tool="t3_thread_send"),
+                           conversation=conversation)
+                self.check("call_mcp_tool", {}, conversation=conversation)
 
     def test_agy_1522_native_subagent_and_main_session_edits(self):
         root_id = "d0591434-2bba-4119-986c-9fdebb40ca8d"

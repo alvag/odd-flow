@@ -12,6 +12,11 @@ separately; see the [compatibility table](docs/compatibility.md).
 ### Added
 
 - `skills/odd-flow/scripts/verify_delta.py` lists the commits and paths on `HEAD` that no verified candidate covers, so the close names them as unverified (#267).
+- `skills/odd-flow/scripts/spec.py build --worker-token` issues a one-use worker token and writes its `odd-flow-worker:` marker after the `# Role:` line. On POSIX only the owner can read that spec, and a failed build leaves neither a spec nor a token record.
+- `scripts/pre-tool-use.py` checks `## Allowed edit surfaces` on writer briefs sent through T3 Code's `delegate_task` in Claude Code, Codex (servers `t3-code` and `t3-code-direct`) and Antigravity, in both modes, with the same denial as a native subagent launch.
+- `skills/odd-flow/scripts/profile.py` detects the T3 Code thread named by `T3CODE_THREAD_ID` when neither Orca nor `hc` is active: `show` reports it, `--json` output adds `t3_thread`, and `resolve --json` adds `t3_target`, the `delegate_task` target for a role on another agent.
+- `skills/odd-flow/references/t3-dispatch.md` tells the coordinator how to launch, wait for, answer, correct and stop role workers through T3 Code's `delegate_task`; feature documents record them as `t3:<role>`.
+- `skills/odd-flow/scripts/install_check.py` reports whether odd-flow is linked in each of T3 Code's Antigravity profiles and prints the command for a missing link. Exit codes do not change, and nothing new is printed without such profiles.
 
 ### Fixed
 
@@ -31,6 +36,7 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Changed
 
+- `scripts/prompt-submit.py` accepts a valid `odd-flow-worker:` marker on any full line of the first prompt instead of only the last one, so text that a runtime or launcher adds around a brief no longer hides the worker. It uses only the first valid token.
 - Explore and write reports now carry bugs seen outside the task, and the close lists them as follow-ups for the person instead of fixing them in the branch (#269).
 - Added a correction-bound rule in `skills/odd-flow/references/delegation.md` forbidding unchanged retries after a worker refusal or content-filter stop (#268).
 
