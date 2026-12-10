@@ -20,6 +20,8 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Fixed
 
+- `skills/odd-flow/references/orca-antigravity.md` tells an Antigravity parent in a linked Git worktree on macOS to run `git` and full test suites outside the sandbox, because inside it a suite can skip checks and still pass. `docs/permission-prompts.md` records the measured runs (#279).
+
 - In a linked Git worktree on macOS (`agy` 1.5.28, upstream `antigravity-cli#1988`), sandboxed `git` exits 128 because the sandbox blocks the common Git directory, and reading `.git` with a file tool prompts with deny only even when `allowNonWorkspaceAccess` is on. `skills/odd-flow/references/orca-antigravity.md` adds the sentence the parent puts in linked-worktree Antigravity specs so workers run `git` outside the sandbox and skip `.git` file reads, `docs/permission-prompts.md` records the measured runs and extends the `--add-dir` note to the Git directory, and `tests/agy-permission-rules-check.sh` pins the spec sentence (#278).
 
 - With `allowNonWorkspaceAccess` off, Antigravity in Auto prompts when a file tool edits or overwrites an existing file outside the workspace (`agy` 1.5.28, macOS), and Orca offers only deny; creating a file does not prompt. `skills/odd-flow/references/orca-antigravity.md` has the sentence the parent adds to each Antigravity spec, so workers write new files in scratch. `docs/permission-prompts.md` records the trigger by mode, the optional `write_file` temp directory rule, and why odd-flow does not pass `--add-dir`: it can move the default working directory of commands (#275).
