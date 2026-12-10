@@ -16,6 +16,14 @@ An Antigravity worker can pause with `stopReason=needs-input`. The `orca orchest
 
 Without an approval id, the user answers in the worker's terminal: tell them which worker waits, the command and why. They can approve once or fix the allow rule; never persist a rule. odd-flow's Antigravity hook does not auto-approve lifecycle commands; the user's allow rule is the fix.
 
+## Scratch edits
+
+The parent adds this sentence, exactly, to the body of each Antigravity spec:
+
+> In scratch, never edit or overwrite a file with a file tool: write a new file with a new name instead.
+
+In Auto with `allowNonWorkspaceAccess` off, Antigravity can prompt when a file tool edits or overwrites an existing file outside the workspace, and Orca offers only deny; creating a file does not prompt. The optional temp directory rule is in the Antigravity section of the permission prompts page, `docs/permission-prompts.md`.
+
 ## Lifecycle allow rule
 
 To avoid repeated prompts, the user can add the OS-matching JSON string to `permissions.allow` in `~/.gemini/antigravity-cli/settings.json` (Windows: `%USERPROFILE%\.gemini\antigravity-cli\settings.json`). Do not add it with `agy --settings`: `--settings` replaces each named list (`allow`, `ask`, `deny`), so a session allow list drops the user's own allow rules for that session.
