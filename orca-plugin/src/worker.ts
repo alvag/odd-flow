@@ -10,7 +10,7 @@ import { createBlockedAlertTracker, deliverBlockedAlerts, formatWaitDuration, ha
 import { attentionItems, featureOwners, hiddenDashboardWork, isActiveDispatch, parseOrcaTime, selectFeatureDoc,
   workerRows, type FeatureOwnership, type RawDispatch, type RawRun, type RawTask } from './dashboard'
 import { commandWithWorkerEngramDisabled } from './launch-hook'
-import { promptWithWorkerMarker, windowsTokenDirectoryChecker } from './prompt-hook'
+import { promptWithWorkerMarker, ROLE_LINE, windowsTokenDirectoryChecker } from './prompt-hook'
 import { isAgentKind, isMode, type Agent, type AgentRow, type Dashboard, type OddState, type ProfileList,
   type MutationResult, type Script, type SessionTarget, type State } from './protocol'
 import { isFile, resolveScript } from './script'
@@ -33,6 +33,9 @@ const WORKER_LIST = ['orchestration', 'worker-list', '--environment', 'local', '
 const RUN_LIST = ['orchestration', 'run-list', '--environment', 'local', '--json', '--full']
 const DASHBOARD_TIMEOUT_MS = 15_000
 const DASHBOARD_RUN_LIMIT = 10
+const LOOKUP_BACKOFF_MS = [30_000, 60_000] as const
+const MAX_LOOKUP_ATTEMPTS = 3
+const PERMANENT_SHOW_ERROR_CODES = new Set(['run_not_found', 'dispatch_not_found'])
 const PANEL_ID = 'odd-flow-profiles'
 const STATUS_ID = 'odd-flow-status'
 const STATUS_REFRESH_MS = 15_000
@@ -50,11 +53,24 @@ type Mutation = 'use' | 'session-mode' | 'clear'
 type Status = Omit<HostMethods['statusBar.update']['params'], 'id'> & { text: string; tooltip: string }
 type StatusDispatch = {
   dispatchId: string
+  taskId?: string | null
   terminal?: string | null
   state?: string
   agent?: string | null
   attention?: string[]
 }
+type CachedDispatch = {
+  dispatchId: string
+  taskId: string | null
+  terminal: string | null
+  state: string | null
+  agent: string | null
+  attention: string[] | undefined
+}
+type ResolvedTask = { status: 'resolved'; isRoleWorker: boolean; title: string }
+type TaskClassification = ResolvedTask | { status: 'missing' }
+type LookupFailure = { status: 'permanent_failed' } | { status: 'transient_failed'; attempts: number; nextRetryAt: number }
+type DispatchRunRecord = { status: 'resolved'; runId: string } | LookupFailure
 type StatusSnapshot = { snapshot: State; activeDispatches?: StatusDispatch[] }
 type MutationOutcome = MutationResult | { openPanel: true }
 type CommandResult = string | { error: string }
@@ -221,8 +237,64 @@ function dispatchRoot(workspace: string | null | undefined) {
   if (isAbsolute(path)) return path
 }
 
-function isWorker(row: Pick<Agent, 'task' | 'terminalId'>, terminals?: ReadonlySet<string>): boolean {
-  return row.task != null || (row.terminalId != null && terminals?.has(row.terminalId) === true)
+function hasWorkerRoleLine(spec: string): boolean {
+  return spec.replace(/^\ufeff/, '').split(/\r?\n/).some((line) => ROLE_LINE.test(line.trimEnd()))
+}
+
+function normalizeTitle(value: unknown): string {
+  return typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : ''
+}
+
+function taskTitle(task: { task_title?: unknown; display_name?: unknown }, spec: string): string {
+  return normalizeTitle(task.task_title) || normalizeTitle(task.display_name) ||
+    spec.replace(/^\ufeff/, '').split(/\r?\n/).map(normalizeTitle).find(Boolean) || ''
+}
+
+function isValidOrcaId(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0 && !value.trim().startsWith('-')
+}
+
+function isChatCandidateDispatch(dispatch: CachedDispatch): boolean {
+  return dispatch.state != null && isActiveDispatch(dispatch.state) &&
+    (dispatch.terminal == null || dispatch.terminal.startsWith('structworker_'))
+}
+
+function isTerminalWorker(dispatches: readonly CachedDispatch[], taskCache: ReadonlyMap<string, TaskClassification>): boolean {
+  return dispatches.some((dispatch) => {
+    const classified = dispatch.taskId ? taskCache.get(dispatch.taskId) : undefined
+    return classified?.status !== 'resolved' || classified.isRoleWorker
+  })
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason)
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason)
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => { signal.removeEventListener('abort', onAbort); resolve(value) },
+      (error) => { signal.removeEventListener('abort', onAbort); reject(error) }
+    )
+  })
+}
+
+function recordTransientFailure(
+  cache: { get(k: string): { status: string; attempts?: number } | undefined; set(k: string, v: LookupFailure): unknown },
+  key: string
+) {
+  const prev = cache.get(key)
+  const attempts = (prev?.status === 'transient_failed' ? (prev.attempts ?? 0) : 0) + 1
+  const backoff = attempts <= LOOKUP_BACKOFF_MS.length ? LOOKUP_BACKOFF_MS[attempts - 1] : undefined
+  cache.set(key, {
+    status: 'transient_failed',
+    attempts,
+    nextRetryAt: backoff !== undefined && attempts < MAX_LOOKUP_ATTEMPTS ? Date.now() + backoff : Infinity
+  })
+}
+
+function canAttemptLookup(entry: { status: string; attempts?: number; nextRetryAt?: number } | undefined, now: number): boolean {
+  if (!entry) return true
+  return entry.status === 'transient_failed' && (entry.attempts ?? 0) < MAX_LOOKUP_ATTEMPTS && now >= (entry.nextRetryAt ?? 0)
 }
 
 function hasSession<T extends Pick<Agent, 'agent'> & Partial<Pick<Agent, 'sessionId'>>>(row: T): row is T & SessionTarget {
@@ -254,14 +326,14 @@ function tooltipLines(first: string, second?: string, limit = STATUS_TOOLTIP_LIM
   return `${ellipsize(first, firstLimit)}\n${ellipsize(second, budget - firstLimit)}`
 }
 
-function workerAttention(agents: Agent[], activeDispatches: StatusDispatch[]): BlockedAlertCandidate[] {
+function workerAttention(agents: AgentRow[], activeDispatches: StatusDispatch[]): BlockedAlertCandidate[] {
   const workers: BlockedAlertCandidate[] = []
-  const byTerminal = new Map(agents.map((agent) => [agent.terminalId, agent]))
+  const byTerminal = new Map(agents.flatMap((agent) => agent.terminalId ? [[agent.terminalId, agent]] : []))
   const seenTerminals = new Set<string>()
   for (const { dispatchId, terminal, agent, attention } of activeDispatches) {
     if (!terminal) continue
     const row = byTerminal.get(terminal)
-    if (!row) continue
+    if (!row || !row.isWorker) continue
     const state = seenTerminals.has(terminal) ? undefined : row.state
     seenTerminals.add(terminal)
     const flags = Array.isArray(attention) ? attention : undefined
@@ -370,12 +442,12 @@ function sessionEnv(env: Env, { agent, sessionId }: SessionTarget): Env {
 }
 
 async function agentRow(
-  row: Agent, dispatches: ReadonlySet<string> | string, script: Script, env: Env, run: Runner, signal: AbortSignal
+  row: Agent, isWorkerOrError: boolean | string, script: Script, env: Env, run: Runner, signal: AbortSignal
 ): Promise<AgentRow> {
-  if (isWorker(row, typeof dispatches === 'string' ? undefined : dispatches)) {
+  if (isWorkerOrError === true) {
     return { ...row, isWorker: true, odd: null, reason: 'Dispatched worker.' }
   }
-  if (typeof dispatches === 'string') return { ...row, odd: null, reason: 'Worker check unavailable.' }
+  if (typeof isWorkerOrError === 'string') return { ...row, odd: null, reason: 'Worker check unavailable.' }
   const kind = row.agent
   if (!isAgentKind(kind)) {
     return { ...row, odd: null, reason: 'Unsupported agent kind.' }
@@ -479,14 +551,18 @@ export function createWorker({
       return { agents, sessionBoundaries }
     }
     const getScript = async () => resolveScript(home, await orca.settings.get('profileScript'))
-    const cachedDispatchIds = new Set<string>()
-    const cachedTerminals = new Set<string>()
-    let cachedActiveDispatchIds = new Set<string>()
+    const cachedDispatches = new Map<string, CachedDispatch>()
+    let cachedActiveIds = new Set<string>()
     let statusHead = new Set<string>()
+    const dispatchRunCache = new Map<string, DispatchRunRecord>()
+    const runLookupCache = new Map<string, LookupFailure>()
+    const taskCache = new Map<string, TaskClassification>()
+    const inFlightShows = new Map<string, Promise<void>>()
+    const inFlightTaskLists = new Map<string, Promise<void>>()
 
     async function getDispatches(signal: AbortSignal, includeAttention = false) {
       try {
-        const knownIds = includeAttention ? statusHead : cachedDispatchIds
+        const knownIds = includeAttention ? statusHead : cachedDispatches
         const deadline = performance.now() + DISPATCH_SCAN_TIMEOUT_MS
         function remainingBudget() {
           signal.throwIfAborted()
@@ -499,12 +575,10 @@ export function createWorker({
         const executable = await resolveOrca(cliEnv)
         if (!executable) throw new Error('Orca executable not found.')
         // Publish only complete scans. A failed page must not advance the next scan's cutoff.
-        const dispatchIds = new Set<string>()
-        const terminals = new Set<string>()
-        const activeDispatches = new Map<string, StatusDispatch>()
+        const scanRows: CachedDispatch[] = []
         const head = new Set<string>()
         // A known page can precede an active dispatch whose state has changed.
-        const unseenActive = includeAttention ? new Set(cachedActiveDispatchIds) : new Set<string>()
+        const unseenActive = new Set(cachedActiveIds)
         const seenCursors = new Set<string>()
         let cursor: string | null | undefined
         let reachedKnownPage = false
@@ -514,15 +588,18 @@ export function createWorker({
           const { stdout } = await runExecutable(executable, argv, cliEnv, signal, timeout)
           const page = dispatchPage(stdout)
           for (const row of page.workers) {
-            const { dispatchId, terminal, state } = row
+            const { dispatchId, taskId, terminal, state, agent, attention } = row
             if (knownIds.has(dispatchId)) reachedKnownPage = true
-            dispatchIds.add(dispatchId)
-            if (terminal != null) terminals.add(terminal)
-            if (includeAttention) {
-              if (!cursor) head.add(dispatchId)
-              unseenActive.delete(dispatchId)
-              if (typeof state === 'string' && isActiveDispatch(state)) activeDispatches.set(dispatchId, row)
-            }
+            unseenActive.delete(dispatchId)
+            if (includeAttention && !cursor) head.add(dispatchId)
+            scanRows.push({
+              dispatchId,
+              taskId: isValidOrcaId(taskId) ? taskId.trim() : null,
+              terminal: terminal ?? null,
+              state: typeof state === 'string' ? state : null,
+              agent: typeof agent === 'string' ? agent : null,
+              attention: Array.isArray(attention) ? attention : undefined
+            })
           }
           cursor = page.nextCursor
           if (cursor) {
@@ -531,16 +608,195 @@ export function createWorker({
           }
         } while (cursor && (!reachedKnownPage || unseenActive.size > 0))
         remainingBudget()
-        for (const id of dispatchIds) cachedDispatchIds.add(id)
-        for (const terminal of terminals) cachedTerminals.add(terminal)
-        if (includeAttention) {
-          cachedActiveDispatchIds = new Set(activeDispatches.keys())
-          statusHead = head
+        const scannedActive: string[] = []
+        for (const row of scanRows) {
+          cachedDispatches.set(row.dispatchId, row)
+          if (row.state && isActiveDispatch(row.state)) scannedActive.push(row.dispatchId)
         }
-        return { terminals: cachedTerminals, activeDispatches: [...activeDispatches.values()] }
+        if (!cursor) {
+          for (const id of unseenActive) {
+            const stale = cachedDispatches.get(id)
+            if (stale) cachedDispatches.set(id, { ...stale, state: null })
+          }
+        }
+        cachedActiveIds = new Set([...scannedActive, ...(cursor ? unseenActive : [])])
+        if (includeAttention) statusHead = head
+        const activeDispatches: StatusDispatch[] = includeAttention
+          ? [...cachedActiveIds].flatMap((id) => {
+              const row = cachedDispatches.get(id)
+              return row ? [{ ...row, state: row.state ?? undefined }] : []
+            })
+          : []
+        return { dispatches: cachedDispatches, activeDispatches }
       } catch (error) {
         return `Could not check dispatched workers: ${message(error)}`
       }
+    }
+
+    function dedupeLookup(inFlight: Map<string, Promise<void>>, key: string, work: () => Promise<void>): Promise<void> {
+      const existing = inFlight.get(key)
+      if (existing) return existing
+      const promise = work().finally(() => inFlight.delete(key))
+      inFlight.set(key, promise)
+      return promise
+    }
+
+    const isPermanentShowError = (code: unknown) => typeof code === 'string' && PERMANENT_SHOW_ERROR_CODES.has(code)
+
+    function ensureDispatchRun(dispatchId: string, executable: string, cliEnv: Env): Promise<void> {
+      return dedupeLookup(inFlightShows, dispatchId, async () => {
+        let stdout: string
+        try {
+          ({ stdout } = await runExecutable(
+            executable,
+            ['orchestration', 'worker-show', '--environment', 'local', '--dispatch', dispatchId, '--json'],
+            cliEnv, lifetime.signal, TIMEOUT_MS
+          ))
+        } catch (error) {
+          if (lifetime.signal.aborted) return
+          const perm = error && typeof error === 'object' &&
+            (('stdout' in error && isPermanentShowError(cliErrorCode(error.stdout))) || isPermanentShowError(message(error)))
+          if (perm) dispatchRunCache.set(dispatchId, { status: 'permanent_failed' })
+          else recordTransientFailure(dispatchRunCache, dispatchId)
+          return
+        }
+        let parsed
+        try {
+          parsed = JSON.parse(stdout)
+        } catch {
+          return recordTransientFailure(dispatchRunCache, dispatchId)
+        }
+        if (isPermanentShowError(parsed?.error?.code)) {
+          dispatchRunCache.set(dispatchId, { status: 'permanent_failed' })
+          return
+        }
+        if (parsed?.ok !== true || !parsed.result || typeof parsed.result !== 'object') {
+          return recordTransientFailure(dispatchRunCache, dispatchId)
+        }
+        const rawRunId = parsed.result.runId ?? parsed.result.worker?.runId
+        dispatchRunCache.set(dispatchId, isValidOrcaId(rawRunId)
+          ? { status: 'resolved', runId: rawRunId.trim() }
+          : { status: 'permanent_failed' })
+      })
+    }
+
+    function ensureRunTasks(runId: string, taskIds: readonly string[], executable: string, cliEnv: Env): Promise<void> {
+      const initialTaskIds = new Set(taskIds)
+      return dedupeLookup(inFlightTaskLists, runId, async () => {
+        const runCli = (argv: readonly string[]) => {
+          lifetime.signal.throwIfAborted()
+          return runExecutable(executable, argv, cliEnv, lifetime.signal, TIMEOUT_MS)
+        }
+        let page: { rows: (RawTask & { display_name?: unknown })[] } | null
+        try {
+          page = await dashboardList<RawTask & { display_name?: unknown }>(
+            runCli, ['orchestration', 'task-list', '--environment', 'local', '--run', runId, '--json', '--full'], 'tasks', runId
+          )
+        } catch {
+          if (!lifetime.signal.aborted) recordTransientFailure(runLookupCache, runId)
+          return
+        }
+        if (page === null) {
+          runLookupCache.set(runId, { status: 'permanent_failed' })
+          return
+        }
+        runLookupCache.delete(runId)
+        for (const row of page.rows) {
+          if (typeof row?.id !== 'string' || !row.id.trim()) continue
+          taskCache.set(row.id.trim(), typeof row.spec === 'string'
+            ? { status: 'resolved', isRoleWorker: hasWorkerRoleLine(row.spec), title: taskTitle(row, row.spec) }
+            : { status: 'missing' })
+        }
+        for (const requestedId of initialTaskIds) {
+          if (!taskCache.has(requestedId)) taskCache.set(requestedId, { status: 'missing' })
+        }
+      })
+    }
+
+    async function classifyAgents(
+      agents: readonly (Omit<Agent, 'sessionId'> & { sessionId?: string | null })[],
+      dispatches: ReadonlyMap<string, CachedDispatch>,
+      signal: AbortSignal
+    ): Promise<boolean[]> {
+      const focusTerminals = new Set(agents.flatMap(({ terminalId }) => terminalId != null ? [terminalId] : []))
+      const hasTaskChat = agents.some((row) => row.terminalId === null && row.task != null)
+      const dispatchesByTerminal = new Map<string, CachedDispatch[]>()
+      const chatCandidates: CachedDispatch[] = []
+      const relevant: CachedDispatch[] = []
+
+      for (const dispatch of dispatches.values()) {
+        let isRelevant = false
+        if (dispatch.terminal != null && focusTerminals.has(dispatch.terminal)) {
+          const list = dispatchesByTerminal.get(dispatch.terminal) ?? []
+          list.push(dispatch)
+          dispatchesByTerminal.set(dispatch.terminal, list)
+          isRelevant = true
+        }
+        if (isChatCandidateDispatch(dispatch)) {
+          chatCandidates.push(dispatch)
+          if (hasTaskChat) isRelevant = true
+        }
+        if (isRelevant) relevant.push(dispatch)
+      }
+
+      const now = Date.now()
+      const needShow = new Set<string>()
+      for (const dispatch of relevant) {
+        if (!dispatch.taskId || taskCache.has(dispatch.taskId) || !isValidOrcaId(dispatch.dispatchId)) continue
+        if (inFlightShows.has(dispatch.dispatchId) || canAttemptLookup(dispatchRunCache.get(dispatch.dispatchId), now)) {
+          needShow.add(dispatch.dispatchId)
+        }
+      }
+
+      let cli: { bin: string | undefined; env: Env } | undefined
+      const runBatch = async <T>(items: T[], work: (item: T, bin: string, cliEnv: Env) => Promise<void>) => {
+        if (!items.length) return
+        if (!cli) {
+          const cliEnv = isolatedEnv()
+          cli = { env: cliEnv, bin: await resolveOrca(cliEnv) }
+        }
+        const { bin, env: cliEnv } = cli
+        if (bin) await raceWithAbort(Promise.all(items.map((item) => work(item, bin, cliEnv))), signal)
+      }
+
+      await runBatch([...needShow], ensureDispatchRun)
+
+      const afterShowNow = Date.now()
+      const needTasksByRun = new Map<string, Set<string>>()
+      for (const dispatch of relevant) {
+        if (!dispatch.taskId || taskCache.has(dispatch.taskId)) continue
+        const runEntry = dispatchRunCache.get(dispatch.dispatchId)
+        if (runEntry?.status !== 'resolved') continue
+        const { runId } = runEntry
+        if (inFlightTaskLists.has(runId) || canAttemptLookup(runLookupCache.get(runId), afterShowNow)) {
+          const set = needTasksByRun.get(runId) ?? new Set<string>()
+          set.add(dispatch.taskId)
+          needTasksByRun.set(runId, set)
+        }
+      }
+
+      await runBatch([...needTasksByRun], ([runId, taskIds], bin, cliEnv) => ensureRunTasks(runId, [...taskIds], bin, cliEnv))
+
+      const resolvedChatCandidates: ResolvedTask[] = []
+      let hasUnresolvedChatCandidate = false
+      for (const dispatch of chatCandidates) {
+        const classified = dispatch.taskId ? taskCache.get(dispatch.taskId) : undefined
+        if (classified?.status === 'resolved') resolvedChatCandidates.push(classified)
+        else hasUnresolvedChatCandidate = true
+      }
+
+      return agents.map((row) => {
+        if (row.terminalId != null) {
+          const terminalDispatches = dispatchesByTerminal.get(row.terminalId) ?? []
+          return terminalDispatches.length === 0 ? row.task != null : isTerminalWorker(terminalDispatches, taskCache)
+        }
+        if (row.task == null) return false
+        const rowTitle = normalizeTitle(row.task.title)
+        const matched = rowTitle
+          ? resolvedChatCandidates.filter((c) => c.title === rowTitle || ellipsize(c.title, 80) === rowTitle)
+          : []
+        return matched.some((c) => c.isRoleWorker) || (matched.length === 0 && hasUnresolvedChatCandidate)
+      })
     }
 
     const runCache = new Map<string, { tasks: RawTask[]; dispatches: RawDispatch[] }>()
@@ -742,14 +998,22 @@ export function createWorker({
       const { runs, tasks, dispatches, unsettledRunIds, failed, listError } = sources
       const hidden = hiddenDashboardWork(runs, tasks, dispatches, Date.now(), unsettledRunIds)
       const openSessions = rows.map(({ terminalId }) => terminalId)
+      const nonWorkerTerminals = new Set(
+        snapshot.agents.flatMap((agent) => !agent.isWorker && agent.terminalId != null ? [agent.terminalId] : [])
+      )
+      const nonWorkerDispatchIds = new Set(
+        dispatches.flatMap((dispatch) =>
+          dispatch.terminal != null && nonWorkerTerminals.has(dispatch.terminal) ? [dispatch.dispatchId] : [])
+      )
       const entries = await Promise.all(rows.map(async (row): Promise<[string, Dashboard]> => {
         const terminalId = row.terminalId
         const sessionBoundary = sessionBoundaries.get(terminalId)
         const { workers, workspaceCandidates } = workerRows({
           dispatches, tasks, agents: snapshot.agents, coordinator: terminalId, runs, hidden, sessionBoundary
         })
+        const attentionWorkers = workers.filter(({ dispatchId }) => !nonWorkerDispatchIds.has(dispatchId))
         const dashboard: Dashboard = {
-          terminalId, attention: attentionItems(row, workers), feature: null, errors: {}
+          terminalId, attention: attentionItems(row, attentionWorkers), feature: null, errors: {}
         }
         const workerError = listError ?? failed.get(terminalId)
         if (workerError) {
@@ -789,14 +1053,18 @@ export function createWorker({
         const cleanEnv = isolatedEnv()
         const dispatches = await getDispatches(signal, includeAttention)
         const workerCheckError = typeof dispatches === 'string' ? dispatches : undefined
+        const listedAgents = listed.agents.map(({ terminalId, title, agent, state, stateStartedAt, sessionId, task }) => ({
+          terminalId, title, agent, state, stateStartedAt, sessionId: sessionId ?? null,
+          ...(task != null ? { task: { title: task.title } } : {})
+        }))
+        const workerFlags = typeof dispatches === 'string'
+          ? undefined
+          : await classifyAgents(listedAgents, dispatches.dispatches, signal)
         const [profiles, agents] = await Promise.all([
           includeProfiles && !workerCheckError && 'path' in script
             ? readJson<ProfileList>(run, script.path, 'list', cleanEnv, signal) : null,
-          Promise.all(listed.agents.map(({ terminalId, title, agent, state, stateStartedAt, sessionId, task }) =>
-            agentRow({
-              terminalId, title, agent, state, stateStartedAt, sessionId: sessionId ?? null,
-              ...(task != null ? { task: { title: task.title } } : {})
-            }, typeof dispatches === 'string' ? dispatches : dispatches.terminals, script, cleanEnv, run, signal)
+          Promise.all(listedAgents.map((row, index) =>
+            agentRow(row, workerFlags ? workerFlags[index] : (workerCheckError ?? ''), script, cleanEnv, run, signal)
           ))
         ])
         const snapshot: State = { script, profiles, agents, ...(workerCheckError ? { workerCheckError } : {}) }
@@ -894,10 +1162,12 @@ export function createWorker({
               if (!signal.aborted) logHostFailure('Could not update odd-flow status:', error, agents)
             }
             if (complete && !signal.aborted) {
-              const visibleTerminals = new Set(agents.flatMap(({ terminalId }) => terminalId === null ? [] : [terminalId]))
+              const visibleWorkerTerminals = new Set(
+                agents.flatMap((row) => row.terminalId !== null && row.isWorker === true ? [row.terminalId] : [])
+              )
               const retain = new Set<string>()
               for (const { dispatchId, terminal } of activeDispatches) {
-                if (!rows.length || !terminal || !visibleTerminals.has(terminal)) retain.add(dispatchId)
+                if (!rows.length || !terminal || !visibleWorkerTerminals.has(terminal)) retain.add(dispatchId)
               }
               const notifications = blockedAlerts.update(workers, undefined, retain)
               if (notifications.length) {
@@ -1005,10 +1275,11 @@ export function createWorker({
         const dispatches = await getDispatches(signal)
         if (typeof dispatches === 'string') return soleCoordinator ? { openPanel: true }
           : { error: dispatches, workerCheckUnavailable: true }
-        if (matches.some((row) => isWorker(row, dispatches.terminals))) {
+        const workerFlags = await classifyAgents(agents, dispatches.dispatches, signal)
+        if (matches.some((row) => workerFlags[agents.indexOf(row)])) {
           return soleCoordinator ? { openPanel: true } : { error: 'Dispatched worker sessions cannot be changed.' }
         }
-        if (soleCoordinator && agents.filter((row) => hasSession(row) && !isWorker(row, dispatches.terminals)).length !== 1) {
+        if (soleCoordinator && agents.filter((row, index) => hasSession(row) && !workerFlags[index]).length !== 1) {
           return { openPanel: true }
         }
       }
