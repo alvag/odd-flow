@@ -6,11 +6,13 @@ Hooks fail open everywhere: anything a hook cannot decide (unresolved mode, inva
 
 ## Worker prompt context
 
-In Claude Code, Codex and Antigravity, the prompt hook marks a session as a worker only so the parent edit guard exempts it, when its first prompt starts with a known Orca dispatch preamble or recognized `# Role:` header, or any full line is a valid `odd-flow-worker: <role> <token>` marker (the first valid token is used, even inside a code fence).
+In Claude Code, Codex and Antigravity, the prompt hook marks a session as a worker only so the parent edit guard exempts it, when its first prompt starts with a known Orca dispatch preamble (see below for the main-session line) or recognized `# Role:` header, or any full line is a valid `odd-flow-worker: <role> <token>` marker (the first valid token is used, even inside a code fence).
 
 The ODD Flow Orca plugin issues a token when an orchestration dispatch contains a recognized `# Role:` line; `scripts/spec.py build --worker-token` issues one and writes the marker after that line, in a spec only its owner can read (mode `0600` on POSIX), or fails without leaving a spec or a token record. A token is accepted when the role matches (`explore`, `write`, `verify`, `review`, `refute`, `advise`), the token is 32 lowercase hex characters, its record matches the role within 15 minutes old to 60 seconds future, and the hook removes it. Bare markers and invalid or reused tokens do not identify a worker.
 
 Records live under `$ODD_FLOW_STATE_DIR/worker-tokens/` (default `~/.odd-flow/worker-tokens/`), which must be a real user-owned directory with mode `0700` on POSIX, or owner-/`SYSTEM`-/`Administrators`-only DACL on Windows (see `orca-plugin/README.md`).
+
+An Orca preamble does not mark a worker when the first non-empty line after the first `=== TASK ===` line is exactly `# odd-flow: main` (surrounding whitespace ignored, case-sensitive); that is how a dispatcher starts a main session. A valid token or first-line `# Role:` header still marks a worker, and Windows pointer prompts carry no task text, so they stay workers.
 
 From that prompt on, full-delegation workers get a reminder to follow their spec's role rules; parent and unmarked sessions keep the coordinator reminder. Organic sessions get only the one-time mode-change notice. In Antigravity, `PreInvocation` reads `conversationId` and `lastUserInput`, stores the marker under `PLUGIN_DATA`, and injects context only on `invocationNum == 0` (default `0`).
 

@@ -20,6 +20,7 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Fixed
 
+- The prompt hook no longer marks a session started by `orca orchestration worker-start` as a worker when the first non-empty line of its task is `# odd-flow: main`; other Orca dispatches stay workers (#283).
 - The ODD Flow Orca plugin now classifies dispatched terminal and chat sessions by checking `task.spec` for an odd-flow `# Role:` header (`explore`, `write`, `verify`, `review`, `refute`, `advise`) via cached `worker-show` and `task-list --full` lookups instead of hiding every dispatched session as a role worker (#281). Main sessions dispatched via `worker-start` appear in the panel, status bar, and `ODD Flow: Toggle mode` without duplicate worker attention or desktop alerts, while terminal role workers, active same-title role chats, and lookup failures fail closed. The ODD Flow Orca plugin is `0.2.6` for this fix, not yet published in `orca-catalog.json`.
 - `tests/verify-delta-check.sh` builds the newline, SOH and carriage return path cases with `git mktree -z` and `git commit-tree` instead of files on disk, so it runs to the end on Windows, where Git Bash rewrites control characters in file names (#280).
 - `docs/permission-prompts.md` gives one method for Claude Code permission probes: sign in through the real config directory with `--setting-sources ""`, `--no-session-persistence`, a scratch `--settings` file and `CLAUDE_CODE_PLUGIN_DIRS` unset, and lists what it still writes. The Codex and Antigravity bullets no longer contradict it (#274).

@@ -35,7 +35,7 @@ The modes differ only in who writes and what follows from it; exploring, verifyi
 | `hooks/hooks.json` | Claude Code hooks: `SessionStart` on startup, resume, clear and compact; `UserPromptSubmit` and `PreToolUse` |
 | `hooks/codex-hooks.json` | Codex hooks: `SessionStart` on startup, resume, clear and compact; `UserPromptSubmit`; `PreToolUse` for `apply_patch`, `spawn_agent`, `Bash` and `delegate_task` |
 | `scripts/session-start.py` | Injects the core block of the session's mode (`assets/core-block.md` or `assets/core-block-full-delegation.md`) and the active profile into the session, then [prunes expired session state](skills/odd-flow/references/profiles.md) at most once a day per runtime plugin data directory |
-| `scripts/prompt-submit.py` | Records a per-session parent or worker marker from the first prompt, recognizing known Orca preambles, a first-line role header, or an `odd-flow-worker: <role> <token>` line, anywhere in that prompt, from the ODD Flow Orca plugin or `spec.py build --worker-token`. The hook accepts only a valid, unused token for that role. The hook consumes a valid, unused token even when another rule already identifies the worker. A bare marker does not identify a worker. The hook rejects a relative `ODD_FLOW_STATE_DIR` and requires `worker-tokens` to be a real directory (not a symlink), mode `0700`, owned by the running user. On Windows, `worker-tokens` must be a real directory (not a symlink or junction) owned by the current user with a DACL allowing only the current user, `SYSTEM`, and `Administrators`; the hook never changes ACLs (see [`orca-plugin/README.md`](orca-plugin/README.md#worker-dispatch-prompts) for the fix command). In full delegation, gives a dispatched worker its worker line on each prompt. Gives coordinators only a one-time notice when the effective mode changes, including a switch to organic. |
+| `scripts/prompt-submit.py` | Records a per-session parent or worker marker from the first prompt, recognizing known Orca preambles (unless the task starts with `# odd-flow: main`), a first-line role header, or an `odd-flow-worker: <role> <token>` line, anywhere in that prompt, from the ODD Flow Orca plugin or `spec.py build --worker-token`. The hook accepts only a valid, unused token for that role. The hook consumes a valid, unused token even when another rule already identifies the worker. A bare marker does not identify a worker. The hook rejects a relative `ODD_FLOW_STATE_DIR` and requires `worker-tokens` to be a real directory (not a symlink), mode `0700`, owned by the running user. On Windows, `worker-tokens` must be a real directory (not a symlink or junction) owned by the current user with a DACL allowing only the current user, `SYSTEM`, and `Administrators`; the hook never changes ACLs (see [`orca-plugin/README.md`](orca-plugin/README.md#worker-dispatch-prompts) for the fix command). In full delegation, gives a dispatched worker its worker line on each prompt. Gives coordinators only a one-time notice when the effective mode changes, including a switch to organic. |
 | `scripts/pre-tool-use.py` | Checks edit surface declarations for supported writer launches in both modes; guards the parent's direct Claude Code edits and direct Codex `apply_patch` calls in full delegation |
 | `.claude-plugin/` | Claude Code plugin manifest and marketplace |
 | `.codex-plugin/plugin.json` | Codex plugin manifest pointing to the shared skill and Codex hooks |
@@ -134,6 +134,18 @@ The optional [ODD Flow Orca plugin](orca-plugin/README.md) shows and switches th
 Install odd-flow for each agent as above and run `/odd-flow` in a T3 Code thread. When neither Orca nor `hc` is active, `profile.py` detects the thread from `T3CODE_THREAD_ID`. A role whose profile agent is Claude, Codex or Antigravity, and not the session's agent, then runs through T3 Code's `delegate_task` as a child thread with the profile's model and effort. Other roles stay native subagents. Children share the parent's checkout, and you answer their permission prompts in their own threads. See the [T3 Code dispatch reference](skills/odd-flow/references/t3-dispatch.md) and the versions checked in [Compatibility](docs/compatibility.md).
 
 T3 Code runs Antigravity on private profiles in `~/.t3/userdata/providers/antigravity/`, which do not load your installed plugins. Without odd-flow linked there, an Antigravity worker has no odd-flow hooks and an Antigravity coordinator has no odd-flow at all. After [installing odd-flow for Antigravity](#install-antigravity), run `/odd-flow check`: it prints the command that links each profile. odd-flow never creates the link itself.
+
+## Start odd-flow from another agent
+
+When another agent starts an odd-flow main session with `orca orchestration worker-start`, the task text must start with the line `# odd-flow: main`. Without it the session counts as a worker: in full delegation it gets the worker reminder and no edit guard.
+
+```text
+# odd-flow: main
+
+Implement the export feature from odd/tasks/export.md.
+```
+
+A session you open directly needs no line. In Windows terminals, Orca sends agents other than Codex only a pointer to the task, so the line has no effect and the session stays a worker.
 
 ## Updating
 
