@@ -41,6 +41,13 @@ CLAUDE_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 ORCA_HANDLE_RE = re.compile(r"[A-Za-z0-9_:.-]{1,200}")
 HC_TERMINAL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$")
+T3_THREAD_RE = re.compile(r"[A-Za-z0-9_:.%-]{1,200}")
+# odd-flow agent -> (T3 Code driver kind, that driver's effort option id).
+T3_DRIVERS = {
+    "claude": ("claudeAgent", "effort"),
+    "codex": ("codex", "reasoningEffort"),
+    "antigravity": ("antigravity", "thought_level"),
+}
 RECORD_NAME_RE = re.compile(r"[0-9a-f]{64}")
 _UNSET = object()
 CODEX_LAUNCHER_WINDOWS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "codex-worker.ps1")
@@ -169,7 +176,29 @@ def hc_terminal():
     return hc_status()[0]
 
 
-def orca_line(mode=None, *, has_hc=False):
+def t3_thread(hc_tid):
+    """Id of the T3 Code thread that launches workers, or None when Orca or hc does."""
+    if orca_terminal() or orca_chat() or hc_tid:
+        return None
+    thread = os.environ.get("T3CODE_THREAD_ID", "").strip()
+    # Like the Orca handle, the id reaches the session context.
+    return thread if T3_THREAD_RE.fullmatch(thread) else None
+
+
+def t3_target(agent, model, effort):
+    """`target` for T3 Code's delegate_task, or None when native subagents or no driver apply."""
+    if agent == current_agent() or agent not in T3_DRIVERS:
+        return None
+    driver, effort_option = T3_DRIVERS[agent]
+    target = {"driverKind": driver}
+    if model:
+        target["model"] = model
+    if effort:
+        target["options"] = {effort_option: effort}
+    return target
+
+
+def orca_line(mode=None, *, has_hc=False, has_t3=False):
     handle = orca_terminal()
     if handle:
         return f"orca: terminal {handle}; workers launch through Orca"
@@ -178,6 +207,8 @@ def orca_line(mode=None, *, has_hc=False):
         return f"orca: chat session {chat}; workers start with worker-start in their own tab"
     if has_hc:
         suffix = "workers launch through hc"
+    elif has_t3:
+        suffix = "workers launch through T3 Code"
     else:
         fallback = "subagents" if mode == "full-delegation" else "subagents or inline"
         suffix = f"workers fall back to {fallback}"
@@ -186,7 +217,7 @@ def orca_line(mode=None, *, has_hc=False):
     return f"orca: no Orca terminal (ORCA_TERMINAL_HANDLE unset); {suffix}"
 
 
-def hc_line(mode=None, *, hc_state=None):
+def hc_line(mode=None, *, hc_state=None, has_t3=False):
     tid, reason, _ = hc_status() if hc_state is None else hc_state
     if reason == "unset":
         return None
@@ -197,6 +228,8 @@ def hc_line(mode=None, *, hc_state=None):
         return f"hc: terminal {tid}; workers launch through hc"
     if has_orca:
         return f"hc: HC_TERMINAL_ID ignored ({reason}); workers launch through Orca"
+    if has_t3:
+        return f"hc: HC_TERMINAL_ID ignored ({reason}); workers launch through T3 Code"
     fallback = "subagents" if mode == "full-delegation" else "subagents or inline"
     return f"hc: HC_TERMINAL_ID ignored ({reason}); workers fall back to {fallback}"
 
@@ -508,6 +541,8 @@ def resolve_role(doc, role, *, selection=None, _hc_tid=_UNSET):
             result["orca_chat"] = chat
         if hc_tid:
             result["hc_terminal"] = hc_tid
+        if thread := t3_thread(hc_tid):
+            result["t3_thread"] = thread
         return result
     if entry is None and role.startswith("review-"):
         entry, entry_role = roles.get("review"), "review"
@@ -564,6 +599,10 @@ def resolve_role(doc, role, *, selection=None, _hc_tid=_UNSET):
         result["orca_chat"] = chat
     if hc_tid:
         result["hc_terminal"] = hc_tid
+    if thread := t3_thread(hc_tid):
+        result["t3_thread"] = thread
+        if target := t3_target(agent, entry.get("model"), entry.get("effort")):
+            result["t3_target"] = target
     return result
 
 
@@ -669,6 +708,8 @@ def cmd_show(args):
             payload["orca_chat"] = chat
         if hc_tid:
             payload["hc_terminal"] = hc_tid
+        if thread := t3_thread(hc_tid):
+            payload["t3_thread"] = thread
         print(json.dumps(payload))
         return
     print(f"profile: {name or 'none'} ({source}); session key: {var or 'none'}; agent: {current_agent() or 'unknown'}")
@@ -681,10 +722,14 @@ def cmd_show(args):
         except ProfileError as exc:
             print(f"  {role} -> error: {exc}")
     mode = resolve_mode(doc, name)[0]
-    print(orca_line(mode, has_hc=bool(hc_tid)))
-    extra = hc_line(mode, hc_state=hc_state)
+    thread = t3_thread(hc_tid)
+    print(orca_line(mode, has_hc=bool(hc_tid), has_t3=bool(thread)))
+    extra = hc_line(mode, hc_state=hc_state, has_t3=bool(thread))
     if extra is not None:
         print(extra)
+    if thread:
+        print(f"t3: thread {thread}; roles on another agent go through delegate_task, "
+              "roles on the session's agent go to native subagents")
 
 
 def mode_state():
