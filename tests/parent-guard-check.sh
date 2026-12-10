@@ -127,6 +127,7 @@ for session, value, decision in (
     ("main-line-role", wrapped.format("# Role: write\n# odd-flow: main"), None),
     ("main-line-before-task", preamble.replace("Dispatch data", "# odd-flow: main") + "Task", None),
     ("main-line-case", preamble + "# Odd-Flow: Main\nTask", None),
+    ("main-line-second-task", preamble + "Implement it.\n=== TASK ===\n# odd-flow: main", None),
     ("main-line-typed", "# odd-flow: main\nImplement it.", "deny"),
     ("main-typed", "Implement it.", "deny"),
 ):
@@ -252,6 +253,13 @@ else:
     print(f"FAIL S17 copied marker: decision={decision}")
 check("S17 copied marker leaves the new session guarded",
       edit("code", session="copied-dispatch-marker", **full), "deny")
+
+token = f"{0x300:032x}"
+record = issue(token)
+check("S8 tokened dispatch with a main line prompt stays silent",
+      prompt("tokened-main-line", f"{preamble}# odd-flow: main\nodd-flow-worker: write {token}"))
+check("S8 a valid token wins over the main line",
+      edit("code", session="tokened-main-line", **full))
 
 session = "no-getuid"
 token = "bc" * 16
