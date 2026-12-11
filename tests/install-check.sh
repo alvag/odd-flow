@@ -1316,7 +1316,7 @@ t3_install="$HOME/.gemini/config/plugins/odd-flow"
 copy_install "$t3_install"
 mkdir -p "$t3_profiles/linked/config/plugins" "$t3_profiles/missing profile" \
     "$t3_profiles/dangling/config/plugins" "$t3_profiles/no hooks/config/plugins" \
-    "$HOME/empty-t3-target"
+    "$t3_profiles/shared plugins/config" "$HOME/empty-t3-target"
 copy_install "$t3_profiles/copied/config/plugins/odd-flow"
 if [[ -n "$windows" ]]; then
     # Junctions need no privilege and read as links to the installer check.
@@ -1325,11 +1325,14 @@ if [[ -n "$windows" ]]; then
         "$python" -I -c 'import _winapi, sys; _winapi.CreateJunction(sys.argv[1], sys.argv[2])' \
             "$(native "${target%:*}")" "$(native "$t3_profiles/${target##*:}/config/plugins/odd-flow")"
     done
+    "$python" -I -c 'import _winapi, sys; _winapi.CreateJunction(sys.argv[1], sys.argv[2])' \
+        "$(native "$HOME/.gemini/config/plugins")" "$(native "$t3_profiles/shared plugins/config/plugins")"
     rmdir "$HOME/gone"
 else
     link_fixture "$t3_install" "$t3_profiles/linked/config/plugins/odd-flow"
     link_fixture "$HOME/gone" "$t3_profiles/dangling/config/plugins/odd-flow"
     link_fixture "$HOME/empty-t3-target" "$t3_profiles/no hooks/config/plugins/odd-flow"
+    link_fixture "$HOME/.gemini/config/plugins" "$t3_profiles/shared plugins/config/plugins"
 fi
 find "$HOME" | sort > t3-before
 check t3-profiles 0 --json
@@ -1369,6 +1372,7 @@ assert report["t3_antigravity"] == [
     {"path": plugin("linked"), "status": "linked"},
     {"path": plugin("missing profile"), "status": "missing", "command": missing_cmd},
     {"path": plugin("no hooks"), "status": "broken", "reason": "no hooks.json"},
+    {"path": plugin("shared plugins"), "status": "linked"},
 ], report["t3_antigravity"]
 warnings = [
     (f"T3 Code Antigravity profile: odd-flow link is broken (not a link) [{plugin('copied')}]; "
@@ -1385,7 +1389,7 @@ check human-t3-profiles 0
 while IFS= read -r line; do
     grep -Fx -- "$line" out
 done < t3-warnings
-for state in 'copied:broken (not a link)' 'dangling:broken (dangling link)' 'linked:linked' 'missing profile:missing' 'no hooks:broken (no hooks.json)'; do
+for state in 'copied:broken (not a link)' 'dangling:broken (dangling link)' 'linked:linked' 'missing profile:missing' 'no hooks:broken (no hooks.json)' 'shared plugins:linked'; do
     grep -Fx "T3 Code Antigravity profile: ${state#*:} [$(native "$t3_profiles/${state%%:*}/config/plugins/odd-flow")]" out
 done
 find "$HOME" | sort | diff t3-before -
@@ -1606,12 +1610,13 @@ with patch.object(Path, "home", classmethod(lambda cls: unit_home)):
     orig_lstat = os.lstat
     real_mode = orig_lstat(plugin).st_mode
     mount_point_tag = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+    reparse_point_attr = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
 
-    def lstat_with_tag(tag):
+    def lstat_with(**attrs):
         plugin_str = str(plugin)
         def _lstat(target, *args, **kwargs):
             if os.fspath(target) == plugin_str:
-                return SimpleNamespace(st_mode=real_mode, st_reparse_tag=tag)
+                return SimpleNamespace(st_mode=real_mode, **attrs)
             return orig_lstat(target, *args, **kwargs)
         return _lstat
 
@@ -1620,12 +1625,13 @@ with patch.object(Path, "home", classmethod(lambda cls: unit_home)):
         orig_isjunction = os.path.isjunction
         delattr(os.path, "isjunction")
     try:
-        with patch.object(os, "name", "nt"), patch.object(os, "lstat", side_effect=lstat_with_tag(mount_point_tag)):
+        with patch.object(os, "name", "nt"), patch.object(os, "lstat", side_effect=lstat_with(st_reparse_tag=mount_point_tag)):
             assert t3_antigravity_profile(profile) == {"path": str(plugin), "status": "linked"}
-        with patch.object(os, "name", "nt"), patch.object(os, "lstat", side_effect=lstat_with_tag(0x8000001B)):
-            assert t3_antigravity_profile(profile) == {
-                "path": str(plugin), "status": "broken", "reason": "not a link", "command": nt_cmd,
-            }
+        for attrs in ({"st_reparse_tag": 0x8000001B}, {"st_file_attributes": reparse_point_attr}):
+            with patch.object(os, "name", "nt"), patch.object(os, "lstat", side_effect=lstat_with(**attrs)):
+                assert t3_antigravity_profile(profile) == {
+                    "path": str(plugin), "status": "broken", "reason": "not a link", "command": nt_cmd,
+                }
     finally:
         if had_isjunction:
             os.path.isjunction = orig_isjunction

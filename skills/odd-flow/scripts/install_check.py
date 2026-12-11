@@ -412,6 +412,13 @@ def is_t3_link(path):
     return False
 
 
+def same_path(left, right):
+    try:
+        return os.path.samefile(left, right)
+    except OSError:
+        return False
+
+
 def t3_antigravity_profile(profile):
     """Return the odd-flow link state of one T3 Code Antigravity profile."""
     plugin = profile / "config/plugins/odd-flow"
@@ -420,7 +427,7 @@ def t3_antigravity_profile(profile):
         return {**row, "status": "missing", "command": t3_link_command(plugin)}
     if not plugin.exists():
         return {**row, "status": "broken", "reason": "dangling link"}
-    if not is_t3_link(plugin):
+    if not is_t3_link(plugin) and not same_path(plugin, Path.home() / ANTIGRAVITY_PLUGIN):
         return {**row, "status": "broken", "reason": "not a link", "command": t3_link_command(plugin)}
     if not (plugin / "hooks.json").is_file():
         return {**row, "status": "broken", "reason": "no hooks.json"}
