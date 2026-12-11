@@ -132,9 +132,9 @@ grep -qF -e 'one reported command' -e 're-run one command' "$delegation" "$orca_
 for block in core-block.md core-block-full-delegation.md; do
     need "$root/skills/odd-flow/assets/$block" 'Close every request with the verified outcome, every failed, skipped or pending check, residual risks workers reported, and the next step. Never report a check as passed without observed output.'
 done
-need "$root/skills/odd-flow/references/odd-protocol.md" 'Report verified outcome, every failed, skipped or pending check, residual risks (writer `risks:`, verifier `advisories`/`unverified`), reported out-of-scope bugs (follow-ups for the person, unfixed in-branch) and next step.'
-need "$root/skills/odd-flow/references/odd-protocol.md" 'Items the writer judged missing count as residual risks, even when its `risks:` field also says `Risk: none`.'
-need "$root/skills/odd-flow/references/odd-protocol.md" 'For code changes, add `Risk: item N (reason)` or `Risk: none`; when workers ran, name the profile and roles used.'
+need "$root/skills/odd-flow/references/odd-protocol.md" 'each check with its observed result; when workers ran, name the profile and roles used.'
+need "$root/skills/odd-flow/references/odd-protocol.md" 'failed, skipped or pending checks; residual risks (writer `risks:`, verifier `advisories`/`unverified`, and items the writer judged missing even when `risks:` says `Risk: none`); worker prompts answered (`escalation.md`); for code changes, `Risk: item N (reason)` or `Risk: none`'
+need "$root/skills/odd-flow/references/odd-protocol.md" 'reported out-of-scope bugs, unfixed in-branch (follow-ups for the person).'
 
 parent_inputs=$(tr -d '\r' < "$delegation" | sed -n '/^## What the parent passes$/,/^## Correction bounds$/p')
 printf '%s\n' "$parent_inputs" | grep -qE '^- For .*verify.*Base commit.*Candidate commit.*git commit-tree' || fail 'B1: parent pins both verifier commits'

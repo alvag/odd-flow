@@ -11,6 +11,7 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Added
 
+- `skills/odd-flow/references/odd-protocol.md` (`## 7. Close`) closes large tasks and requests where role workers ran with five ordered sections omitting empty ones and without padding (`What changed`, `What was verified`, `Pending and risks`, `New issues`, `Next step`), while small inline tasks keep a short unsectioned close (#303).
 - `skills/odd-flow/scripts/profile.py discover` reads each agent's models and efforts from `orca agent models` when Orca provides them, skipping aliases of listed models, querying the agents together within 30 seconds in total. Models with unknown efforts are listed without efforts, Antigravity models offer only `low`, `medium` and `high` because `worker-start` refuses `xhigh`, and agents Orca cannot list keep the Codex cache and the built-in Claude list (#297).
 - The verify role may start the project's own dev or preview server from its probe copy when a check needs a running app: loopback only, on a free port, listed in the report and stopped before it ends. `docs/permission-prompts.md` describes the Antigravity prompt for a local server the session did not start (#272).
 - `skills/odd-flow/scripts/verify_delta.py` lists the commits and paths on `HEAD` that no verified candidate covers, so the close names them as unverified (#267).

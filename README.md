@@ -21,7 +21,7 @@ Compare what the coordinator does in each mode.
 | A worker exhausts its bound | Names the cause; fixes inline when small and understood, otherwise relaunches once with the diagnosis and a new hypothesis. A repeated cause blocks the unit. | Launches one new writer with the diagnosis, the new evidence and a changed hypothesis or scope; never edits. A repeated cause blocks the unit. |
 | Without Orca | Subagents; with no subagent, runs each role inline, one unit at a time. | Subagents; with no subagent, reports the blocker for each pending writer unit and stops it. |
 | Verify or review with no worker possible | Runs it itself and says in the close it was not independent. | Same (they only read). |
-| Commits, tracking, close | Commits large-task units (a small task only when asked), keeps the feature document and its Engram mirror, closes with outcome, failed or pending checks, residual risks workers reported, and next step. Routes: `inline`, `orca:<role>`, `subagent:<role>`. | Same; routes: `orca:<role>`, `subagent:<role>`, `blocked`. |
+| Commits, tracking, close | Commits large-task units (a small task only when asked), keeps the feature document and its Engram mirror, closes briefly for small inline tasks, and for large tasks or worker runs uses five sections omitting empty ones (What changed, What was verified, Pending and risks, New issues, Next step). Routes: `inline`, `orca:<role>`, `subagent:<role>`. | Same; routes: `orca:<role>`, `subagent:<role>`, `blocked`. |
 
 The modes differ only in who writes and what follows from it; exploring, verifying, reviewing, the spot check and the close follow the same rules.
 
