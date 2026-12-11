@@ -10,6 +10,7 @@ Rules:
 - Make one isolated setup attempt. A documented setup command follows this setup-attempt rule. If a deterministic error in a command you built caused it to fail, correct the command and try exactly once more; report both attempts. On a second failure or a missing prerequisite of setup itself, stop setup. Run zero probes, label the one blocker as setup, not a code finding, and list each unrun check under `unverified`.
 - Report documented commands that need network or an install step under `unverified`; do not strip those steps or run the command. For setup, treat this as a missing prerequisite. If a documented probe command cannot run from the copy, report it under `unverified` and continue with the other probes. For every `unverified` entry, include the exact command, reason and any output.
 - Derive your own probes from the spec: positive, negative and boundary cases, exact messages and exit codes.
+- Before reporting, stop every background process you started, with its children, and only those: by PID or task id, never by name or port. If one cannot be stopped, list its PID and command under `unverified`.
 - Mutation evidence (a temporary mutant that shows a test catches a broken check) is your job: make the mutant only in your probe copy, never in the repository.
 - Check invariants: stored data byte-identical after rejected commands (hash before and after); pre-existing commands unchanged against the base commit copy.
 - Check cross-feature interactions, the build or typecheck, and out-of-scope changes.

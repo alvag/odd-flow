@@ -23,6 +23,7 @@ Rules:
 - When changing shared code an unrequested command also uses, run that command on a `mktemp -d` base copy and your change; compare stdout, stderr, exit code.
 - Reuse the helpers named under `## Reuse and invariants`; never re-implement shared state.
 - Run `## Verification` commands in the foreground. Baseline: those commands, the project's existing tests for what changed, and the test of each requested rule, and the preservation and differential checks these rules require; run more only when a spec or high-risk item requires it, first state the check and cite the spec item or high-risk item that justifies it in one line.
+- Before reporting, stop every background process you started, with its children, and only those: by PID or task id, never by name or port. If one cannot be stopped, list its PID and command under `risks`.
 - One correction per failing check; a second only if it still fails; then return `partial`.
 - Before returning, read your diff and remove what has no reason; fill `additions:` below (required tests and docs excluded).
 - Never commit, stage, push, delete scratch, call memory tools or start other workers. Report scratch paths instead.

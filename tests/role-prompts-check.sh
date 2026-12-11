@@ -27,12 +27,14 @@ need "$roles/verify.md" 'Report documented commands that need network or an inst
 need "$roles/verify.md" 'For setup, treat this as a missing prerequisite'
 need "$roles/verify.md" 'If a documented probe command cannot run from the copy, report it under `unverified` and continue with the other probes'
 need "$roles/verify.md" 'For every `unverified` entry, include the exact command, reason and any output'
+need "$roles/verify.md" '- Before reporting, stop every background process you started, with its children, and only those: by PID or task id, never by name or port. If one cannot be stopped, list its PID and command under `unverified`.'
 need "$roles/verify.md" 'Mutation evidence (a temporary mutant that shows a test catches a broken check) is your job: make the mutant only in your probe copy, never in the repository.'
 need "$roles/verify.md" 'In a Git repository, make each copy a local clone into scratch (`git clone --shared --no-checkout`, then `git checkout --detach <commit>`) rather than `git worktree add`, which writes to the repository; outside Git, copy or extract from the shadow Git directory.'
 need "$roles/verify.md" 'Report any skip caused by the copy under `unverified`.'
 
 need "$roles/explore.md" 'If a probe or measurement that spawns a process fails with a sandbox denial such as `EPERM`, report it as blocked, quote the command and error, and leave the measurement to the parent. Never return it as "no output".'
 
+need "$roles/explore.md" '- Before reporting, stop every background process you started, with its children, and only those: by PID or task id, never by name or port. If one cannot be stopped, list its PID and command under open questions.'
 need "$roles/explore.md" '3. Open questions, what you did not read, and out-of-scope bugs (what, where, how to reproduce).'
 
 need "$roles/review.md" '"proof_refs": ["path:line or command"]'
@@ -62,6 +64,7 @@ need "$roles/write.md" 'repro: <steps> → <before> → <after>'
 need "$roles/write.md" 'For build, test and run commands, find how the project does it'
 need "$roles/write.md" 'Run a documented command as written'
 need "$roles/write.md" "Use the project's documented way to select a test subset"
+need "$roles/write.md" '- Before reporting, stop every background process you started, with its children, and only those: by PID or task id, never by name or port. If one cannot be stopped, list its PID and command under `risks`.'
 need "$roles/write.md" 'Never create a new environment, container, database, test harness or tool path when the project has one'
 need "$roles/write.md" "Name the evidence for each thing you build: the user's words, a failing test, an observed failure, or a caller that exists today"
 need "$roles/write.md" 'find the callers of what you touch and fix the shared cause once'
