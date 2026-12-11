@@ -10,7 +10,7 @@ import { createBlockedAlertTracker, deliverBlockedAlerts, formatWaitDuration, ha
 import { attentionItems, featureOwners, hiddenDashboardWork, isActiveDispatch, parseOrcaTime, selectFeatureDoc,
   workerRows, type FeatureOwnership, type RawDispatch, type RawRun, type RawTask } from './dashboard'
 import { commandWithWorkerEngramDisabled } from './launch-hook'
-import { promptWithWorkerMarker, windowsTokenDirectoryChecker } from './prompt-hook'
+import { isMainSessionSpec, promptWithWorkerMarker, windowsTokenDirectoryChecker } from './prompt-hook'
 import { isAgentKind, isMode, type Agent, type AgentRow, type Dashboard, type OddState, type ProfileList,
   type MutationResult, type Script, type SessionTarget, type State } from './protocol'
 import { isFile, resolveScript } from './script'
@@ -235,10 +235,6 @@ function dispatchRoot(workspace: string | null | undefined) {
   if (separator < 1) return
   const path = workspace.slice(separator + 2)
   if (isAbsolute(path)) return path
-}
-
-function isMainSessionSpec(spec: string): boolean {
-  return /^[^\S\ufeff]*# odd-flow: main[^\S\r\n\ufeff]*(?:\r?\n|$)/.test(spec)
 }
 
 function normalizeTitle(value: unknown): string {

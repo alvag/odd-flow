@@ -11,10 +11,17 @@ type TokenOptions = {
 }
 export type WindowsDaclVerdict = { ok: true } | { ok: false; reason: string }
 export const ROLE_LINE = /^# Role: (explore|write|verify|review|refute|advise)$/i
+const TASK_HEADER = /^[^\S\ufeff]*=== TASK ===[^\S\ufeff]*$/
+// Python's splitlines and strip treat these as line breaks or whitespace, so a header the plugin skips may still be the one scripts/prompt-submit.py sees.
+const PYTHON_LINE_BREAKS = /[\r\x0b\x0c\x1c-\x1f\x85\u2028\u2029]/
 const MARKER_LINE = /^odd-flow-worker: (?:explore|write|verify|review|refute|advise) ([0-9a-f]{32})$/i
 const TOKEN_LIFETIME_MS = 15 * 60 * 1000
 const WINDOWS_CHECK_TIMEOUT_MS = 1500
 const LITERAL_SID = /S-1-\d/i
+
+export function isMainSessionSpec(spec: string): boolean {
+  return /^[^\S\ufeff]*# odd-flow: main[^\S\r\n\ufeff]*(?:\r?\n|$)/.test(spec)
+}
 
 export function evaluateWindowsDaclSddl(sddl: string, userSid: string): WindowsDaclVerdict {
   const dIndex = sddl.indexOf('D:')
@@ -380,6 +387,10 @@ export function promptWithWorkerMarker({ inputKind, prompt }: PromptEvent, optio
   const lines = prompt.trimEnd().split(/\r?\n/)
   const existingToken = MARKER_LINE.exec(lines[lines.length - 1].trim())?.[1]
   if (existingToken && existingToken === existingToken.toLowerCase()) return
+
+  const rawLines = prompt.split(/\r?\n/)
+  const first = rawLines.findIndex(line => TASK_HEADER.test(line) || ROLE_LINE.test(line.trimEnd()) || PYTHON_LINE_BREAKS.test(line))
+  if (first !== -1 && TASK_HEADER.test(rawLines[first]) && isMainSessionSpec(rawLines.slice(first + 1).join('\n'))) return
 
   for (const line of lines) {
     const match = ROLE_LINE.exec(line.trimEnd())

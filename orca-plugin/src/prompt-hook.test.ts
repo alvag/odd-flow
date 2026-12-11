@@ -246,6 +246,45 @@ test('passes an orchestration prompt unchanged when its last non-empty line is a
   assert.equal(existsSync(dir), false)
 })
 
+const ORCA_PREAMBLE = 'You are working inside Orca, a multi-agent IDE. You are a dispatched worker.'
+const FENCED_ROLE = '```\n# Role: write\n```\nMore text'
+
+test('issues no token and creates no directory when the task starts with the main line', async (t) => {
+  const { dir, issue } = fixture(t)
+  const body = `# odd-flow: main\nQuote:\n${FENCED_ROLE}`
+  const variants = [
+    `${ORCA_PREAMBLE}\n\n=== TASK ===\n${body}`,
+    `${ORCA_PREAMBLE}\r\n\r\n=== TASK ===\r\n${body.replace(/\n/g, '\r\n')}`,
+    `${ORCA_PREAMBLE}\n  === TASK ===  \n\n \t\n  # odd-flow: main \t\nQuote:\n${FENCED_ROLE}`
+  ]
+  for (const prompt of variants) assert.equal(await issue(prompt), undefined, JSON.stringify(prompt))
+  assert.equal(existsSync(dir), false)
+})
+
+test('still appends a token when the main line is not the first task line or the header is not exact', async (t) => {
+  const prompts = [
+    `${ORCA_PREAMBLE}\n=== TASK ===\n# Role: write\n# odd-flow: main\nBody`,
+    `${ORCA_PREAMBLE}\n=== TASK ===\nIntro\n# odd-flow: main\n# Role: write`,
+    `# odd-flow: main\n${ORCA_PREAMBLE}\n=== TASK ===\n# Role: write`,
+    `${ORCA_PREAMBLE}\n=== TASK ===\n# Role: write\n=== TASK ===\n# odd-flow: main`,
+    `${ORCA_PREAMBLE}\n=== TASK ===\n# ODD-FLOW: MAIN\n# Role: write`,
+    `${ORCA_PREAMBLE}\n=== TASK ===\n\ufeff# odd-flow: main\n# Role: write`,
+    `${ORCA_PREAMBLE}\n\ufeff=== TASK ===\n# odd-flow: main\n# Role: write`,
+    `${ORCA_PREAMBLE}\n=== TASK ===\u00a0\ufeff\n# odd-flow: main\n# Role: write`,
+    '# odd-flow: main\nBody\n# Role: write',
+    `Updated Orca dispatch\n# Role: write\n=== TASK ===\n# odd-flow: main\ufeff`,
+    `# Role: write\n=== TASK ===\n# odd-flow: main\nBody`,
+    `Updated Orca dispatch\n=== TASK ===\rIntro\n=== TASK ===\n# odd-flow: main\n# Role: write`,
+    `Updated Orca dispatch\n=== TASK ===\x1c\nIntro\n=== TASK ===\n# odd-flow: main\n# Role: write`,
+    `Updated Orca dispatch\n=== TASK ===\x85\nIntro\n=== TASK ===\n# odd-flow: main\n# Role: write`,
+    `Updated Orca dispatch\n=== TASK ===\u2028\nIntro\n=== TASK ===\n# odd-flow: main\n# Role: write`
+  ]
+  for (const prompt of prompts) {
+    const { issue } = fixture(t)
+    assert.equal(await issue(prompt), prompt + `\n\nodd-flow-worker: write ${TOKEN}\n`, JSON.stringify(prompt))
+  }
+})
+
 test('passes unknown roles and malformed role lines unchanged', async (t) => {
   const { stateDir } = fixture(t)
   for (const prompt of ['x\n# Role: write now', 'x\n# Role: coordinator', 'x\n# Role:write']) {

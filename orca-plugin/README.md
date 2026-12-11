@@ -171,7 +171,9 @@ matching `# Role: <role>` line and appends `odd-flow-worker: <role> <token>` on
 its own line. The role is lowercase and the token is 32 lowercase hexadecimal
 characters. Appending leaves the start of the prompt intact, and the trailing
 marker lets odd-flow still recognize a worker if the Orca preamble or role
-line changes.
+line changes. The hook adds no marker when the first non-empty line after the
+first `=== TASK ===` line is `# odd-flow: main`, even if a later line quotes a
+`# Role:` line. A `# Role:` line before that header still gets the marker.
 
 Before adding the marker, the hook writes a private record under
 `$ODD_FLOW_STATE_DIR/worker-tokens/` (default: `~/.odd-flow/worker-tokens/`).
