@@ -1582,7 +1582,7 @@ def configure_cli_output():
                 continue
             reconfigure = getattr(stream, "reconfigure", None)
             if callable(reconfigure):
-                reconfigure(errors="replace")
+                reconfigure(errors="backslashreplace")
         except (AttributeError, OSError, ValueError):
             pass
 

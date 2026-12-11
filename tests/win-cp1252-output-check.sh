@@ -98,21 +98,21 @@ class Cp1252OutputCheck(unittest.TestCase):
     def test_other_clis_replace_unencodable_text(self):
         for name in ("init.py", "install_check.py", "surface.py", "context.py"):
             with self.subTest(name=name):
-                self.assertIn(b"marker-?", self.other_cli(name, "\u23f0", clock))
+                self.assertIn(rb"marker-\u23f0", self.other_cli(name, "\u23f0", clock))
 
     def test_other_clis_keep_encodable_bytes_and_nonraising_handlers(self):
         for name in ("init.py", "install_check.py", "surface.py", "context.py"):
             with self.subTest(name=name):
                 self.assertIn(b"marker-\xe9", self.other_cli(name, "\xe9", accent))
-                self.assertIn(rb"marker-\u23f0", self.other_cli(
-                    name, "\u23f0", clock, handlers=("backslashreplace", "ignore"),
+                self.assertIn(b"marker-?", self.other_cli(
+                    name, "\u23f0", clock, handlers=("replace", "ignore"),
                 ))
 
     def test_init_error_preserves_stderr_handler(self):
         target = scratch / "marker-\u23f0"
         target.mkdir()
         command = ("init.py", "plan", "--target", str(target))
-        for handler, expected in (("strict", b"marker-?"), ("backslashreplace", rb"marker-\u23f0")):
+        for handler, expected in (("strict", rb"marker-\u23f0"), ("replace", b"marker-?")):
             with self.subTest(handler=handler):
                 stderr = self.run_cli(command, clock, handlers=("strict", handler), exit_code=2)
                 self.assertIn(expected + b" is not a regular file", stderr)
@@ -127,16 +127,16 @@ class Cp1252OutputCheck(unittest.TestCase):
         self.assertIn("no rollout for thread marker-\u23f0", json.loads(output.decode("ascii"))["reason"])
 
     def test_pane_replaces_unencodable_title_errors(self):
-        for value in (invalid, clock):
+        for value, escaped in ((invalid, rb"\ufffd"), (clock, rb"\u23f0")):
             with self.subTest(value=value):
                 output = self.run_cli(pane, value)
                 self.assertIn(b"pane: split-right term_new:", output)
-                self.assertIn(b"title refused: ? |", output)
+                self.assertIn(b"title refused: " + escaped + b" |", output)
 
     def test_profile_replaces_unencodable_agent_ids(self):
         for command, expected in (
-            ("check", b"Orca agents: agent-?, claude"),
-            ("discover", b"agent-?: agent default model only"),
+            ("check", rb"Orca agents: agent-\u23f0, claude"),
+            ("discover", rb"agent-\u23f0: agent default model only"),
         ):
             with self.subTest(command=command):
                 self.assertIn(expected, self.run_cli(("profile.py", command), clock))
@@ -155,9 +155,9 @@ print(sys.stdout.errors, sys.stderr.errors, "clock-\u23f0")
 sys.exit(result)
 """
         for handlers, expected_stdout, expected_name in (
-            (("", ""), b"replace backslashreplace clock-?", rb"missing-\u23f0"),
-            (("strict", "strict"), b"replace replace clock-?", b"missing-?"),
-            (("ignore", "backslashreplace"), b"ignore backslashreplace clock-", rb"missing-\u23f0"),
+            (("", ""), rb"backslashreplace backslashreplace clock-\u23f0", rb"missing-\u23f0"),
+            (("strict", "strict"), rb"backslashreplace backslashreplace clock-\u23f0", rb"missing-\u23f0"),
+            (("ignore", "replace"), b"ignore replace clock-", b"missing-?"),
         ):
             with self.subTest(handlers=handlers):
                 done = subprocess.run(
@@ -197,6 +197,64 @@ sys.exit(result)
                 with output_file.open("wb") as stdout:
                     self.run_cli(command, clock, stdout=stdout)
                 self.assertEqual(output_file.read_bytes(), piped)
+
+    def test_verify_delta_distinguishes_unencodable_names(self):
+        repo = scratch / "delta-repo"
+        git_env = {
+            **env,
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CEILING_DIRECTORIES": str(scratch),
+        }
+
+        def git(*args):
+            return subprocess.run(
+                ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                env=git_env, check=True, capture_output=True,
+            )
+
+        subprocess.run(["git", "init", "-q", str(repo)], env=git_env, check=True, capture_output=True)
+        (repo / "base.py").write_text("base\n", encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-q", "-m", "base")
+        (repo / "verified.py").write_text("one\n", encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-q", "-m", "verified unit")
+        candidate = git("rev-parse", "HEAD").stdout.decode("ascii").strip()
+
+        shas = []
+        for name, subject in (
+            ("\u65e5\u672c.py", "add \u65e5\u672c"),
+            ("\u6771\u4eac.py", "add \u6771\u4eac"),
+            ("caf\xe9.py", "add caf\xe9"),
+        ):
+            (repo / name).write_text(f"{subject}\n", encoding="utf-8")
+            git("add", "-A")
+            git("commit", "-q", "-m", subject)
+            shas.append(git("rev-parse", "--short", "HEAD").stdout.decode("ascii").strip().encode("ascii"))
+
+        done = subprocess.run(
+            [sys.executable, "-I", "-c", cp1252_cli, "strict", "strict",
+             str(scripts / "verify_delta.py"), candidate],
+            cwd=repo, env=git_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15,
+        )
+        self.assertNotIn(b"UnicodeEncodeError", done.stderr)
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertEqual(done.stderr, b"")
+        lines = done.stdout.replace(b"\r\n", b"\n").splitlines()
+        self.assertEqual(
+            lines,
+            [
+                b"unverified commits:",
+                b"  " + shas[2] + b" add caf\xe9",
+                b"  " + shas[1] + rb" add \u6771\u4eac",
+                b"  " + shas[0] + rb" add \u65e5\u672c",
+                b"unverified paths:",
+                b"  caf\xe9.py",
+                rb"  \u65e5\u672c.py",
+                rb"  \u6771\u4eac.py",
+            ],
+        )
 
 
 unittest.main()
