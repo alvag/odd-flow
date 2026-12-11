@@ -184,6 +184,84 @@ class PreToolUseCheck(unittest.TestCase):
         self.check("write_file", {"Path": "link.md"}, "deny")
         self.check("write_file", {"Path": "../odd/tasks/link.md"}, "deny")
 
+    def conversation_scratch(self):
+        app = scratch / "app/.gemini"
+        brain = app / "antigravity-cli/brain"
+        covering = [Path(path).resolve() for path in (temp, "/tmp", "/private/tmp")]
+        if any(brain.resolve().is_relative_to(path) for path in covering):
+            self.skipTest("the fixture sits under a system temp root")
+        artifact = brain / "parent"
+        for directory in (artifact / "scratch", artifact / ".system_generated/logs",
+                          brain / "other/scratch", app / "outside", app / "deep/a/b"):
+            directory.mkdir(parents=True, exist_ok=True)
+        return app, brain, artifact
+
+    def test_conversation_scratch_allowed(self):
+        _, _, artifact = self.conversation_scratch()
+        for tool, field in (("write_file", "Path"), ("write_to_file", "TargetFile")):
+            for target in ("new.txt", "nested/dir/new.txt"):
+                with self.subTest(tool=tool, target=target):
+                    self.check(tool, {field: str(artifact / "scratch" / target)},
+                               artifactDirectoryPath=str(artifact))
+
+    def test_outside_conversation_scratch_asks(self):
+        app, brain, artifact = self.conversation_scratch()
+        targets = (
+            brain / "other/scratch/x.txt",
+            artifact / "x.txt",
+            artifact / ".system_generated/logs/transcript.jsonl",
+            app / "settings.json",
+            artifact / "scratch-other/x.txt",
+            str(artifact / "scratch") + "/../x.txt",
+        )
+        for target in targets:
+            for tool, field in (("write_file", "Path"), ("write_to_file", "TargetFile")):
+                with self.subTest(tool=tool, target=str(target)):
+                    self.check(tool, {field: str(target)}, "force_ask", "named the file",
+                               artifactDirectoryPath=str(artifact))
+
+    def test_scratch_links_that_leave_scratch_ask(self):
+        self.require_symlinks()
+        app, brain, artifact = self.conversation_scratch()
+        scratch_dir = artifact / "scratch"
+        (scratch_dir / "out").symlink_to(app / "outside")
+        (scratch_dir / "sub").mkdir(exist_ok=True)
+        (scratch_dir / "sub/d").mkdir(exist_ok=True)
+        (scratch_dir / "lnk").symlink_to(scratch_dir / "sub/d")
+        linked = brain / "linked/parent"
+        linked.mkdir(parents=True, exist_ok=True)
+        (linked / "scratch").symlink_to(app / "outside")
+        cases = (
+            (artifact, f"{scratch_dir}/out/x.txt"),
+            (artifact, f"{scratch_dir}/lnk/../../x.txt"),
+            (linked, f"{linked}/scratch/x.txt"),
+        )
+        for artifact_path, target in cases:
+            with self.subTest(target=target):
+                self.check("write_file", {"Path": target}, "force_ask", "named the file",
+                           artifactDirectoryPath=str(artifact_path))
+
+    def test_scratch_link_to_workspace_denied(self):
+        self.require_symlinks()
+        _, _, artifact = self.conversation_scratch()
+        (artifact / "scratch/ws").symlink_to(workspace / "src/code.py")
+        self.check("write_file", {"Path": str(artifact / "scratch/ws")}, "deny",
+                   artifactDirectoryPath=str(artifact))
+
+    def test_artifact_directory_must_name_the_conversation(self):
+        _, brain, artifact = self.conversation_scratch()
+        target = str(artifact / "scratch/new.txt")
+        self.check("write_file", {"Path": target}, "force_ask", "named the file")
+        self.check("write_file", {"Path": target}, "force_ask", "named the file",
+                   artifactDirectoryPath=str(brain / "other"))
+        self.check("write_file", {"Path": target}, "force_ask", "named the file", artifactDirectoryPath="")
+
+    def test_malformed_artifact_directory_keeps_workspace_denial(self):
+        for value in ("a\0b", 7, ["x"], "relative/parent"):
+            with self.subTest(value=value):
+                self.check("write_file", {"Path": "code.py"}, "deny", "bounded writer",
+                           artifactDirectoryPath=value)
+
     def test_git_workspace_path_without_cwd_uses_git_top_level(self):
         entry, = hooks["PreToolUse"]
         hook, = entry["hooks"]

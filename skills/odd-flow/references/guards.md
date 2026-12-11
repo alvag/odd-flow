@@ -34,7 +34,7 @@ Orca workers (`PLUGIN_DATA`) and native `ThreadSpawn` children (`agent_id`) are 
 
 ### Antigravity
 
-Checks parent `write_file`, `edit_file`, `write_to_file`, `replace_file_content`, `multi_replace_file_content` (last three untested live) via each tool's own `Path` or `TargetFile` field; same path rules, external non-temp targets: `force_ask`. Exempts marked workers (`PLUGIN_DATA`), `1.5.22+` native subagents (`rootConversationId != conversationId`).
+Checks parent `write_file`, `edit_file`, `write_to_file`, `replace_file_content`, `multi_replace_file_content` (last three untested live) via each tool's own `Path` or `TargetFile` field; same path rules, external non-temp targets: `force_ask`, except the current conversation's `scratch` folder under `artifactDirectoryPath`. Exempts marked workers (`PLUGIN_DATA`), `1.5.22+` native subagents (`rootConversationId != conversationId`).
 
 ## Writer launch admission
 
