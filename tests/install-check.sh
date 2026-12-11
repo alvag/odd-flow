@@ -1299,7 +1299,7 @@ unset HC_VERSION_OUT HC_VERSION_STDERR HC_VERSION_EXIT HC_CORE_OUT HC_CORE_STDER
     HERDR_VERSION_OUT HERDR_VERSION_STDERR HERDR_VERSION_EXIT HC_LOG HERDR_LOG
 
 # T3 Code runs Antigravity on private profiles that load only the plugins linked there.
-set_home "$scratch/t3-home"
+set_home "$scratch/t3 home"
 mkdir -p "$HOME"
 check t3-no-profile 0 --json
 cp out t3-no-profile.json
@@ -1314,7 +1314,7 @@ diff t3-no-profile.json out
 
 t3_install="$HOME/.gemini/config/plugins/odd-flow"
 copy_install "$t3_install"
-mkdir -p "$t3_profiles/linked/config/plugins" "$t3_profiles/missing" \
+mkdir -p "$t3_profiles/linked/config/plugins" "$t3_profiles/missing profile" \
     "$t3_profiles/dangling/config/plugins" "$t3_profiles/no hooks/config/plugins/odd-flow"
 if [[ -n "$windows" ]]; then
     # Junctions need no privilege and read as links to the installer check.
@@ -1330,30 +1330,42 @@ else
 fi
 find "$HOME" | sort > t3-before
 check t3-profiles 0 --json
-"$python" -I - "$(native "$t3_profiles")" "$(native "$t3_install")" > t3-warnings <<'PY'
+"$python" -I - "${windows:-}" "$(native "$t3_profiles")" "$(native "$t3_install")" > t3-warnings <<'PY'
 import json
 from pathlib import Path
+import re
 import shlex
 import sys
 
-profiles, install = Path(sys.argv[1]), sys.argv[2]
+is_windows, profiles, install = sys.argv[1], Path(sys.argv[2]), sys.argv[3]
 assert not Path("err").read_text()
 report = json.loads(Path("out").read_text())
 
 def plugin(name):
     return str(profiles / name / "config/plugins/odd-flow")
 
-missing = profiles / "missing/config/plugins"
-command = f"{shlex.join(['mkdir', '-p', str(missing)])} && {shlex.join(['ln', '-s', install, plugin('missing')])}"
+def ps_quote(value):
+    return "'" + re.sub("['\u2018\u2019\u201a\u201b]", r"\g<0>\g<0>", value) + "'"
+
+missing = profiles / "missing profile/config/plugins"
+if is_windows:
+    command = (
+        f"New-Item -ItemType Directory -Force -Path {ps_quote(str(missing))} | Out-Null; "
+        f"New-Item -ItemType Junction -Path {ps_quote(plugin('missing profile'))} -Target {ps_quote(install)}"
+    )
+    run_hint = f"run in PowerShell: {command}"
+else:
+    command = f"{shlex.join(['mkdir', '-p', str(missing)])} && {shlex.join(['ln', '-s', install, plugin('missing profile')])}"
+    run_hint = f"run: {command}"
 assert report["t3_antigravity"] == [
     {"path": plugin("dangling"), "status": "broken", "reason": "dangling link"},
     {"path": plugin("linked"), "status": "linked"},
-    {"path": plugin("missing"), "status": "missing", "command": command},
+    {"path": plugin("missing profile"), "status": "missing", "command": command},
     {"path": plugin("no hooks"), "status": "broken", "reason": "no hooks.json"},
 ], report["t3_antigravity"]
 warnings = [
     f"T3 Code Antigravity profile: odd-flow link is broken (dangling link) [{plugin('dangling')}]",
-    f"T3 Code Antigravity profile: odd-flow is not linked, so its hooks and skill do not load there; run: {command}",
+    f"T3 Code Antigravity profile: odd-flow is not linked, so its hooks and skill do not load there; {run_hint}",
     f"T3 Code Antigravity profile: odd-flow link is broken (no hooks.json) [{plugin('no hooks')}]",
 ]
 assert report["warnings"] == warnings, report["warnings"]
@@ -1364,7 +1376,7 @@ check human-t3-profiles 0
 while IFS= read -r line; do
     grep -Fx -- "$line" out
 done < t3-warnings
-for state in 'dangling:broken (dangling link)' 'linked:linked' 'missing:missing' 'no hooks:broken (no hooks.json)'; do
+for state in 'dangling:broken (dangling link)' 'linked:linked' 'missing profile:missing' 'no hooks:broken (no hooks.json)'; do
     grep -Fx "T3 Code Antigravity profile: ${state#*:} [$(native "$t3_profiles/${state%%:*}/config/plugins/odd-flow")]" out
 done
 find "$HOME" | sort | diff t3-before -
@@ -1372,10 +1384,97 @@ if [[ -z "$windows" ]]; then
     # The printed command links the profile it names.
     sh -c "$(sed -n 's/^Warning: .* run: //p' out)"
     check t3-linked-by-command 0
-    grep -Fx "T3 Code Antigravity profile: linked [$t3_profiles/missing/config/plugins/odd-flow]" out
+    grep -Fx "T3 Code Antigravity profile: linked [$t3_profiles/missing profile/config/plugins/odd-flow]" out
 else
-    echo 'SKIP printed T3 link command: ln -s copies the directory instead of linking it without native symlinks'
+    win_cmd=$(sed -n 's/^Warning: .* run in PowerShell: //p' out)
+    test -n "$win_cmd"
+    powershell.exe -NoProfile -Command "$win_cmd"
+    "$python" -I - "$(native "$t3_profiles/missing profile/config/plugins/odd-flow")" "$(native "$t3_install")" <<'PY'
+import os
+from pathlib import Path
+import sys
+
+plugin, install = Path(sys.argv[1]), Path(sys.argv[2])
+assert os.path.isjunction(plugin), f"expected junction: {plugin}"
+probe = install / "live-link-probe"
+probe.write_text("from-source\n")
+try:
+    assert (plugin / "live-link-probe").read_text() == "from-source\n"
+finally:
+    probe.unlink()
+PY
+    check t3-linked-by-command 0
+    grep -Fx "T3 Code Antigravity profile: linked [$(native "$t3_profiles/missing profile/config/plugins/odd-flow")]" out
+    if command -v pwsh >/dev/null 2>&1; then
+        mkdir -p "$t3_profiles/missing pwsh"
+        check human-t3-pwsh 0
+        pwsh_cmd=$(sed -n 's/^Warning: .* run in PowerShell: //p' out)
+        test -n "$pwsh_cmd"
+        pwsh -NoProfile -Command "$pwsh_cmd"
+        "$python" -I - "$(native "$t3_profiles/missing pwsh/config/plugins/odd-flow")" "$(native "$t3_install")" <<'PY'
+import os
+from pathlib import Path
+import sys
+
+plugin, install = Path(sys.argv[1]), Path(sys.argv[2])
+assert os.path.isjunction(plugin), f"expected junction: {plugin}"
+probe = install / "live-link-probe"
+probe.write_text("from-source-pwsh\n")
+try:
+    assert (plugin / "live-link-probe").read_text() == "from-source-pwsh\n"
+finally:
+    probe.unlink()
+PY
+        check t3-linked-by-pwsh 0
+        grep -Fx "T3 Code Antigravity profile: linked [$(native "$t3_profiles/missing pwsh/config/plugins/odd-flow")]" out
+    else
+        echo 'SKIP pwsh T3 link command: pwsh is not installed'
+    fi
 fi
+
+# Focused Python unit test for T3 link command and warning generation across platforms.
+"$python" -I - "$root/skills/odd-flow/scripts/install_check.py" "$(native "$scratch")" <<'PY'
+import os
+from pathlib import Path
+import re
+import runpy
+import shlex
+import sys
+from unittest.mock import patch
+
+ns = runpy.run_path(sys.argv[1])
+t3_antigravity_profile = ns["t3_antigravity_profile"]
+check_t3_antigravity = ns["check_t3_antigravity"]
+
+unit_home = Path(sys.argv[2]) / "t3 unit's \u2018\u2019\u201a\u201b home"
+profile = unit_home / ".t3/userdata/providers/antigravity/it's \u2018my\u2019 profile"
+profile.mkdir(parents=True)
+plugin = profile / "config/plugins/odd-flow"
+install = unit_home / ".gemini/config/plugins/odd-flow"
+
+def ps_quote(value):
+    return "'" + re.sub("['\u2018\u2019\u201a\u201b]", r"\g<0>\g<0>", str(value)) + "'"
+
+nt_cmd = (
+    f"New-Item -ItemType Directory -Force -Path {ps_quote(plugin.parent)} | Out-Null; "
+    f"New-Item -ItemType Junction -Path {ps_quote(plugin)} -Target {ps_quote(install)}"
+)
+posix_cmd = f"{shlex.join(['mkdir', '-p', str(plugin.parent)])} && {shlex.join(['ln', '-s', str(install), str(plugin)])}"
+expected = {
+    "nt": (nt_cmd, f"T3 Code Antigravity profile: odd-flow is not linked, so its hooks and skill do not load there; run in PowerShell: {nt_cmd}"),
+    "posix": (posix_cmd, f"T3 Code Antigravity profile: odd-flow is not linked, so its hooks and skill do not load there; run: {posix_cmd}"),
+}
+
+with patch.object(Path, "home", classmethod(lambda cls: unit_home)):
+    for name, (command, warning) in expected.items():
+        with patch.object(os, "name", name):
+            row = t3_antigravity_profile(profile)
+            assert row == {"path": str(plugin), "status": "missing", "command": command}, (name, row)
+            warnings = []
+            rows = check_t3_antigravity(warnings)
+            assert rows == [row], (name, rows)
+            assert warnings == [warning], (name, warnings)
+PY
 rm -rf -- "$t3_profiles"
 printf 'not a directory\n' > "$t3_profiles"
 check t3-unreadable 0 --json

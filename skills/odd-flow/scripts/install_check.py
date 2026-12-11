@@ -220,13 +220,18 @@ def sanitize_human_output(value):
     return OUTPUT_SPACE.sub(" ", value).strip()
 
 
+def powershell_quoted_path(path):
+    """Single-quote a path for PowerShell, doubling ASCII and curly single quotes."""
+    return "'" + re.sub("['‘’‚‛]", r"\g<0>\g<0>", str(path)) + "'"
+
+
 def shell_quoted_path(root):
     path = str(root)
     visible = path.replace(" ", "")
     if sanitize_human_output(visible) != visible:
         return "<odd-flow checkout path>"
     if os.name == "nt":
-        return "'" + re.sub("['‘’‚‛]", r"\g<0>\g<0>", path) + "'"
+        return powershell_quoted_path(path)
     return shlex.quote(path)
 
 
@@ -384,9 +389,19 @@ def t3_antigravity_profile(profile):
     plugin = profile / "config/plugins/odd-flow"
     row = {"path": str(plugin)}
     if not os.path.lexists(plugin):
-        mkdir = shlex.join(["mkdir", "-p", str(plugin.parent)])
-        link = shlex.join(["ln", "-s", str(Path.home() / ANTIGRAVITY_PLUGIN), str(plugin)])
-        return {**row, "status": "missing", "command": f"{mkdir} && {link}"}
+        install = Path.home() / ANTIGRAVITY_PLUGIN
+        if os.name == "nt":
+            # Directory junctions link without admin privileges on Windows, where Git Bash ln -s copies.
+            command = (
+                f"New-Item -ItemType Directory -Force -Path {powershell_quoted_path(plugin.parent)} | Out-Null; "
+                f"New-Item -ItemType Junction -Path {powershell_quoted_path(plugin)} "
+                f"-Target {powershell_quoted_path(install)}"
+            )
+        else:
+            mkdir = shlex.join(["mkdir", "-p", str(plugin.parent)])
+            link = shlex.join(["ln", "-s", str(install), str(plugin)])
+            command = f"{mkdir} && {link}"
+        return {**row, "status": "missing", "command": command}
     if not plugin.exists():
         return {**row, "status": "broken", "reason": "dangling link"}
     if not (plugin / "hooks.json").is_file():
@@ -405,8 +420,9 @@ def check_t3_antigravity(warnings):
         return {"status": "unreadable", "reason": "cannot read T3 Code profiles"}
     for row in rows:
         if row["status"] == "missing":
+            action = "run in PowerShell" if os.name == "nt" else "run"
             warnings.append(f"{T3_LABEL}: odd-flow is not linked, so its hooks and skill do not load there; "
-                            f'run: {row["command"]}')
+                            f'{action}: {row["command"]}')
         elif row["status"] == "broken":
             warnings.append(f'{T3_LABEL}: odd-flow link is broken ({row["reason"]}) [{row["path"]}]')
     return rows
