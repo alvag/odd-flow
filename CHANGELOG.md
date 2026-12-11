@@ -11,6 +11,7 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Added
 
+- The verify role may start the project's own dev or preview server from its probe copy when a check needs a running app: loopback only, on a free port, listed in the report and stopped before it ends. `docs/permission-prompts.md` describes the Antigravity prompt for a local server the session did not start (#272).
 - `skills/odd-flow/scripts/verify_delta.py` lists the commits and paths on `HEAD` that no verified candidate covers, so the close names them as unverified (#267).
 - `skills/odd-flow/scripts/spec.py build --worker-token` issues a one-use worker token and writes its `odd-flow-worker:` marker after the `# Role:` line. On POSIX only the owner can read that spec, and a failed build leaves neither a spec nor a token record.
 - `scripts/pre-tool-use.py` checks `## Allowed edit surfaces` on writer briefs sent through T3 Code's `delegate_task` in Claude Code, Codex (servers `t3-code` and `t3-code-direct`) and Antigravity, in both modes, with the same denial as a native subagent launch.
