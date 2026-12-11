@@ -2831,6 +2831,14 @@ test('agent.launch.before uses bundled claude-worker-settings.json when profileS
   const worker = await fixture({}, [], {
     home,
     runExecutable: async (_executable, argv) => {
+      if (argv[1] === 'worker-show') {
+        assert.deepEqual(argv, ['orchestration', 'worker-show', '--environment', 'local', '--dispatch', 'd-claude-030', '--json'])
+        return cliOk({ dispatchId: 'd-claude-030', runId: 'r-030', taskId: 't-030' })
+      }
+      if (argv[1] === 'task-list') {
+        assert.deepEqual(argv, ['orchestration', 'task-list', '--environment', 'local', '--run', 'r-030', '--json', '--full'])
+        return cliOk({ runId: 'r-030', tasks: [{ id: 't-030', run_id: 'r-030', spec: '# Role: write\n' }] })
+      }
       assert.deepEqual(argv, workerListArgv)
       return {
         stdout: JSON.stringify({
@@ -2855,6 +2863,62 @@ test('agent.launch.before uses bundled claude-worker-settings.json when profileS
     })
     assert.equal(decision.kind, 'continue')
     assert.equal(decision.event.command, `${command} --settings '${bundledSettings}'`)
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('agent.launch.before passes through a dispatched main session while rewriting a dispatched worker', async (t) => {
+  const dir = await temp(t)
+  const workspaceId = `ws-1::${dir}`
+  const bundledSettings = fileURLToPath(new URL('../claude-worker-settings.json', import.meta.url))
+  let currentDispatch = { dispatchId: 'd-main', taskId: 't-main', spec: '# odd-flow: main\n\nCoordinate.' }
+
+  const worker = await fixture({}, [], {
+    runExecutable: async (_executable, argv) => {
+      if (argv[1] === 'worker-list') {
+        return cliOk({
+          workers: [{ dispatchId: currentDispatch.dispatchId, state: 'starting', agent: 'claude', workspace: workspaceId, terminal: 'term-1' }]
+        })
+      }
+      if (argv[1] === 'worker-show') {
+        assert.deepEqual(argv, ['orchestration', 'worker-show', '--environment', 'local', '--dispatch', currentDispatch.dispatchId, '--json'])
+        return cliOk({ dispatchId: currentDispatch.dispatchId, runId: 'run-1', taskId: currentDispatch.taskId })
+      }
+      if (argv[1] === 'task-list') {
+        assert.deepEqual(argv, ['orchestration', 'task-list', '--environment', 'local', '--run', 'run-1', '--json', '--full'])
+        return cliOk({
+          runId: 'run-1',
+          tasks: [{ id: currentDispatch.taskId, run_id: 'run-1', spec: currentDispatch.spec }]
+        })
+      }
+      return cliOk()
+    }
+  })
+
+  try {
+    const mainDecision = await worker.hooks.fire('agent.launch.before', {
+      agent: 'claude',
+      workspaceId,
+      workspaceKind: 'worktree',
+      terminalId: 'term-1',
+      command: 'claude --model sonnet',
+      env: {}
+    })
+    assert.equal(mainDecision.kind, 'continue')
+    assert.equal(mainDecision.event.command, 'claude --model sonnet')
+
+    currentDispatch = { dispatchId: 'd-worker', taskId: 't-worker', spec: '# Role: write\n\nImplement change.' }
+    const workerDecision = await worker.hooks.fire('agent.launch.before', {
+      agent: 'claude',
+      workspaceId,
+      workspaceKind: 'worktree',
+      terminalId: 'term-1',
+      command: 'claude --model sonnet',
+      env: {}
+    })
+    assert.equal(workerDecision.kind, 'continue')
+    assert.equal(workerDecision.event.command, `claude --model sonnet --settings '${bundledSettings}'`)
   } finally {
     await worker.deactivate()
   }

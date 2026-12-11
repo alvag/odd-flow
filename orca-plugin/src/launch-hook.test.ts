@@ -127,32 +127,56 @@ test('main-session Claude and Codex launches return undefined when no starting d
   assert.equal(wrongWorkspaceCodex, undefined)
 })
 
-test('matches provider/model agent strings and rejects prefix lookalikes without calling worker-show', async () => {
+test('matches provider/model agent strings via concise worker-show + task-list and rejects prefix lookalikes without calling worker-show', async () => {
+  const claudeArgvs: string[][] = []
   const claudeResult = await commandWithWorkerEngramDisabled(
     launchEvent({ agent: 'claude', command: 'claude --model opus', workspaceId: WORKSPACE_ID }),
     baseOptions({
       runExecutable: async (_exe, argv) => {
-        assert.equal(argv[1], 'worker-list')
-        return workerListOk([
-          { dispatchId: 'd-claude', state: 'starting', agent: 'claude/claude-opus-5-5', workspace: WORKSPACE_ID, terminal: null }
-        ])
+        claudeArgvs.push([...argv])
+        if (argv[1] === 'worker-list') {
+          return workerListOk([
+            { dispatchId: 'd-claude', state: 'starting', agent: 'claude/claude-opus-5-5', workspace: WORKSPACE_ID, terminal: null }
+          ])
+        }
+        if (argv[1] === 'worker-show') {
+          return { stdout: JSON.stringify({ ok: true, result: { runId: 'r-claude', taskId: 't-claude' } }), stderr: '' }
+        }
+        return taskListOk([{ id: 't-claude', run_id: 'r-claude', spec: '# Role: write\n' }], 'r-claude')
       }
     })
   )
   assert.equal(claudeResult, `claude --model opus --settings '${BUNDLED_CLAUDE_SETTINGS}'`)
+  assert.deepEqual(claudeArgvs, [
+    ['orchestration', 'worker-list', '--environment', 'local', '--json'],
+    ['orchestration', 'worker-show', '--environment', 'local', '--dispatch', 'd-claude', '--json'],
+    ['orchestration', 'task-list', '--environment', 'local', '--run', 'r-claude', '--json', '--full']
+  ])
 
+  const codexArgvs: string[][] = []
   const codexResult = await commandWithWorkerEngramDisabled(
     launchEvent({ agent: 'codex', command: 'codex -m gpt-5.5', workspaceId: WORKSPACE_ID }),
     baseOptions({
       runExecutable: async (_exe, argv) => {
-        assert.equal(argv[1], 'worker-list')
-        return workerListOk([
-          { dispatchId: 'd-codex', state: 'starting', agent: 'codex/gpt-5.5', workspace: WORKSPACE_ID, terminal: null }
-        ])
+        codexArgvs.push([...argv])
+        if (argv[1] === 'worker-list') {
+          return workerListOk([
+            { dispatchId: 'd-codex', state: 'starting', agent: 'codex/gpt-5.5', workspace: WORKSPACE_ID, terminal: null }
+          ])
+        }
+        if (argv[1] === 'worker-show') {
+          return { stdout: JSON.stringify({ ok: true, result: { runId: 'r-codex', taskId: 't-codex' } }), stderr: '' }
+        }
+        return taskListOk([{ id: 't-codex', run_id: 'r-codex', spec: '# Role: explore\n' }], 'r-codex')
       }
     })
   )
   assert.equal(codexResult, 'codex -m gpt-5.5 -c plugins.engram@engram.enabled=false')
+  assert.deepEqual(codexArgvs, [
+    ['orchestration', 'worker-list', '--environment', 'local', '--json'],
+    ['orchestration', 'worker-show', '--environment', 'local', '--dispatch', 'd-codex', '--json'],
+    ['orchestration', 'task-list', '--environment', 'local', '--run', 'r-codex', '--json', '--full']
+  ])
 
   const seenSubcommands: string[] = []
   const lookalikeResult = await commandWithWorkerEngramDisabled(
@@ -477,6 +501,15 @@ test('follows nextCursor pagination, strips remote env vars, and stops immediate
       runExecutable: async (_exe, argv, cliEnv) => {
         seenArgvs.push([...argv])
         seenEnvs.push({ ...cliEnv })
+        if (argv[1] === 'worker-show') {
+          return { stdout: JSON.stringify({ ok: true, result: { runId: 'run-p', taskId: 'task-p' } }), stderr: '' }
+        }
+        if (argv[1] === 'task-list') {
+          return taskListOk([{ id: 'task-p', run_id: 'run-p', spec: '# Role: write\n' }], 'run-p')
+        }
+        if (argv[1] !== 'worker-list') {
+          assert.fail(`unexpected subcommand: ${argv[1]}`)
+        }
         if (!argv.includes('--cursor')) {
           return workerListOk([{ dispatchId: 'd1', state: 'running', agent: 'codex', workspace: WORKSPACE_ID }], { nextCursor: 'c1' })
         }
@@ -491,7 +524,9 @@ test('follows nextCursor pagination, strips remote env vars, and stops immediate
   assert.equal(matched, 'codex -c plugins.engram@engram.enabled=false')
   assert.deepEqual(seenArgvs, [
     ['orchestration', 'worker-list', '--environment', 'local', '--json'],
-    ['orchestration', 'worker-list', '--environment', 'local', '--json', '--cursor', 'c1']
+    ['orchestration', 'worker-list', '--environment', 'local', '--json', '--cursor', 'c1'],
+    ['orchestration', 'worker-show', '--environment', 'local', '--dispatch', 'd2', '--json'],
+    ['orchestration', 'task-list', '--environment', 'local', '--run', 'run-p', '--json', '--full']
   ])
   for (const env of seenEnvs) {
     assert.equal('ORCA_ENVIRONMENT' in env, false)
@@ -557,4 +592,395 @@ test('fails open on missing Orca binary, non-zero exit, bad JSON, Run-scoped lis
   )
   assert.equal(timedOut, undefined)
   assert.deepEqual(seenTimeouts, [1800])
+})
+
+function taskListOk(tasks: unknown[], runId?: string) {
+  return {
+    stdout: JSON.stringify({ ok: true, result: { ...(runId !== undefined ? { runId } : {}), tasks } }),
+    stderr: ''
+  }
+}
+
+test('leaves dispatched main-session Claude and Codex commands unchanged across concise and full worker-show payloads', async () => {
+  for (const agent of ['claude', 'codex'] as const) {
+    const command = agent === 'claude' ? 'claude --model sonnet' : 'codex -m gpt-5.5'
+    const argvsConcise: string[][] = []
+    const conciseMain = await commandWithWorkerEngramDisabled(
+      launchEvent({ agent, command, terminalId: 'term-1' }),
+      baseOptions({
+        runExecutable: async (_exe, argv) => {
+          argvsConcise.push([...argv])
+          if (argv[1] === 'worker-list') {
+            return workerListOk([
+              { dispatchId: 'd-main', state: 'starting', agent, workspace: WORKSPACE_ID, terminal: null }
+            ])
+          }
+          if (argv[1] === 'worker-show') {
+            return {
+              stdout: JSON.stringify({ ok: true, result: { dispatchId: 'd-main', runId: 'run-main', taskId: 'task-main' } }),
+              stderr: ''
+            }
+          }
+          return taskListOk([{ id: 'task-main', run_id: 'run-main', spec: '# odd-flow: main\n\nCoordinate work.' }], 'run-main')
+        }
+      })
+    )
+    assert.equal(conciseMain, undefined)
+    assert.deepEqual(argvsConcise, [
+      ['orchestration', 'worker-list', '--environment', 'local', '--json'],
+      ['orchestration', 'worker-show', '--environment', 'local', '--dispatch', 'd-main', '--json'],
+      ['orchestration', 'task-list', '--environment', 'local', '--run', 'run-main', '--json', '--full']
+    ])
+
+    // When row already carries valid runId and taskId, skip worker-show.
+    const argvsRowIds: string[][] = []
+    const rowIdsMain = await commandWithWorkerEngramDisabled(
+      launchEvent({ agent, command, terminalId: 'term-1' }),
+      baseOptions({
+        runExecutable: async (_exe, argv) => {
+          argvsRowIds.push([...argv])
+          if (argv[1] === 'worker-list') {
+            return workerListOk([
+              { dispatchId: 'd-row', runId: 'run-row', taskId: 'task-row', state: 'starting', agent, workspace: WORKSPACE_ID, terminal: null }
+            ])
+          }
+          return taskListOk([{ id: 'task-row', run_id: 'run-row', spec: '# odd-flow: main\n' }], 'run-row')
+        }
+      })
+    )
+    assert.equal(rowIdsMain, undefined)
+    assert.deepEqual(argvsRowIds, [
+      ['orchestration', 'worker-list', '--environment', 'local', '--json'],
+      ['orchestration', 'task-list', '--environment', 'local', '--run', 'run-row', '--json', '--full']
+    ])
+
+    // When row.agent is null, reuse worker-show --full payload without a second worker-show call.
+    const payloads = [
+      {
+        worker: {
+          state: 'starting',
+          worktreeId: WORKSPACE_ID,
+          agentTerminalHandle: null,
+          startOptions: { mode: { mode: 'terminal' }, launch: { effective: { agent } } }
+        },
+        extra: { dispatch: { runId: 'run-d', task_id: 'task-d' } }
+      },
+      {
+        worker: {
+          state: 'starting',
+          worktreeId: WORKSPACE_ID,
+          agentTerminalHandle: null,
+          startOptions: { mode: { mode: 'terminal' }, launch: { effective: { agent } } }
+        },
+        extra: { projection: { runId: 'run-d', taskId: 'task-d' } }
+      }
+    ]
+    for (const { worker, extra } of payloads) {
+      const argvsFull: string[][] = []
+      const fullMain = await commandWithWorkerEngramDisabled(
+        launchEvent({ agent, command, terminalId: 'term-1' }),
+        baseOptions({
+          runExecutable: async (_exe, argv) => {
+            argvsFull.push([...argv])
+            if (argv[1] === 'worker-list') {
+              return workerListOk([{ dispatchId: 'd-full', state: 'starting', workspace: WORKSPACE_ID, terminal: null }])
+            }
+            if (argv[1] === 'worker-show') {
+              return workerShowOk(worker, extra)
+            }
+            return taskListOk([{ id: 'task-d', run_id: 'run-d', spec: '# odd-flow: main\n' }], 'run-d')
+          }
+        })
+      )
+      assert.equal(fullMain, undefined)
+      assert.deepEqual(argvsFull, [
+        ['orchestration', 'worker-list', '--environment', 'local', '--json'],
+        ['orchestration', 'worker-show', '--environment', 'local', '--dispatch', 'd-full', '--json', '--full'],
+        ['orchestration', 'task-list', '--environment', 'local', '--run', 'run-d', '--json', '--full']
+      ])
+    }
+  }
+})
+
+test('keeps Engram disabled for role workers, ordinary Orca workers, and non-matching main-header edge cases', async () => {
+  const workerSpecs = [
+    '# Role: write\nImplement feature.',
+    '# Role: explore\nInspect code.',
+    'Fix parser edge case.',
+    '\ufeff# odd-flow: main\n',
+    '# ODD-FLOW: main\n',
+    '# odd-flow: Main\n',
+    '# odd-flow: main extra\n'
+  ]
+  for (const spec of workerSpecs) {
+    for (const agent of ['claude', 'codex'] as const) {
+      const command = agent === 'claude' ? 'claude --model sonnet' : 'codex'
+      const result = await commandWithWorkerEngramDisabled(
+        launchEvent({ agent, command, terminalId: 'term-1' }),
+        baseOptions({
+          runExecutable: async (_exe, argv) => {
+            if (argv[1] === 'worker-list') {
+              return workerListOk([
+                { dispatchId: 'd-w', state: 'starting', agent, workspace: WORKSPACE_ID, terminal: null }
+              ])
+            }
+            if (argv[1] === 'worker-show') {
+              return { stdout: JSON.stringify({ ok: true, result: { runId: 'r1', taskId: 't1' } }), stderr: '' }
+            }
+            return taskListOk([{ id: 't1', run_id: 'r1', spec }], 'r1')
+          }
+        })
+      )
+      assert.equal(
+        result,
+        agent === 'claude'
+          ? `claude --model sonnet --settings '${BUNDLED_CLAUDE_SETTINGS}'`
+          : 'codex -c plugins.engram@engram.enabled=false',
+        `expected Engram disabled for ${agent} spec ${JSON.stringify(spec)}`
+      )
+    }
+  }
+
+  for (const matchingSpec of [
+    '\n\n  # odd-flow: main  \r\nNext line',
+    '# odd-flow: main\r\nNext line',
+    '  # odd-flow: main  '
+  ]) {
+    const result = await commandWithWorkerEngramDisabled(
+      launchEvent({ agent: 'claude', command: 'claude --model sonnet', terminalId: 'term-1' }),
+      baseOptions({
+        runExecutable: async (_exe, argv) => {
+          if (argv[1] === 'worker-list') {
+            return workerListOk([
+              { dispatchId: 'd-m', runId: 'r1', taskId: 't1', state: 'starting', agent: 'claude', workspace: WORKSPACE_ID, terminal: null }
+            ])
+          }
+          return taskListOk([{ id: 't1', run_id: 'r1', spec: matchingSpec }], 'r1')
+        }
+      })
+    )
+    assert.equal(result, undefined, `expected main exemption for spec ${JSON.stringify(matchingSpec)}`)
+  }
+})
+
+test('keeps Engram disabled on any lookup doubt, ID mismatch, bad payload, or budget exhaustion', async () => {
+  const expectDisabled = async (
+    label: string,
+    runExecutable: LaunchHookOptions['runExecutable'],
+    now?: LaunchHookOptions['now'],
+    workers: unknown[] = [{ dispatchId: 'd1', state: 'starting', agent: 'codex', workspace: WORKSPACE_ID, terminal: null }]
+  ) => {
+    const result = await commandWithWorkerEngramDisabled(
+      launchEvent({ agent: 'codex', command: 'codex', terminalId: 'term-1' }),
+      baseOptions({
+        ...(now ? { now } : {}),
+        runExecutable: async (exe, argv, cliEnv, signal, timeout) => {
+          if (argv[1] === 'worker-list') return workerListOk(workers)
+          return runExecutable(exe, argv, cliEnv, signal, timeout)
+        }
+      })
+    )
+    assert.equal(result, 'codex -c plugins.engram@engram.enabled=false', `failed doubt case: ${label}`)
+  }
+
+  await expectDisabled('missing dispatchId', async () => assert.fail('should not invoke CLI'), undefined, [
+    { dispatchId: '', state: 'starting', agent: 'codex', workspace: WORKSPACE_ID, terminal: null }
+  ])
+  await expectDisabled('flag-like dispatchId with leading space', async () => assert.fail('should not invoke CLI'), undefined, [
+    { dispatchId: ' --help', state: 'starting', agent: 'codex', workspace: WORKSPACE_ID, terminal: null }
+  ])
+  await expectDisabled('missing dispatchId even with row runId and taskId', async () => assert.fail('should not invoke CLI'), undefined, [
+    { runId: 'r1', taskId: 't1', state: 'starting', agent: 'codex', workspace: WORKSPACE_ID, terminal: null }
+  ])
+  await expectDisabled('row.taskId vs shown taskId mismatch', async (_exe, argv) => {
+    if (argv[1] === 'worker-show') {
+      return { stdout: JSON.stringify({ ok: true, result: { runId: 'r1', taskId: 't-other' } }), stderr: '' }
+    }
+    return assert.fail('should not call task-list on taskId mismatch')
+  }, undefined, [
+    { dispatchId: 'd1', taskId: 't1', state: 'starting', agent: 'codex', workspace: WORKSPACE_ID, terminal: null }
+  ])
+  await expectDisabled('flag-like runId from worker-show', async () => ({
+    stdout: JSON.stringify({ ok: true, result: { runId: ' -r', taskId: 't1' } }), stderr: ''
+  }))
+  await expectDisabled('flag-like taskId from worker-show', async () => ({
+    stdout: JSON.stringify({ ok: true, result: { runId: 'r1', taskId: '--task' } }), stderr: ''
+  }))
+  await expectDisabled('missing taskId/runId from worker-show', async () => ({
+    stdout: JSON.stringify({ ok: true, result: { runId: 'r1' } }), stderr: ''
+  }))
+  await expectDisabled('worker-show error', async () => { throw new Error('show failed') })
+  await expectDisabled('worker-show bad JSON', async () => ({ stdout: 'not-json', stderr: '' }))
+  await expectDisabled('worker-show ok: false', async () => ({ stdout: JSON.stringify({ ok: false }), stderr: '' }))
+
+  await expectDisabled('task-list error', async (_exe, argv) => (
+    argv[1] === 'worker-show'
+      ? { stdout: JSON.stringify({ ok: true, result: { runId: 'r1', taskId: 't1' } }), stderr: '' }
+      : Promise.reject(new Error('task-list failed'))
+  ))
+  await expectDisabled('task-list bad JSON', async (_exe, argv) => (
+    argv[1] === 'worker-show'
+      ? { stdout: JSON.stringify({ ok: true, result: { runId: 'r1', taskId: 't1' } }), stderr: '' }
+      : { stdout: '{bad', stderr: '' }
+  ))
+  await expectDisabled('task-list ok: false', async (_exe, argv) => (
+    argv[1] === 'worker-show'
+      ? { stdout: JSON.stringify({ ok: true, result: { runId: 'r1', taskId: 't1' } }), stderr: '' }
+      : { stdout: JSON.stringify({ ok: false }), stderr: '' }
+  ))
+  await expectDisabled('task-list runId mismatch', async (_exe, argv) => (
+    argv[1] === 'worker-show'
+      ? { stdout: JSON.stringify({ ok: true, result: { runId: 'r1', taskId: 't1' } }), stderr: '' }
+      : taskListOk([{ id: 't1', run_id: 'r1', spec: '# odd-flow: main\n' }], 'r-other')
+  ))
+  await expectDisabled('task not found in task-list', async (_exe, argv) => (
+    argv[1] === 'worker-show'
+      ? { stdout: JSON.stringify({ ok: true, result: { runId: 'r1', taskId: 't1' } }), stderr: '' }
+      : taskListOk([{ id: 't2', run_id: 'r1', spec: '# odd-flow: main\n' }], 'r1')
+  ))
+  await expectDisabled('task.run_id mismatch', async (_exe, argv) => (
+    argv[1] === 'worker-show'
+      ? { stdout: JSON.stringify({ ok: true, result: { runId: 'r1', taskId: 't1' } }), stderr: '' }
+      : taskListOk([{ id: 't1', run_id: 'r-other', spec: '# odd-flow: main\n' }], 'r1')
+  ))
+  await expectDisabled('non-string task spec', async (_exe, argv) => (
+    argv[1] === 'worker-show'
+      ? { stdout: JSON.stringify({ ok: true, result: { runId: 'r1', taskId: 't1' } }), stderr: '' }
+      : taskListOk([{ id: 't1', run_id: 'r1', spec: null }], 'r1')
+  ))
+
+  // Budget exhausted before concise worker-show.
+  let tickShow = 0
+  await expectDisabled(
+    'budget exhausted before worker-show',
+    async () => assert.fail('should not call worker-show after budget exhaustion'),
+    () => [0, 0, 1800][Math.min(tickShow++, 2)]
+  )
+
+  // Budget exhausted before task-list in row.agent present path.
+  let tickTask = 0
+  await expectDisabled(
+    'budget exhausted before task-list',
+    async (_exe, argv) => {
+      if (argv[1] === 'worker-show') {
+        return { stdout: JSON.stringify({ ok: true, result: { runId: 'r1', taskId: 't1' } }), stderr: '' }
+      }
+      return assert.fail('should not call task-list after budget exhaustion')
+    },
+    () => [0, 0, 1000, 1800][Math.min(tickTask++, 3)]
+  )
+
+  // Budget exhausted before task-list in row.agent == null path (and task-list failure stays inside main check).
+  let tickFullTask = 0
+  await expectDisabled(
+    'budget exhausted before task-list in full worker-show path',
+    async (_exe, argv) => {
+      if (argv[1] === 'worker-show') {
+        return workerShowOk({
+          state: 'starting',
+          worktreeId: WORKSPACE_ID,
+          agentTerminalHandle: null,
+          startOptions: { agent: 'codex', mode: { mode: 'terminal' } }
+        }, { runId: 'r1', taskId: 't1' })
+      }
+      return assert.fail('should not call task-list after budget exhaustion')
+    },
+    () => [0, 0, 500, 1800][Math.min(tickFullTask++, 3)],
+    [{ dispatchId: 'd1', state: 'starting', workspace: WORKSPACE_ID, terminal: null }]
+  )
+
+  // Trimmed equal row.taskId and shown taskId still succeed as main session.
+  const trimmedMatch = await commandWithWorkerEngramDisabled(
+    launchEvent({ agent: 'codex', command: 'codex', terminalId: 'term-1' }),
+    baseOptions({
+      runExecutable: async (_exe, argv) => {
+        if (argv[1] === 'worker-list') {
+          return workerListOk([
+            { dispatchId: 'd1', taskId: '  t1 ', state: 'starting', agent: 'codex', workspace: WORKSPACE_ID, terminal: null }
+          ])
+        }
+        if (argv[1] === 'worker-show') {
+          return { stdout: JSON.stringify({ ok: true, result: { runId: 'r1', taskId: 't1' } }), stderr: '' }
+        }
+        return taskListOk([{ id: ' t1 ', run_id: 'r1', spec: '# odd-flow: main\n' }], 'r1')
+      }
+    })
+  )
+  assert.equal(trimmedMatch, undefined)
+})
+
+test('handles multiple starting rows: terminal-null main continues to worker and shares task-list cache, while exact-terminal main returns immediately', async () => {
+  // terminal: null main row followed by worker row in the same Run caches task-list per runId and disables Engram.
+  const taskListCalls: string[] = []
+  const nullMainThenWorker = await commandWithWorkerEngramDisabled(
+    launchEvent({ agent: 'codex', command: 'codex', terminalId: 'term-1' }),
+    baseOptions({
+      runExecutable: async (_exe, argv) => {
+        if (argv[1] === 'worker-list') {
+          return workerListOk([
+            { dispatchId: 'd-main', runId: 'run-shared', taskId: 't-main', state: 'starting', agent: 'codex', workspace: WORKSPACE_ID, terminal: null },
+            { dispatchId: 'd-work', runId: 'run-shared', taskId: 't-work', state: 'starting', agent: 'codex', workspace: WORKSPACE_ID, terminal: null }
+          ])
+        }
+        taskListCalls.push(argv[5])
+        return taskListOk([
+          { id: 't-main', run_id: 'run-shared', spec: '# odd-flow: main\n' },
+          { id: 't-work', run_id: 'run-shared', spec: '# Role: write\n' }
+        ], 'run-shared')
+      }
+    })
+  )
+  assert.equal(nullMainThenWorker, 'codex -c plugins.engram@engram.enabled=false')
+  assert.deepEqual(taskListCalls, ['run-shared'])
+
+  // Exact-terminal main row (via row.terminal) returns undefined without inspecting subsequent terminal: null worker row.
+  const seenDispatches: string[] = []
+  const exactRowMain = await commandWithWorkerEngramDisabled(
+    launchEvent({ agent: 'claude', command: 'claude --model sonnet', terminalId: 'term-main' }),
+    baseOptions({
+      runExecutable: async (_exe, argv) => {
+        if (argv[1] === 'worker-list') {
+          return workerListOk([
+            { dispatchId: 'd-exact', state: 'starting', agent: 'claude', workspace: WORKSPACE_ID, terminal: 'term-main' },
+            { dispatchId: 'd-later-worker', state: 'starting', agent: 'claude', workspace: WORKSPACE_ID, terminal: null }
+          ])
+        }
+        if (argv[1] === 'worker-show') {
+          seenDispatches.push(argv[5])
+          return { stdout: JSON.stringify({ ok: true, result: { runId: 'run-exact', taskId: 't-exact' } }), stderr: '' }
+        }
+        return taskListOk([{ id: 't-exact', run_id: 'run-exact', spec: '# odd-flow: main\n' }], 'run-exact')
+      }
+    })
+  )
+  assert.equal(exactRowMain, undefined)
+  assert.deepEqual(seenDispatches, ['d-exact'])
+
+  // Exact-terminal main row via worker.agentTerminalHandle when row.agent is null returns undefined immediately.
+  const seenFullDispatches: string[] = []
+  const exactHandleMain = await commandWithWorkerEngramDisabled(
+    launchEvent({ agent: 'claude', command: 'claude --model sonnet', terminalId: 'term-main' }),
+    baseOptions({
+      runExecutable: async (_exe, argv) => {
+        if (argv[1] === 'worker-list') {
+          return workerListOk([
+            { dispatchId: 'd-exact-full', state: 'starting', workspace: WORKSPACE_ID, terminal: null },
+            { dispatchId: 'd-later-worker', state: 'starting', agent: 'claude', workspace: WORKSPACE_ID, terminal: null }
+          ])
+        }
+        if (argv[1] === 'worker-show') {
+          seenFullDispatches.push(argv[5])
+          return workerShowOk({
+            state: 'starting',
+            worktreeId: WORKSPACE_ID,
+            agentTerminalHandle: 'term-main',
+            startOptions: { agent: 'claude', mode: { mode: 'terminal' } }
+          }, { runId: 'run-exact-full', taskId: 't-exact-full' })
+        }
+        return taskListOk([{ id: 't-exact-full', run_id: 'run-exact-full', spec: '# odd-flow: main\n' }], 'run-exact-full')
+      }
+    })
+  )
+  assert.equal(exactHandleMain, undefined)
+  assert.deepEqual(seenFullDispatches, ['d-exact-full'])
 })
