@@ -11,6 +11,7 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Added
 
+- `skills/odd-flow/scripts/profile.py discover` reads each agent's models and efforts from `orca agent models` when Orca provides them, skipping aliases of listed models, querying the agents together within 30 seconds in total. Models with unknown efforts are listed without efforts, Antigravity models offer only `low`, `medium` and `high` because `worker-start` refuses `xhigh`, and agents Orca cannot list keep the Codex cache and the built-in Claude list (#297).
 - The verify role may start the project's own dev or preview server from its probe copy when a check needs a running app: loopback only, on a free port, listed in the report and stopped before it ends. `docs/permission-prompts.md` describes the Antigravity prompt for a local server the session did not start (#272).
 - `skills/odd-flow/scripts/verify_delta.py` lists the commits and paths on `HEAD` that no verified candidate covers, so the close names them as unverified (#267).
 - `skills/odd-flow/scripts/spec.py build --worker-token` issues a one-use worker token and writes its `odd-flow-worker:` marker after the `# Role:` line. On POSIX only the owner can read that spec, and a failed build leaves neither a spec nor a token record.

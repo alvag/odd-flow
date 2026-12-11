@@ -21,7 +21,20 @@ same() { # name, file, expected sha
 }
 
 mkdir -p "$T/bin" "$T/codex"
-printf '#!/bin/sh\nprintf %%s %s\n' "'{\"ok\":true,\"result\":{\"agents\":[{\"id\":\"claude\"},{\"id\":\"codex\"},{\"id\":\"pi\"}]}}'" >"$T/bin/orca"
+cat >"$T/bin/orca" <<'SH'
+#!/bin/sh
+if [ "$1 $2" = "agent models" ] && [ -n "${ORCA_FAKE_MODELS:-}" ]; then
+  if [ -f "$ORCA_FAKE_MODELS/$4.json" ]; then
+    [ -f "$ORCA_FAKE_MODELS/$4.sleep" ] && exec sleep "$(cat "$ORCA_FAKE_MODELS/$4.sleep")"
+    cat "$ORCA_FAKE_MODELS/$4.json"
+    [ -f "$ORCA_FAKE_MODELS/$4.rc" ] && exit "$(cat "$ORCA_FAKE_MODELS/$4.rc")"
+    exit 0
+  fi
+fi
+list=
+for a in $(echo "${ORCA_FAKE_AGENTS:-claude,codex,pi}" | tr , ' '); do list="$list${list:+,}{\"id\":\"$a\"}"; done
+printf '%s' "{\"ok\":true,\"result\":{\"agents\":[$list]}}"
+SH
 chmod +x "$T/bin/orca"
 orca_cli=orca
 if [[ "$(python3 -I -c 'import sys; print(sys.platform)')" == win32 ]]; then
@@ -44,6 +57,56 @@ expect "discover: Orca unavailable is reported, not fatal" '"orca_error"' "$out"
 
 out=$(run python3 -I "$P" discover); ec=$?
 expect "discover: text mode names each agent" "codex: gpt-a (low, high) [verified: codex models cache]" "$out" 0 $ec
+
+# discover: models from `orca agent models`
+mkdir -p "$T/m/listed" "$T/m/fail" "$T/m/badjson" "$T/m/empty" "$T/m/hang"
+printf '%s' '{"ok":true,"result":{"agent":"claude","origin":"probe","models":[{"id":"claude-opus-5-5","resolvedModel":"claude-opus-5-5","isDefault":true,"efforts":[{"value":"low"},{"value":"high"}]},{"id":"claude-haiku-4-5-20251001","resolvedModel":"claude-haiku-4-5-20251001","effortsKnown":false,"efforts":[{"value":"low"}]},{"id":"opus","resolvedModel":"claude-opus-5-5","efforts":[{"value":"low"},{"value":"high"}]},{"id":"best","resolvedModel":"claude-unlisted-9","efforts":[{"value":"low"}]}]}}' >"$T/m/listed/claude.json"
+printf '%s' '{"ok":true,"result":{"agent":"codex","origin":"probe","models":[{"id":"gpt-orca","efforts":[{"value":"medium"},{"value":"high"}]}]}}' >"$T/m/listed/codex.json"
+printf '%s' '{"ok":true,"result":{"agent":"antigravity","origin":"probe","models":[{"id":"gem-a","efforts":[{"value":"low"},{"value":"medium"},{"value":"high"},{"value":"xhigh"}]}]}}' >"$T/m/listed/antigravity.json"
+for agent in claude codex; do
+  printf 1 >"$T/m/fail/$agent.rc"; printf '%s' '{"ok":true,"result":{"models":[{"id":"x","efforts":[]}]}}' >"$T/m/fail/$agent.json"
+  printf '%s' 'not json' >"$T/m/badjson/$agent.json"
+  printf '%s' '{"ok":true,"result":{"agent":"x","origin":"unknown"}}' >"$T/m/empty/$agent.json"
+done
+printf '%s' '{"ok":true,"result":{"models":[]}}' >"$T/m/empty/claude.json"
+
+out=$(run ORCA_FAKE_AGENTS=claude,codex,antigravity,pi ORCA_FAKE_MODELS="$T/m/listed" python3 -I "$P" discover --json); ec=$?
+expect "discover: claude models come from Orca without aliases of listed models" '"id": "claude", "models": [{"id": "claude-opus-5-5", "efforts": ["low", "high"]}, {"id": "claude-haiku-4-5-20251001", "efforts": []}, {"id": "best", "efforts": ["low"]}], "verified": true, "source": "orca agent models"}' "$out" 0 $ec
+refute "discover: an alias of a listed model is dropped" '"id": "opus"' "$out"
+expect "discover: codex models come from Orca, not the cache" '"id": "codex", "models": [{"id": "gpt-orca", "efforts": ["medium", "high"]}], "verified": true, "source": "orca agent models"}' "$out" 0 $ec
+refute "discover: the codex cache is not used when Orca lists models" "gpt-a" "$out"
+expect "discover: antigravity efforts exclude xhigh" '"id": "antigravity", "models": [{"id": "gem-a", "efforts": ["low", "medium", "high"]}], "verified": true' "$out" 0 $ec
+expect "discover: agents Orca lists nothing for keep their old shape" '"id": "pi", "models": [], "verified": null, "source": null' "$out" 0 $ec
+
+out=$(run ORCA_FAKE_MODELS="$T/m/listed" python3 -I "$P" discover); ec=$?
+expect "discover: text mode names the Orca source" "codex: gpt-orca (medium, high) [verified: orca agent models]" "$out" 0 $ec
+expect "discover: text mode lists a model without efforts by id" "claude-haiku-4-5-20251001," "$out" 0 $ec
+
+for scenario in fail badjson empty; do
+  out=$(run ORCA_FAKE_MODELS="$T/m/$scenario" python3 -I "$P" discover --json); ec=$?
+  expect "discover: $scenario falls back to the codex cache" '"id": "codex", "models": [{"id": "gpt-a", "efforts": ["low", "high"]}], "verified": true, "source": "codex models cache"}' "$out" 0 $ec
+  expect "discover: $scenario falls back to the built-in claude list" '"id": "claude", "models": [{"id": "claude-opus-5-5", "efforts": ["low", "medium", "high", "xhigh", "max"]}' "$out" 0 $ec
+  expect "discover: $scenario marks the claude list unverified" '"verified": false, "source": "built-in list"' "$out" 0 $ec
+done
+
+cat >"$T/timing.py" <<'PY'
+import json, runpy, sys, time
+
+ns = runpy.run_path(sys.argv[1])
+ns["discover"].__globals__["ORCA_MODELS_TIMEOUT_SECS"] = int(sys.argv[2])
+start = time.monotonic()
+result = ns["discover"]()
+print(json.dumps({"elapsed": round(time.monotonic() - start, 1), "agents": result["agents"]}))
+PY
+for agent in claude antigravity pi; do printf 20 >"$T/m/hang/$agent.sleep"; printf '%s' '{}' >"$T/m/hang/$agent.json"; done
+cp "$T/m/listed/codex.json" "$T/m/hang/codex.json"
+out=$(run ORCA_FAKE_AGENTS=claude,codex,antigravity,pi ORCA_FAKE_MODELS="$T/m/hang" python3 -I "$T/timing.py" "$P" 5); ec=$?
+elapsed=$(printf '%s' "$out" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["elapsed"] < 12)')
+expect "discover: queries run together under one limit" "True" "$elapsed" 0 $?
+expect "discover: an agent that answers keeps its Orca models while others hang" '"id": "codex", "models": [{"id": "gpt-orca", "efforts": ["medium", "high"]}], "verified": true, "source": "orca agent models"}' "$out" 0 $ec
+expect "discover: a timed out claude query falls back to the built-in list" '"verified": false, "source": "built-in list"' "$out" 0 $ec
+expect "discover: timed out antigravity and pi appear without models" '"id": "antigravity", "models": [], "verified": null, "source": null}, {"id": "pi", "models": [], "verified": null, "source": null}' "$out" 0 $ec
+expect "discover: agents keep their order" "claude codex antigravity pi" "$(printf '%s' "$out" | python3 -I -c 'import json, sys; print(" ".join(a["id"] for a in json.load(sys.stdin)["agents"]))')" 0 0
 
 # save: dry run, write, refuse overwrite, validation
 printf '%s' '{"explore": {"agent": "codex", "model": "gpt-a", "effort": "low"}}' >"$T/roles.json"
