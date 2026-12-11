@@ -24,6 +24,7 @@ ORCA_VERSION = re.compile(
     r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
 )
 OUTPUT_SPACE = re.compile(r"[\s\x00-\x1f\x7f-\x9f]+")
+HUMAN_OUTPUT_SPACE = re.compile(r"(?:[^\S ]|[\x00-\x1f\x7f-\x9f])+")
 HOOKS_MIN_VERSION = (0, 4, 0)
 PLUGIN_LIST_TIMEOUT_SECS = 30
 CLI_PROBE_TIMEOUT_SECS = 5
@@ -217,7 +218,7 @@ def compare_install(runtime, path, version, root, hashes):
 
 def sanitize_human_output(value):
     value = "".join(char for char in value if unicodedata.category(char) != "Cf")
-    return OUTPUT_SPACE.sub(" ", value).strip()
+    return HUMAN_OUTPUT_SPACE.sub(" ", value).strip()
 
 
 def powershell_quoted_path(path):
@@ -384,26 +385,50 @@ def check_herdr_app():
         return {"status": "unreadable", "reason": "cannot probe herdr-app"}
 
 
+def t3_link_command(plugin):
+    install = Path.home() / ANTIGRAVITY_PLUGIN
+    if os.name == "nt":
+        # Directory junctions link without admin privileges on Windows, where Git Bash ln -s copies.
+        return (
+            f"New-Item -ItemType Directory -Force -Path {powershell_quoted_path(plugin.parent)} | Out-Null; "
+            f"New-Item -ItemType Junction -Path {powershell_quoted_path(plugin)} "
+            f"-Target {powershell_quoted_path(install)}"
+        )
+    mkdir = shlex.join(["mkdir", "-p", str(plugin.parent)])
+    link = shlex.join(["ln", "-s", str(install), str(plugin)])
+    return f"{mkdir} && {link}"
+
+
+def is_t3_link(path):
+    if os.path.islink(path):
+        return True
+    isjunction = getattr(os.path, "isjunction", None)
+    if isjunction is not None:
+        return isjunction(path)
+    if os.name == "nt":
+        return getattr(os.lstat(path), "st_reparse_tag", 0) == getattr(
+            stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003
+        )
+    return False
+
+
+def same_path(left, right):
+    try:
+        return os.path.samefile(left, right)
+    except OSError:
+        return False
+
+
 def t3_antigravity_profile(profile):
     """Return the odd-flow link state of one T3 Code Antigravity profile."""
     plugin = profile / "config/plugins/odd-flow"
     row = {"path": str(plugin)}
     if not os.path.lexists(plugin):
-        install = Path.home() / ANTIGRAVITY_PLUGIN
-        if os.name == "nt":
-            # Directory junctions link without admin privileges on Windows, where Git Bash ln -s copies.
-            command = (
-                f"New-Item -ItemType Directory -Force -Path {powershell_quoted_path(plugin.parent)} | Out-Null; "
-                f"New-Item -ItemType Junction -Path {powershell_quoted_path(plugin)} "
-                f"-Target {powershell_quoted_path(install)}"
-            )
-        else:
-            mkdir = shlex.join(["mkdir", "-p", str(plugin.parent)])
-            link = shlex.join(["ln", "-s", str(install), str(plugin)])
-            command = f"{mkdir} && {link}"
-        return {**row, "status": "missing", "command": command}
+        return {**row, "status": "missing", "command": t3_link_command(plugin)}
     if not plugin.exists():
         return {**row, "status": "broken", "reason": "dangling link"}
+    if not is_t3_link(plugin) and not same_path(plugin, Path.home() / ANTIGRAVITY_PLUGIN):
+        return {**row, "status": "broken", "reason": "not a link", "command": t3_link_command(plugin)}
     if not (plugin / "hooks.json").is_file():
         return {**row, "status": "broken", "reason": "no hooks.json"}
     return {**row, "status": "linked"}
@@ -419,12 +444,18 @@ def check_t3_antigravity(warnings):
         # Host diagnostics must not prevent the install report or change its exit code.
         return {"status": "unreadable", "reason": "cannot read T3 Code profiles"}
     for row in rows:
+        action = "run in PowerShell" if os.name == "nt" else "run"
         if row["status"] == "missing":
-            action = "run in PowerShell" if os.name == "nt" else "run"
             warnings.append(f"{T3_LABEL}: odd-flow is not linked, so its hooks and skill do not load there; "
                             f'{action}: {row["command"]}')
         elif row["status"] == "broken":
-            warnings.append(f'{T3_LABEL}: odd-flow link is broken ({row["reason"]}) [{row["path"]}]')
+            warning = f'{T3_LABEL}: odd-flow link is broken ({row["reason"]}) [{row["path"]}]'
+            if "command" in row:
+                warning += (
+                    f'; remove that copy or move it out of config/plugins first, '
+                    f'then {action}: {row["command"]}'
+                )
+            warnings.append(warning)
     return rows
 
 

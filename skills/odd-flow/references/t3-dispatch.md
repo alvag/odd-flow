@@ -53,13 +53,7 @@ Run `task_cancel` with the current `taskId`. Check a stopped writer's partial ed
 
 T3 Code runs Antigravity on a private profile that isolates plugins. Without odd-flow linked there, a worker still works, since its spec carries the role rules, but has no hooks; an Antigravity coordinator has no odd-flow at all.
 
-`/odd-flow check` reports each profile (`~/.t3/userdata/providers/antigravity/<id>`) and prints the exact command for a missing link. With odd-flow installed for Antigravity:
-
-```sh
-mkdir -p "<profile-dir>/config/plugins" && ln -s ~/.gemini/config/plugins/odd-flow "<profile-dir>/config/plugins/odd-flow"
-```
-
-The link is outside the workspace: only the person decides to create it.
+With odd-flow installed for Antigravity, `/odd-flow check` inspects each profile (`~/.t3/userdata/providers/antigravity/<id>`) and prints the link command when a link is missing or a copy is found. Links live outside the workspace: only the person creates one or removes a copy.
 
 ## Limits
 
