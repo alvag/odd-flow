@@ -24,7 +24,6 @@ mkdir -p "$T/bin" "$T/codex"
 cat >"$T/bin/orca" <<'SH'
 #!/bin/sh
 if [ "$1 $2" = "agent models" ] && [ -n "${ORCA_FAKE_MODELS:-}" ]; then
-  [ -n "${ORCA_FAKE_LOG:-}" ] && echo "$4" >>"$ORCA_FAKE_LOG"
   if [ -f "$ORCA_FAKE_MODELS/$4.json" ]; then
     [ -f "$ORCA_FAKE_MODELS/$4.sleep" ] && exec sleep "$(cat "$ORCA_FAKE_MODELS/$4.sleep")"
     cat "$ORCA_FAKE_MODELS/$4.json"
@@ -60,7 +59,7 @@ out=$(run python3 -I "$P" discover); ec=$?
 expect "discover: text mode names each agent" "codex: gpt-a (low, high) [verified: codex models cache]" "$out" 0 $ec
 
 # discover: models from `orca agent models`
-mkdir -p "$T/m/listed" "$T/m/fail" "$T/m/badjson" "$T/m/empty" "$T/m/hang" "$T/m/budget"
+mkdir -p "$T/m/listed" "$T/m/fail" "$T/m/badjson" "$T/m/empty" "$T/m/hang"
 printf '%s' '{"ok":true,"result":{"agent":"claude","origin":"probe","models":[{"id":"claude-opus-5-5","resolvedModel":"claude-opus-5-5","isDefault":true,"efforts":[{"value":"low"},{"value":"high"}]},{"id":"claude-haiku-4-5-20251001","resolvedModel":"claude-haiku-4-5-20251001","effortsKnown":false,"efforts":[{"value":"low"}]},{"id":"opus","resolvedModel":"claude-opus-5-5","efforts":[{"value":"low"},{"value":"high"}]},{"id":"best","resolvedModel":"claude-unlisted-9","efforts":[{"value":"low"}]}]}}' >"$T/m/listed/claude.json"
 printf '%s' '{"ok":true,"result":{"agent":"codex","origin":"probe","models":[{"id":"gpt-orca","efforts":[{"value":"medium"},{"value":"high"}]}]}}' >"$T/m/listed/codex.json"
 printf '%s' '{"ok":true,"result":{"agent":"antigravity","origin":"probe","models":[{"id":"gem-a","efforts":[{"value":"low"},{"value":"medium"},{"value":"high"},{"value":"xhigh"}]}]}}' >"$T/m/listed/antigravity.json"
@@ -90,31 +89,24 @@ for scenario in fail badjson empty; do
   expect "discover: $scenario marks the claude list unverified" '"verified": false, "source": "built-in list"' "$out" 0 $ec
 done
 
-printf 20 >"$T/m/hang/claude.sleep"; printf '%s' '{}' >"$T/m/hang/claude.json"
 cat >"$T/timing.py" <<'PY'
 import json, runpy, sys, time
 
 ns = runpy.run_path(sys.argv[1])
-scope = ns["discover"].__globals__
-scope["ORCA_MODELS_TIMEOUT_SECS"] = int(sys.argv[2])
-scope["ORCA_MODELS_BUDGET_SECS"] = int(sys.argv[3])
+ns["discover"].__globals__["ORCA_MODELS_TIMEOUT_SECS"] = int(sys.argv[2])
 start = time.monotonic()
 result = ns["discover"]()
 print(json.dumps({"elapsed": round(time.monotonic() - start, 1), "agents": result["agents"]}))
 PY
-out=$(run ORCA_FAKE_MODELS="$T/m/hang" python3 -I "$T/timing.py" "$P" 1 30); ec=$?
-expect "discover: a timed out query falls back to the built-in claude list" '"source": "built-in list"' "$out" 0 $ec
-elapsed=$(printf '%s' "$out" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["elapsed"] < 10)')
-expect "discover: a timed out query does not wait for the command" "True" "$elapsed" 0 $?
-
-for agent in claude codex antigravity pi; do printf 20 >"$T/m/budget/$agent.sleep"; printf '%s' '{}' >"$T/m/budget/$agent.json"; done
-: >"$T/queries.log"
-out=$(run ORCA_FAKE_AGENTS=claude,codex,antigravity,pi ORCA_FAKE_MODELS="$T/m/budget" ORCA_FAKE_LOG="$T/queries.log" python3 -I "$T/timing.py" "$P" 4 6); ec=$?
-elapsed=$(printf '%s' "$out" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["elapsed"] < 10)')
-expect "discover: slow queries stop at the shared budget" "True" "$elapsed" 0 $?
-expect "discover: every agent still appears after the budget runs out" '"id": "pi"' "$out" 0 $ec
-expect "discover: codex still falls back to its cache after the budget runs out" '"source": "codex models cache"' "$out" 0 $ec
-expect "discover: agents are queried in order until the deadline" "claude codex" "$(tr '\n' ' ' <"$T/queries.log" | sed 's/ $//')" 0 0
+for agent in claude antigravity pi; do printf 20 >"$T/m/hang/$agent.sleep"; printf '%s' '{}' >"$T/m/hang/$agent.json"; done
+cp "$T/m/listed/codex.json" "$T/m/hang/codex.json"
+out=$(run ORCA_FAKE_AGENTS=claude,codex,antigravity,pi ORCA_FAKE_MODELS="$T/m/hang" python3 -I "$T/timing.py" "$P" 5); ec=$?
+elapsed=$(printf '%s' "$out" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["elapsed"] < 12)')
+expect "discover: queries run together under one limit" "True" "$elapsed" 0 $?
+expect "discover: an agent that answers keeps its Orca models while others hang" '"id": "codex", "models": [{"id": "gpt-orca", "efforts": ["medium", "high"]}], "verified": true, "source": "orca agent models"}' "$out" 0 $ec
+expect "discover: a timed out claude query falls back to the built-in list" '"verified": false, "source": "built-in list"' "$out" 0 $ec
+expect "discover: timed out antigravity and pi appear without models" '"id": "antigravity", "models": [], "verified": null, "source": null}, {"id": "pi", "models": [], "verified": null, "source": null}' "$out" 0 $ec
+expect "discover: agents keep their order" "claude codex antigravity pi" "$(printf '%s' "$out" | python3 -I -c 'import json, sys; print(" ".join(a["id"] for a in json.load(sys.stdin)["agents"]))')" 0 0
 
 # save: dry run, write, refuse overwrite, validation
 printf '%s' '{"explore": {"agent": "codex", "model": "gpt-a", "effort": "low"}}' >"$T/roles.json"

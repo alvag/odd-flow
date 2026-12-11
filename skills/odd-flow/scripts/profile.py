@@ -12,6 +12,7 @@ beside `profiles` because a profile's keys are roles only.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, nullcontext
 import difflib
 import errno
@@ -41,8 +42,7 @@ CLAUDE_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # Orca lists xhigh for some Antigravity models, but worker-start refuses it.
 ANTIGRAVITY_EFFORTS = ("low", "medium", "high")
-ORCA_MODELS_TIMEOUT_SECS = 15
-ORCA_MODELS_BUDGET_SECS = 30
+ORCA_MODELS_TIMEOUT_SECS = 30
 ORCA_HANDLE_RE = re.compile(r"[A-Za-z0-9_:.-]{1,200}")
 HC_TERMINAL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$")
 T3_THREAD_RE = re.compile(r"[A-Za-z0-9_:.%-]{1,200}")
@@ -827,13 +827,13 @@ def codex_models():
     return result
 
 
-def orca_models(agent, timeout):
+def orca_models(agent):
     """Models Orca lists for an agent as {"id", "efforts"} dicts, or None when it gives no usable list."""
     argv = [os.environ.get("ORCA_CLI_COMMAND", "orca"), "agent", "models", "--agent", agent, "--json"]
     try:
         # A file, not a pipe: after a timeout kill, Windows run() reads pipes to EOF, so a surviving descendant would stall it.
         with tempfile.TemporaryFile() as out:
-            subprocess.run(argv, stdout=out, stderr=subprocess.DEVNULL, timeout=timeout, check=True)
+            subprocess.run(argv, stdout=out, stderr=subprocess.DEVNULL, timeout=ORCA_MODELS_TIMEOUT_SECS, check=True)
             out.seek(0)
             data = json.loads(out.read().decode("utf-8"))
     except (OSError, subprocess.SubprocessError, ValueError):
@@ -863,7 +863,7 @@ def orca_models(agent, timeout):
 def discover():
     """Agents Orca can launch and the models each one is known to accept.
 
-    Models come from `orca agent models` when it lists some, within a shared time budget;
+    Models come from `orca agent models` when it lists some, all queried together within one time limit;
     otherwise from Codex's models cache or the built-in Claude list. `verified` is true when
     the models come from Orca or the agent's own data, false for the built-in Claude list,
     and null when there is no source at all.
@@ -874,11 +874,10 @@ def discover():
     except ProfileError as exc:
         result["orca_error"] = str(exc)
         agents = []
-    deadline = time.monotonic() + ORCA_MODELS_BUDGET_SECS
-    for agent in agents:
+    with ThreadPoolExecutor(max_workers=len(agents) or 1) as pool:
+        listings = pool.map(orca_models, agents)
+    for agent, listed in zip(agents, listings):
         entry = {"id": agent, "models": [], "verified": None, "source": None}
-        remaining = deadline - time.monotonic()
-        listed = orca_models(agent, min(ORCA_MODELS_TIMEOUT_SECS, remaining)) if remaining > 0 else None
         if listed is not None:
             entry.update(models=listed, verified=True, source="orca agent models")
         elif agent == "codex":
