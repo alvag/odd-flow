@@ -133,7 +133,7 @@ The optional [ODD Flow Orca plugin](orca-plugin/README.md) shows and switches th
 
 Install odd-flow for each agent as above and run `/odd-flow` in a T3 Code thread. When neither Orca nor `hc` is active, `profile.py` detects the thread from `T3CODE_THREAD_ID`. A role whose profile agent is Claude, Codex or Antigravity, and not the session's agent, then runs through T3 Code's `delegate_task` as a child thread with the profile's model and effort. Other roles stay native subagents. Children share the parent's checkout, and you answer their permission prompts in their own threads. See the [T3 Code dispatch reference](skills/odd-flow/references/t3-dispatch.md) and the versions checked in [Compatibility](docs/compatibility.md).
 
-T3 Code runs Antigravity on private profiles in `~/.t3/userdata/providers/antigravity/`, which do not load your installed plugins. Without odd-flow linked there, an Antigravity worker has no odd-flow hooks and an Antigravity coordinator has no odd-flow at all. After [installing odd-flow for Antigravity](#install-antigravity), run `/odd-flow check`: it prints the command that links each profile. odd-flow never creates the link itself.
+T3 Code runs Antigravity on private profiles in `~/.t3/userdata/providers/antigravity/`, which do not load your installed plugins. Without odd-flow linked there, an Antigravity worker has no odd-flow hooks and an Antigravity coordinator has no odd-flow at all. After [installing odd-flow for Antigravity](#install-antigravity), run `/odd-flow check`: it prints the command that links each profile (on Windows, a PowerShell directory junction command that needs no administrator privileges). odd-flow never creates the link itself.
 
 ## Start odd-flow from another agent
 
