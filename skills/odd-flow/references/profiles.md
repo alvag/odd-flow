@@ -76,7 +76,7 @@ In Claude Code the plugin skill is invoked as `/odd-flow:odd-flow <command>`; if
 
 ## Creating a profile
 
-1. Run `profile.py discover --json`. Use only reported agents and models; flag `verified: false` models as suggestions. Agents without listed models use their own configured model (omit `model`/`effort`).
+1. Run `profile.py discover --json`. Use only reported agents and models; flag `verified: false` models as suggestions. Agents without listed models use their own configured model (omit `model`/`effort`). For a model whose `efforts` is empty, omit `effort`.
 2. Ask one question per role in order (`explore`, `write`, `verify`, `review`, `refute`), listing discovered agent/model/effort options with one recommended: `explore` fast/low-cost (low/medium effort); `write` capable mid-cost (medium); `verify`, `review`, `refute` strongest (high). Prefer a `verify` agent that differs from `write`, so the verifier is independent. Offer `advise`, `review-<lens>`, and `review-second` only if asked; recommend `review-second` on a different agent or model than `review`.
 3. Never write a model the discovery did not list without saying it is unverified. Before saving, show the accepted roles in one table.
 4. Write the accepted roles with the file tool to a scratch file outside the worktree, as a JSON object of role -> `{ "agent", "model", "effort" }`.

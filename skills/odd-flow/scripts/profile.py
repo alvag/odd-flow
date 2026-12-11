@@ -36,9 +36,13 @@ MODES = ("organic", "full-delegation")
 DEFAULT_MODE = "organic"
 MODE_ENV = "ODD_ORCHESTRATOR_MODE"
 WORKFLOW_FIELDS = ("orchestratorMode",)
-# Claude Code exposes no model list; these ids are suggestions, reported as unverified.
+# Claude Code exposes no model list; when Orca lists none either, these ids are suggestions, reported as unverified.
 CLAUDE_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+# Orca lists xhigh for some Antigravity models, but worker-start refuses it.
+ANTIGRAVITY_EFFORTS = ("low", "medium", "high")
+ORCA_MODELS_TIMEOUT_SECS = 15
+ORCA_MODELS_BUDGET_SECS = 30
 ORCA_HANDLE_RE = re.compile(r"[A-Za-z0-9_:.-]{1,200}")
 HC_TERMINAL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$")
 T3_THREAD_RE = re.compile(r"[A-Za-z0-9_:.%-]{1,200}")
@@ -823,11 +827,46 @@ def codex_models():
     return result
 
 
+def orca_models(agent, timeout):
+    """Models Orca lists for an agent as {"id", "efforts"} dicts, or None when it gives no usable list."""
+    argv = [os.environ.get("ORCA_CLI_COMMAND", "orca"), "agent", "models", "--agent", agent, "--json"]
+    try:
+        # A file, not a pipe: after a timeout kill, Windows run() reads pipes to EOF, so a surviving descendant would stall it.
+        with tempfile.TemporaryFile() as out:
+            subprocess.run(argv, stdout=out, stderr=subprocess.DEVNULL, timeout=timeout, check=True)
+            out.seek(0)
+            data = json.loads(out.read().decode("utf-8"))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    result = data.get("result") if isinstance(data, dict) else None
+    entries = result.get("models") if isinstance(result, dict) else None
+    if not isinstance(entries, list):
+        return None
+    entries = [entry for entry in entries if isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"]]
+    listed = {entry["id"] for entry in entries}
+    models = []
+    for entry in entries:
+        target = entry.get("resolvedModel")
+        if isinstance(target, str) and target != entry["id"] and target in listed:
+            continue
+        levels = entry.get("efforts")
+        efforts = [level["value"] for level in levels if isinstance(level, dict)
+                   and isinstance(level.get("value"), str) and level["value"]] if isinstance(levels, list) else []
+        if entry.get("effortsKnown") is False:
+            efforts = []
+        if agent == "antigravity":
+            efforts = [effort for effort in efforts if effort in ANTIGRAVITY_EFFORTS]
+        models.append({"id": entry["id"], "efforts": efforts})
+    return models or None
+
+
 def discover():
     """Agents Orca can launch and the models each one is known to accept.
 
-    `verified` is true when the models come from the agent's own data, false for the
-    built-in Claude list, and null when there is no source at all.
+    Models come from `orca agent models` when it lists some, within a shared time budget;
+    otherwise from Codex's models cache or the built-in Claude list. `verified` is true when
+    the models come from Orca or the agent's own data, false for the built-in Claude list,
+    and null when there is no source at all.
     """
     result = {"agents": []}
     try:
@@ -835,9 +874,14 @@ def discover():
     except ProfileError as exc:
         result["orca_error"] = str(exc)
         agents = []
+    deadline = time.monotonic() + ORCA_MODELS_BUDGET_SECS
     for agent in agents:
         entry = {"id": agent, "models": [], "verified": None, "source": None}
-        if agent == "codex":
+        remaining = deadline - time.monotonic()
+        listed = orca_models(agent, min(ORCA_MODELS_TIMEOUT_SECS, remaining)) if remaining > 0 else None
+        if listed is not None:
+            entry.update(models=listed, verified=True, source="orca agent models")
+        elif agent == "codex":
             models = codex_models()
             if models is not None:
                 entry.update(models=models, verified=True, source="codex models cache")
