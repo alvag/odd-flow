@@ -2964,7 +2964,7 @@ test('dispatched terminal main session shows as a session, toggles, mutates, and
     { dispatchId: 'd-main', taskId: 't-main', runId: 'r-main', terminal: 'term-main', state: 'running', agent: 'claude/sonnet', attention: ['input'] }
   ]
   const taskList: FakeTaskRecord[] = [
-    { id: 't-main', runId: 'r-main', task_title: 'Main session task', spec: `Investigate the panel bug\n${specSecret}\n` }
+    { id: 't-main', runId: 'r-main', task_title: 'Main session task', spec: `# odd-flow: main\nInvestigate the panel bug\n${specSecret}\n` }
   ]
   const calls: string[][] = []
   const fixture = await controlsFixture(() => [mainRow], {
@@ -3049,7 +3049,7 @@ test('dispatched chat main session shows as a session, matches normalized/trunca
       sessionId: 'chat-3',
       state: 'working',
       stateStartedAt: 1000,
-      task: { title: specFallbackSecret }
+      task: { title: '# odd-flow: main' }
     }
   ]
   const dispatchList: FakeDispatchRecord[] = [
@@ -3058,9 +3058,9 @@ test('dispatched chat main session shows as a session, matches normalized/trunca
     { dispatchId: 'd-c3', taskId: 't-c3', runId: 'r-chat', terminal: null, state: 'ready' }
   ]
   const taskList: FakeTaskRecord[] = [
-    { id: 't-c1', runId: 'r-chat', task_title: 'Fix chat main', spec: 'Main chat session prompt' },
-    { id: 't-c2', runId: 'r-chat', task_title: '', display_name: longTitle, spec: 'Another main chat prompt' },
-    { id: 't-c3', runId: 'r-chat', task_title: '', display_name: '', spec: `${specFallbackSecret}\nSecond line secret` }
+    { id: 't-c1', runId: 'r-chat', task_title: 'Fix chat main', spec: '# odd-flow: main\nMain chat session prompt' },
+    { id: 't-c2', runId: 'r-chat', task_title: '', display_name: longTitle, spec: '# odd-flow: main\nAnother main chat prompt' },
+    { id: 't-c3', runId: 'r-chat', task_title: '', display_name: '', spec: `# odd-flow: main\n${specFallbackSecret}\nSecond line secret` }
   ]
   let mode = 'organic'
   const calls: string[][] = []
@@ -3197,7 +3197,7 @@ test('fails closed on permanent and transient lookup failures, respects backoff 
   ]
   const permCalls: string[][] = []
   const permFixture = await controlsFixture(() => permAgents, {
-    runExecutable: createDispatchClassifierCli(() => permDispatches, () => [{ id: 'other-task', runId: 'r-valid', task_title: 'Other', spec: 'Main' }], permCalls)
+    runExecutable: createDispatchClassifierCli(() => permDispatches, () => [{ id: 'other-task', runId: 'r-valid', task_title: 'Other', spec: '# odd-flow: main\nMain' }], permCalls)
   })
   try {
     const first = await permFixture.worker.request('state')
@@ -3242,7 +3242,7 @@ test('fails closed on permanent and transient lookup failures, respects backoff 
         if (runId === 'r-list' && failTaskList) throw new Error('temporary CLI error')
         return cliOk({
           runId,
-          tasks: [{ id: runId === 'r-show' ? 't-show' : 't-list', task_title: 'Main', spec: 'Main session' }]
+          tasks: [{ id: runId === 'r-show' ? 't-show' : 't-list', task_title: 'Main', spec: '# odd-flow: main\nMain session' }]
         })
       }
       return cliOk({ runs: [] })
@@ -3327,7 +3327,7 @@ test('deduplicates concurrent in-flight lookups and isolates caller aborts', asy
       }
       if (argv[1] === 'task-list') {
         taskListCalls++
-        return cliOk({ runId: 'r-conc', tasks: [{ id: 't-conc', task_title: 'Main', spec: 'Main session' }] })
+        return cliOk({ runId: 'r-conc', tasks: [{ id: 't-conc', task_title: 'Main', spec: '# odd-flow: main\nMain session' }] })
       }
       return cliOk({ runs: [] })
     }
@@ -3375,7 +3375,7 @@ test('fails closed on ambiguous same-title live chat rows without poisoning the 
   ]
   let workerState = 'running'
   const tasks: FakeTaskRecord[] = [
-    { id: 't-main', runId: 'r-ambig', task_title: 'Same title', spec: 'Main chat session' },
+    { id: 't-main', runId: 'r-ambig', task_title: 'Same title', spec: '# odd-flow: main\nMain chat session' },
     { id: 't-worker', runId: 'r-ambig', task_title: 'Same title', spec: '# Role: write\nWorker brief' }
   ]
   const getDispatches = (): FakeDispatchRecord[] => [
@@ -3415,7 +3415,7 @@ test('preserves classification after dispatches settle for terminal main session
     task: settled ? null : { title: 'Worker task' }
   })
   const tasks: FakeTaskRecord[] = [
-    { id: 't-tm', runId: 'r-settle', task_title: 'Main task', spec: 'Main terminal prompt' },
+    { id: 't-tm', runId: 'r-settle', task_title: 'Main task', spec: '# odd-flow: main\nMain terminal prompt' },
     { id: 't-tw', runId: 'r-settle', task_title: 'Worker task', spec: '# Role: explore\nExplore prompt' }
   ]
   const getDispatches = (): FakeDispatchRecord[] => [
@@ -3522,7 +3522,7 @@ test('lists a blocked dispatched main session once in dashboards attention when 
             created_by_terminal_handle: 'term-coord',
             run_id: 'r-main',
             result: null,
-            spec: 'Investigate main session issue'
+            spec: '# odd-flow: main\nInvestigate main session issue'
           }]
         })
       }
@@ -3567,7 +3567,7 @@ test('hides a chat whose active dispatch lookup fails while keeping a resolved c
     { dispatchId: 'd-fail', taskId: 't-fail', runId: 'r-fail', terminal: null, state: 'running', showError: new Error('show failed') }
   ]
   const taskList: FakeTaskRecord[] = [
-    { id: 't-main', runId: 'r-chat', task_title: 'Main chat task', spec: 'Main chat prompt' }
+    { id: 't-main', runId: 'r-chat', task_title: 'Main chat task', spec: '# odd-flow: main\nMain chat prompt' }
   ]
   const pythonCommands: string[] = []
   const fixture = await controlsFixture(() => [mainChat, failingChat], {
@@ -3729,8 +3729,8 @@ test('does not mark a task added during an in-flight task-list call as permanent
         return cliOk({
           runId: 'r-race',
           tasks: [
-            { id: 't-1', task_title: 'Main 1', spec: 'Main session 1' },
-            ...(includeSecondTask ? [{ id: 't-2', task_title: 'Main 2', spec: 'Main session 2' }] : [])
+            { id: 't-1', task_title: 'Main 1', spec: '# odd-flow: main\nMain session 1' },
+            ...(includeSecondTask ? [{ id: 't-2', task_title: 'Main 2', spec: '# odd-flow: main\nMain session 2' }] : [])
           ]
         })
       }
@@ -3759,6 +3759,269 @@ test('does not mark a task added during an in-flight task-list call as permanent
     assert.deepEqual(thirdState.agents[1].odd, show)
   } finally {
     releaseFirstTaskList()
+    await fixture.worker.deactivate()
+  }
+})
+
+test('keeps ordinary Orca terminal and chat workers hidden, immutable, and alerting as workers', async () => {
+  const started = '2026-12-10T10:00:00Z'
+  const coordRow: Agent & { stateStartedAt: number } = {
+    terminalId: 'term-coord',
+    title: 'Coordinator',
+    agent: 'codex',
+    sessionId: 'sid-coord',
+    state: 'waiting',
+    stateStartedAt: Date.parse(started)
+  }
+  const termWorker: Agent & { stateStartedAt: number } = {
+    terminalId: 'term-ord',
+    title: 'Ordinary worker',
+    agent: 'claude',
+    sessionId: 'sid-ord-term',
+    state: 'working',
+    stateStartedAt: Date.parse(started),
+    task: { title: 'Ordinary terminal task' }
+  }
+  const chatWorker: Agent & { stateStartedAt: number } = {
+    terminalId: null,
+    title: null,
+    agent: 'codex',
+    sessionId: 'sid-ord-chat',
+    state: 'working',
+    stateStartedAt: Date.parse(started),
+    task: { title: 'Ordinary chat task' }
+  }
+  let agents: (Agent & { stateStartedAt: number })[] = [termWorker, chatWorker]
+  const dispatches: FakeDispatchRecord[] = [
+    { dispatchId: 'd-ord-term', taskId: 't-ord-term', runId: 'r-ord', terminal: 'term-ord', state: 'running', agent: 'claude/sonnet' },
+    { dispatchId: 'd-ord-chat', taskId: 't-ord-chat', runId: 'r-ord', terminal: null, state: 'running', agent: 'codex/gpt' }
+  ]
+  const tasks: FakeTaskRecord[] = [
+    { id: 't-ord-term', runId: 'r-ord', task_title: 'Ordinary terminal task', spec: 'Fix the panel bug without any header' },
+    { id: 't-ord-chat', runId: 'r-ord', task_title: 'Ordinary chat task', spec: 'Investigate chat bug without any header' }
+  ]
+  const pythonCommands: string[] = []
+  const logs: string[] = []
+  const workerOnly = await controlsFixture(() => agents, {
+    capabilities: notificationCapabilities,
+    log: (line) => logs.push(line),
+    runExecutable: async (executable, argv) => {
+      if (argv[0] === 'plugin' && argv[1] === 'list') return cliOk({ plugins: [installed('local.odd-flow-profiles')] })
+      if (argv[0] === 'plugin') return cliOk()
+      if (argv[1] === 'run-list') return cliOk({ runs: [{ id: 'r-ord', objective: 'Ordinary work', coordinator_handle: 'term-coord', created_at: started }] })
+      return createDispatchClassifierCli(() => dispatches, () => tasks, [])(executable, argv, {}, undefined)
+    },
+    run: async (argv, childEnv) => { pythonCommands.push(argv[2]); return fakeRun(argv, childEnv) }
+  })
+  try {
+    const state = await workerOnly.worker.request('state')
+    assert.deepEqual(state.agents.map((row) => row.isWorker), [true, true])
+    assert.deepEqual(state.agents.map((row) => row.odd), [null, null])
+
+    pythonCommands.length = 0
+    for (const row of [termWorker, chatWorker]) {
+      const target = { agent: row.agent as 'claude' | 'codex', sessionId: row.sessionId! }
+      assert.match((await workerOnly.worker.request('use', { ...target, profile: 'test' })).error ?? '', /worker/i)
+      assert.match((await workerOnly.worker.request('sessionMode', { ...target, mode: 'organic' })).error ?? '', /worker/i)
+      assert.match((await workerOnly.worker.request('clear', target)).error ?? '', /worker/i)
+    }
+    assert.equal(await workerOnly.worker.command(toggleCommand), 'Opened the ODD Flow panel.')
+    assert.deepEqual(pythonCommands, [])
+    assert.ok(logs.some((line) => line.includes('zero coordinators')))
+
+    // With a coordinator present, an ordinary Orca terminal worker raises blocked alerts and Needs you attention.
+    agents = [coordRow, termWorker]
+    await workerOnly.tick()
+    termWorker.state = 'blocked'
+    termWorker.stateStartedAt = Date.parse(started) + 30_000
+    await workerOnly.tick()
+    assert.equal(workerOnly.status()?.text, 'odd: ⚠ needs you')
+    assert.equal(workerOnly.worker.host.callsOf('notifications.show').length, 1)
+
+    const withDash = await workerOnly.worker.request('state')
+    assert.deepEqual(withDash.agents.map((row) => row.isWorker), [undefined, true])
+    assert.deepEqual(withDash.dashboards?.['term-coord'].attention.map(({ label }) => label), [
+      'Ordinary terminal task — claude/sonnet'
+    ])
+  } finally {
+    await workerOnly.worker.deactivate()
+  }
+})
+
+test('classifies by the first non-empty # odd-flow: main line across whitespace, BOM, case, and trailing text edge cases', async () => {
+  const cases = [
+    { id: 'ws-crlf', expectMain: true, spec: '\r\n  \n\t# odd-flow: main  \t\r\nMain task body' },
+    { id: 'quoted-role', expectMain: true, spec: '# odd-flow: main\n\n> # Role: write\nQuoted role instruction' },
+    { id: 'bom-start', expectMain: false, spec: '\ufeff# odd-flow: main\nMain body' },
+    { id: 'bom-after-nl', expectMain: false, spec: '\n\ufeff# odd-flow: main\nMain body' },
+    { id: 'bom-end', expectMain: false, spec: '# odd-flow: main\ufeff\nMain body' },
+    { id: 'wrong-case', expectMain: false, spec: '# Odd-Flow: Main\nMain body' },
+    { id: 'trailing-text', expectMain: false, spec: '# odd-flow: main extra\nMain body' },
+    { id: 'second-line', expectMain: false, spec: 'Intro\n# odd-flow: main\nMain body' },
+    { id: 'role-before', expectMain: false, spec: '# Role: write\n# odd-flow: main\nMain body' },
+    { id: 'line-only', expectMain: true, spec: '# odd-flow: main' }
+  ] as const
+
+  const agents: (Agent & { stateStartedAt: number })[] = cases.map((item, index) => (
+    index % 2 === 0
+      ? { terminalId: `term-${item.id}`, title: item.id, agent: 'claude', sessionId: `sid-${item.id}`, state: 'waiting', stateStartedAt: 0 }
+      : { terminalId: null, title: null, agent: 'codex', sessionId: `sid-${item.id}`, state: 'waiting', stateStartedAt: 0, task: { title: `Task ${item.id}` } }
+  ))
+  const dispatches: FakeDispatchRecord[] = cases.map((item, index) => ({
+    dispatchId: `d-${item.id}`,
+    taskId: `t-${item.id}`,
+    runId: 'r-edge',
+    terminal: index % 2 === 0 ? `term-${item.id}` : null,
+    state: 'running'
+  }))
+  const tasks: FakeTaskRecord[] = cases.map((item) => ({
+    id: `t-${item.id}`,
+    runId: 'r-edge',
+    task_title: `Task ${item.id}`,
+    spec: item.spec
+  }))
+  const pythonCommands: string[] = []
+  const fixture = await controlsFixture(() => agents, {
+    runExecutable: createDispatchClassifierCli(() => dispatches, () => tasks, []),
+    run: async (argv, childEnv) => { pythonCommands.push(argv[2]); return fakeRun(argv, childEnv) }
+  })
+  try {
+    const state = await fixture.worker.request('state')
+    for (const [index, item] of cases.entries()) {
+      const row = state.agents[index]
+      if (item.expectMain) {
+        assert.equal(row.isWorker, undefined, `${item.id} should be a main session`)
+        assert.deepEqual(row.odd, show, `${item.id} should load profile state`)
+      } else {
+        assert.equal(row.isWorker, true, `${item.id} should be hidden as a worker`)
+        assert.equal(row.odd, null, `${item.id} should omit odd state`)
+      }
+    }
+
+    pythonCommands.length = 0
+    for (const [index, item] of cases.entries()) {
+      const row = agents[index]
+      const target = { agent: row.agent as 'claude' | 'codex', sessionId: row.sessionId! }
+      if (item.expectMain) {
+        assert.ok((await fixture.worker.request('clear', target)).state, `${item.id} clear should succeed`)
+      } else {
+        assert.match((await fixture.worker.request('use', { ...target, profile: 'test' })).error ?? '', /worker/i)
+        assert.match((await fixture.worker.request('sessionMode', { ...target, mode: 'organic' })).error ?? '', /worker/i)
+        assert.match((await fixture.worker.request('clear', target)).error ?? '', /worker/i)
+      }
+    }
+    assert.deepEqual(pythonCommands.filter((cmd) => cmd !== 'list' && cmd !== 'show'), ['clear', 'clear', 'clear'])
+  } finally {
+    await fixture.worker.deactivate()
+  }
+})
+
+test('hides task-bearing chats whose dispatch is settled or absent even when all active chat lookups resolve', async () => {
+  const rows: (Agent & { stateStartedAt: number })[] = [
+    { terminalId: null, title: null, agent: 'claude', sessionId: 'chat-main', state: 'waiting', stateStartedAt: 0, task: { title: 'Active main chat' } },
+    { terminalId: null, title: null, agent: 'codex', sessionId: 'chat-settled', state: 'waiting', stateStartedAt: 0, task: { title: 'Settled chat worker' } },
+    { terminalId: null, title: null, agent: 'antigravity', sessionId: 'chat-ordinary', state: 'waiting', stateStartedAt: 0, task: { title: 'Unmatched ordinary chat' } }
+  ]
+  const dispatches: FakeDispatchRecord[] = [
+    { dispatchId: 'd-main', taskId: 't-main', runId: 'r-chats', terminal: null, state: 'running' },
+    { dispatchId: 'd-settled', taskId: 't-settled', runId: 'r-chats', terminal: null, state: 'succeeded' }
+  ]
+  const tasks: FakeTaskRecord[] = [
+    { id: 't-main', runId: 'r-chats', task_title: 'Active main chat', spec: '# odd-flow: main\nMain chat' },
+    { id: 't-settled', runId: 'r-chats', task_title: 'Settled chat worker', spec: '# odd-flow: main\nSettled chat' }
+  ]
+  const pythonCommands: string[] = []
+  const fixture = await controlsFixture(() => rows, {
+    runExecutable: createDispatchClassifierCli(() => dispatches, () => tasks, []),
+    run: async (argv, childEnv) => { pythonCommands.push(argv[2]); return fakeRun(argv, childEnv) }
+  })
+  try {
+    const state = await fixture.worker.request('state')
+    assert.deepEqual(state.agents.map((row) => row.isWorker), [undefined, true, true])
+    assert.deepEqual(state.agents.map((row) => row.odd), [show, null, null])
+
+    pythonCommands.length = 0
+    for (const row of [rows[1], rows[2]]) {
+      const target = { agent: row.agent as 'codex' | 'antigravity', sessionId: row.sessionId! }
+      assert.match((await fixture.worker.request('use', { ...target, profile: 'test' })).error ?? '', /worker/i)
+      assert.match((await fixture.worker.request('sessionMode', { ...target, mode: 'organic' })).error ?? '', /worker/i)
+      assert.match((await fixture.worker.request('clear', target)).error ?? '', /worker/i)
+    }
+    assert.deepEqual(pythonCommands, [])
+  } finally {
+    await fixture.worker.deactivate()
+  }
+})
+
+test('fails closed on ambiguous same-title live chat rows with an ordinary worker and recovers once the worker settles', async () => {
+  let rows: (Agent & { stateStartedAt: number })[] = [
+    { terminalId: null, title: null, agent: 'claude', sessionId: 'chat-main', state: 'waiting', stateStartedAt: 0, task: { title: 'Shared title' } },
+    { terminalId: null, title: null, agent: 'codex', sessionId: 'chat-ordinary', state: 'working', stateStartedAt: 0, task: { title: 'Shared title' } }
+  ]
+  let workerState = 'running'
+  const tasks: FakeTaskRecord[] = [
+    { id: 't-main', runId: 'r-ambig-ord', task_title: 'Shared title', spec: '# odd-flow: main\nMain chat' },
+    { id: 't-ord', runId: 'r-ambig-ord', task_title: 'Shared title', spec: 'Plain Orca worker without role or main line' }
+  ]
+  const dispatches = (): FakeDispatchRecord[] => [
+    { dispatchId: 'd-main', taskId: 't-main', runId: 'r-ambig-ord', terminal: null, state: 'running' },
+    { dispatchId: 'd-ord', taskId: 't-ord', runId: 'r-ambig-ord', terminal: null, state: workerState }
+  ]
+  const fixture = await controlsFixture(() => rows, {
+    runExecutable: createDispatchClassifierCli(dispatches, () => tasks, [])
+  })
+  try {
+    const both = await fixture.worker.request('state')
+    assert.deepEqual(both.agents.map((row) => row.isWorker), [true, true])
+    assert.match((await fixture.worker.request('clear', { agent: 'claude', sessionId: 'chat-main' })).error ?? '', /worker/i)
+
+    workerState = 'succeeded'
+    rows = [rows[0]]
+    const recovered = await fixture.worker.request('state')
+    assert.equal(recovered.agents[0].isWorker, undefined)
+    assert.deepEqual(recovered.agents[0].odd, show)
+    assert.ok((await fixture.worker.request('clear', { agent: 'claude', sessionId: 'chat-main' })).state)
+  } finally {
+    await fixture.worker.deactivate()
+  }
+})
+
+test('keeps reused terminals hidden in both dispatch orders', async () => {
+  const rows: (Agent & { stateStartedAt: number })[] = [
+    { terminalId: 'term-worker-then-main', title: 'Worker then main', agent: 'claude', sessionId: 'sid-wtm', state: 'waiting', stateStartedAt: 0 },
+    { terminalId: 'term-main-then-plain', title: 'Main then plain', agent: 'codex', sessionId: 'sid-mtp', state: 'waiting', stateStartedAt: 0 }
+  ]
+  const dispatches: FakeDispatchRecord[] = [
+    { dispatchId: 'd-wtm-new', taskId: 't-wtm-new', runId: 'r-reused-both', terminal: 'term-worker-then-main', state: 'running' },
+    { dispatchId: 'd-wtm-old', taskId: 't-wtm-old', runId: 'r-reused-both', terminal: 'term-worker-then-main', state: 'succeeded' },
+    { dispatchId: 'd-mtp-new', taskId: 't-mtp-new', runId: 'r-reused-both', terminal: 'term-main-then-plain', state: 'running' },
+    { dispatchId: 'd-mtp-old', taskId: 't-mtp-old', runId: 'r-reused-both', terminal: 'term-main-then-plain', state: 'succeeded' }
+  ]
+  const tasks: FakeTaskRecord[] = [
+    { id: 't-wtm-new', runId: 'r-reused-both', task_title: 'New main', spec: '# odd-flow: main\nFollow-up main task' },
+    { id: 't-wtm-old', runId: 'r-reused-both', task_title: 'Old worker', spec: 'Initial ordinary worker task' },
+    { id: 't-mtp-new', runId: 'r-reused-both', task_title: 'New plain', spec: 'Follow-up headerless dispatch' },
+    { id: 't-mtp-old', runId: 'r-reused-both', task_title: 'Old main', spec: '# odd-flow: main\nInitial main task' }
+  ]
+  const pythonCommands: string[] = []
+  const fixture = await controlsFixture(() => rows, {
+    runExecutable: createDispatchClassifierCli(() => dispatches, () => tasks, []),
+    run: async (argv, childEnv) => { pythonCommands.push(argv[2]); return fakeRun(argv, childEnv) }
+  })
+  try {
+    const state = await fixture.worker.request('state')
+    assert.deepEqual(state.agents.map((row) => row.isWorker), [true, true])
+    assert.deepEqual(state.agents.map((row) => row.odd), [null, null])
+
+    pythonCommands.length = 0
+    for (const row of rows) {
+      const target = { agent: row.agent as 'claude' | 'codex', sessionId: row.sessionId! }
+      assert.match((await fixture.worker.request('use', { ...target, profile: 'test' })).error ?? '', /worker/i)
+      assert.match((await fixture.worker.request('sessionMode', { ...target, mode: 'organic' })).error ?? '', /worker/i)
+      assert.match((await fixture.worker.request('clear', target)).error ?? '', /worker/i)
+    }
+    assert.deepEqual(pythonCommands, [])
+  } finally {
     await fixture.worker.deactivate()
   }
 })

@@ -137,7 +137,7 @@ T3 Code runs Antigravity on private profiles in `~/.t3/userdata/providers/antigr
 
 ## Start odd-flow from another agent
 
-When another agent starts an odd-flow main session with `orca orchestration worker-start`, the task text must start with the line `# odd-flow: main`. Without it the session counts as a worker: in full delegation it gets the worker reminder and no edit guard.
+When another agent starts an odd-flow main session with `orca orchestration worker-start`, the task text must start with the line `# odd-flow: main`. Without it the session counts as a worker: in full delegation it gets the worker reminder and no edit guard, and the ODD Flow Orca panel also keeps it hidden as a worker.
 
 ```text
 # odd-flow: main
