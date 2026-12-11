@@ -22,7 +22,7 @@ Checked with Claude Code 2.1.332 on macOS, in headless runs with scripted tool c
 
 ### What odd-flow applies at launch
 
-Claude split and tab workers (`pane.py`) and terminal-backed `worker-start --agent claude` launches that the ODD Flow Orca plugin hooks (`agent.launch.before`) receive the bundled [`claude-worker-settings.json`](../skills/odd-flow/scripts/claude-worker-settings.json) through `--settings`. That file disables the Engram plugin, allows the Orca lifecycle commands it lists, and asks before `git push`.
+Claude split and tab workers (`pane.py`) and terminal-backed `worker-start --agent claude` launches that the ODD Flow Orca plugin hooks (`agent.launch.before`), except `# odd-flow: main` dispatches, receive the bundled [`claude-worker-settings.json`](../skills/odd-flow/scripts/claude-worker-settings.json) through `--settings`. That file disables the Engram plugin, allows the Orca lifecycle commands it lists, and asks before `git push`.
 
 The rules match commands that start with `orca`; in probes, an absolute path to `orca`, a chained command, `$( )` and a redirect outside the workspace still needed approval.
 
