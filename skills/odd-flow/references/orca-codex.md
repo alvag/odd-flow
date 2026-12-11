@@ -19,7 +19,7 @@ New Codex sessions can show `Hooks need review` after an install, or a reinstall
 Read the menu with `ORCA terminal read --terminal <handle> --screen` and relay it and its options to the user unchanged. The handle comes from `ORCA terminal list --json`, or from the failed wait in terminal step 3 (`"blockedReason": "agent-hooks-review-prompt"`). Only the user decides what to select, unless they already chose for this install. Expect `1. Review hooks`, `2. Trust all and continue` and `3. Continue without trusting (hooks won't run)`.
 
 - If the user declines or does not answer, stop: close the pane and report the `taskId`, or run `ORCA orchestration worker-stop --environment local --dispatch <dispatch_id>` for a `worker-start` worker.
-- With the user's choice, run `ORCA terminal send --terminal <handle> --text <n>`, then `ORCA terminal send --terminal <handle> --text '' --enter` (a startup menu, not an agent prompt). Option 1 opens a review screen these steps do not cover; with option 3, the odd-flow hooks do not run in that worker.
+- With the user's choice, run `ORCA terminal send --terminal <handle> --text <n>`, then `ORCA terminal send --terminal <handle> --enter` (a startup menu, not an agent prompt). Option 1 opens a review screen these steps do not cover; with option 3, the odd-flow hooks do not run in that worker.
 - In terminal steps, re-run the wait and continue to step 4 only once it succeeds; if it still reports the menu while the screen shows the Codex prompt, close the pane, repeat placement and resume at step 3. The menu can also appear after the wait succeeds: read the screen once before step 4.
 
 ## Unsent draft

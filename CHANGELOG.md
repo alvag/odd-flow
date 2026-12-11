@@ -20,6 +20,8 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Fixed
 
+- The Codex `Hooks need review` menu steps in `skills/odd-flow/references/orca-codex.md` now confirm the choice with `ORCA terminal send --terminal <handle> --enter` alone, because Orca 1.4.305 rejects an empty `--text` and left the menu open (#295).
+
 - The ODD Flow Orca plugin `agent.launch.before` hook no longer depends on row order when a `# odd-flow: main` dispatch that has no terminal yet is listed next to a `starting` row whose `worker-show --full` fails: both orders now disable Engram, so a role worker no longer keeps it enabled when its row comes first (#292). The launch hook tests now count unexpected Orca calls and assert after the hook resolves instead of calling `assert.fail` where the hook's `catch` swallowed it. `skills/odd-flow/references/orca-dispatch.md`, `skills/odd-flow/references/orca-codex.md`, `docs/permission-prompts.md` and `orca-plugin/README.md` now say that `# odd-flow: main` dispatches keep their launch command and that a lookup failure keeps Engram disabled only once a dispatch has matched (#293). The ODD Flow Orca plugin is `0.2.11` for this fix and not yet published in `orca-catalog.json`.
 
 - `skills/odd-flow/scripts/install_check.py` now prints an unprivileged PowerShell directory junction command (`New-Item -ItemType Directory` and `New-Item -ItemType Junction`) on Windows for missing T3 Code Antigravity profile links instead of `mkdir -p ... && ln -s ...`, which copied the directory without native symlinks and was reported as `linked` (#291). `tests/install-check.sh` runs the printed PowerShell command on Windows (`powershell.exe` and `pwsh` when installed) and verifies live linking with paths containing spaces and quotes.
