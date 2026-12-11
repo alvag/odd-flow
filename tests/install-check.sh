@@ -1316,8 +1316,18 @@ t3_install="$HOME/.gemini/config/plugins/odd-flow"
 copy_install "$t3_install"
 mkdir -p "$t3_profiles/linked/config/plugins" "$t3_profiles/missing" \
     "$t3_profiles/dangling/config/plugins" "$t3_profiles/no hooks/config/plugins/odd-flow"
-link_fixture "$t3_install" "$t3_profiles/linked/config/plugins/odd-flow"
-link_fixture "$HOME/gone" "$t3_profiles/dangling/config/plugins/odd-flow"
+if [[ -n "$windows" ]]; then
+    # Junctions need no privilege and read as links to the installer check.
+    mkdir "$HOME/gone"
+    for target in "$t3_install:linked" "$HOME/gone:dangling"; do
+        "$python" -I -c 'import _winapi, sys; _winapi.CreateJunction(sys.argv[1], sys.argv[2])' \
+            "$(native "${target%:*}")" "$(native "$t3_profiles/${target##*:}/config/plugins/odd-flow")"
+    done
+    rmdir "$HOME/gone"
+else
+    link_fixture "$t3_install" "$t3_profiles/linked/config/plugins/odd-flow"
+    link_fixture "$HOME/gone" "$t3_profiles/dangling/config/plugins/odd-flow"
+fi
 find "$HOME" | sort > t3-before
 check t3-profiles 0 --json
 "$python" -I - "$(native "$t3_profiles")" "$(native "$t3_install")" > t3-warnings <<'PY'
@@ -1363,6 +1373,8 @@ if [[ -z "$windows" ]]; then
     sh -c "$(sed -n 's/^Warning: .* run: //p' out)"
     check t3-linked-by-command 0
     grep -Fx "T3 Code Antigravity profile: linked [$t3_profiles/missing/config/plugins/odd-flow]" out
+else
+    echo 'SKIP printed T3 link command: ln -s copies the directory instead of linking it without native symlinks'
 fi
 rm -rf -- "$t3_profiles"
 printf 'not a directory\n' > "$t3_profiles"

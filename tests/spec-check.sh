@@ -15,6 +15,14 @@ trap 'rm -rf -- "$T"' EXIT
 windows=; [[ "$(python3 -I -c 'import sys; print(sys.platform)')" == win32 ]] && windows=1
 pass=0; fail=0
 
+# Worker token directories reject access lists inherited from a shared %TEMP%.
+if [[ -n "$windows" ]]; then
+  sys32=$(cygpath -S)
+  sid=$(MSYS2_ARG_CONV_EXCL='*' "$sys32/whoami.exe" /user /fo csv /nh | sed 's/.*,"\(.*\)"/\1/' | tr -d '\r')
+  MSYS2_ARG_CONV_EXCL='*' "$sys32/icacls.exe" "$(cygpath -w "$T")" /inheritance:r /grant:r \
+    '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "*$sid:(OI)(CI)F" >/dev/null || exit 1
+fi
+
 ok() {
   pass=$((pass + 1))
   printf 'PASS %s\n' "$1"
@@ -148,7 +156,7 @@ build_spec() {
 
 out=$(build_spec "$T/state-plain" "$T/plain.md")
 ec=$?
-{ printf '# Role: write\n\n'; cat "$ROLES_DIR/write.md"; printf '\n'; cat "$T/token-body.md"; } >"$T/plain-expected.md"
+{ printf '# Role: write\n\n'; tr -d '\r' <"$ROLES_DIR/write.md"; printf '\n'; cat "$T/token-body.md"; } >"$T/plain-expected.md"
 if [[ "$ec" -eq 0 && ! -e "$T/state-plain" ]] && cmp -s "$T/plain-expected.md" "$T/plain.md"; then
   ok "spec.py without --worker-token keeps its output and issues nothing"
 else
