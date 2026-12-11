@@ -255,9 +255,13 @@ class PreToolUseCheck(unittest.TestCase):
         self.check("write_file", {"Path": target}, "force_ask", "named the file",
                    artifactDirectoryPath=str(brain / "other"))
         self.check("write_file", {"Path": target}, "force_ask", "named the file", artifactDirectoryPath="")
+        self.check("write_file", {"Path": str(brain / "other/scratch/new.txt")}, "force_ask", "named the file",
+                   artifactDirectoryPath=str(brain / "other"))
+        self.check("write_file", {"Path": target}, "force_ask", "named the file",
+                   artifactDirectoryPath=os.path.relpath(artifact, root.resolve()))
 
     def test_malformed_artifact_directory_keeps_workspace_denial(self):
-        for value in ("a\0b", 7, ["x"], "relative/parent"):
+        for value in ("a\0b", "/a\0b", 7, ["x"], "relative/parent"):
             with self.subTest(value=value):
                 self.check("write_file", {"Path": "code.py"}, "deny", "bounded writer",
                            artifactDirectoryPath=value)
