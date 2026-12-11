@@ -764,6 +764,11 @@ test('keeps Engram disabled for role workers, ordinary Orca workers, and non-mat
 })
 
 test('keeps Engram disabled on any lookup doubt, ID mismatch, bad payload, or budget exhaustion', async () => {
+  const unexpectedCalls: string[] = []
+  const forbidden = (message: string): never => {
+    unexpectedCalls.push(message)
+    throw new Error(message)
+  }
   const expectDisabled = async (
     label: string,
     runExecutable: LaunchHookOptions['runExecutable'],
@@ -781,22 +786,23 @@ test('keeps Engram disabled on any lookup doubt, ID mismatch, bad payload, or bu
       })
     )
     assert.equal(result, 'codex -c plugins.engram@engram.enabled=false', `failed doubt case: ${label}`)
+    assert.deepEqual(unexpectedCalls, [], `unexpected call in doubt case: ${label}`)
   }
 
-  await expectDisabled('missing dispatchId', async () => assert.fail('should not invoke CLI'), undefined, [
+  await expectDisabled('missing dispatchId', async () => forbidden('should not invoke CLI'), undefined, [
     { dispatchId: '', state: 'starting', agent: 'codex', workspace: WORKSPACE_ID, terminal: null }
   ])
-  await expectDisabled('flag-like dispatchId with leading space', async () => assert.fail('should not invoke CLI'), undefined, [
+  await expectDisabled('flag-like dispatchId with leading space', async () => forbidden('should not invoke CLI'), undefined, [
     { dispatchId: ' --help', state: 'starting', agent: 'codex', workspace: WORKSPACE_ID, terminal: null }
   ])
-  await expectDisabled('missing dispatchId even with row runId and taskId', async () => assert.fail('should not invoke CLI'), undefined, [
+  await expectDisabled('missing dispatchId even with row runId and taskId', async () => forbidden('should not invoke CLI'), undefined, [
     { runId: 'r1', taskId: 't1', state: 'starting', agent: 'codex', workspace: WORKSPACE_ID, terminal: null }
   ])
   await expectDisabled('row.taskId vs shown taskId mismatch', async (_exe, argv) => {
     if (argv[1] === 'worker-show') {
       return { stdout: JSON.stringify({ ok: true, result: { runId: 'r1', taskId: 't-other' } }), stderr: '' }
     }
-    return assert.fail('should not call task-list on taskId mismatch')
+    return forbidden('should not call task-list on taskId mismatch')
   }, undefined, [
     { dispatchId: 'd1', taskId: 't1', state: 'starting', agent: 'codex', workspace: WORKSPACE_ID, terminal: null }
   ])
@@ -853,7 +859,7 @@ test('keeps Engram disabled on any lookup doubt, ID mismatch, bad payload, or bu
   let tickShow = 0
   await expectDisabled(
     'budget exhausted before worker-show',
-    async () => assert.fail('should not call worker-show after budget exhaustion'),
+    async () => forbidden('should not call worker-show after budget exhaustion'),
     () => [0, 0, 1800][Math.min(tickShow++, 2)]
   )
 
@@ -865,7 +871,7 @@ test('keeps Engram disabled on any lookup doubt, ID mismatch, bad payload, or bu
       if (argv[1] === 'worker-show') {
         return { stdout: JSON.stringify({ ok: true, result: { runId: 'r1', taskId: 't1' } }), stderr: '' }
       }
-      return assert.fail('should not call task-list after budget exhaustion')
+      return forbidden('should not call task-list after budget exhaustion')
     },
     () => [0, 0, 1000, 1800][Math.min(tickTask++, 3)]
   )
@@ -883,7 +889,7 @@ test('keeps Engram disabled on any lookup doubt, ID mismatch, bad payload, or bu
           startOptions: { agent: 'codex', mode: { mode: 'terminal' } }
         }, { runId: 'r1', taskId: 't1' })
       }
-      return assert.fail('should not call task-list after budget exhaustion')
+      return forbidden('should not call task-list after budget exhaustion')
     },
     () => [0, 0, 500, 1800][Math.min(tickFullTask++, 3)],
     [{ dispatchId: 'd1', state: 'starting', workspace: WORKSPACE_ID, terminal: null }]
@@ -1045,13 +1051,25 @@ test('falls back to disabling Engram when scan ends inconclusively after a provi
     ['bad JSON', async () => ({ stdout: '{bad', stderr: '' })],
     ['ok: false', async () => ({ stdout: JSON.stringify({ ok: false }), stderr: '' })]
   ]
+  const agentless = { dispatchId: 'd-agentless', state: 'starting', workspace: WORKSPACE_ID, terminal: null }
+  const orders: Array<[string, unknown[][]]> = [
+    ['after the main row', [[mainRow, agentless]]],
+    ['before the main row', [[agentless, mainRow]]],
+    ['on page 1 with the main row on page 2', [[agentless], [mainRow]]]
+  ]
   for (const [label, respond] of fullShowFailures) {
-    const result = await commandWithWorkerEngramDisabled(launchEvent({ agent: 'codex', command: 'codex', terminalId: 'term-1' }), baseOptions({
-      runExecutable: async (_exe, argv) => argv[1] === 'worker-list'
-        ? workerListOk([mainRow, { dispatchId: 'd-agentless', state: 'starting', workspace: WORKSPACE_ID, terminal: null }])
-        : argv[1] === 'worker-show' ? respond() : mainTask()
-    }))
-    assert.equal(result, disabledCodex, `expected conservative fallback on agent-less worker-show ${label}`)
+    for (const [order, pages] of orders) {
+      const result = await commandWithWorkerEngramDisabled(launchEvent({ agent: 'codex', command: 'codex', terminalId: 'term-1' }), baseOptions({
+        runExecutable: async (_exe, argv) => {
+          if (argv[1] === 'worker-list') {
+            const index = argv.includes('--cursor') ? 1 : 0
+            return workerListOk(pages[index], index + 1 < pages.length ? { nextCursor: 'c2' } : {})
+          }
+          return argv[1] === 'worker-show' ? respond() : mainTask()
+        }
+      }))
+      assert.equal(result, disabledCodex, `expected conservative fallback on agent-less worker-show ${label} ${order}`)
+    }
   }
 
   let tickFullShow = 0
