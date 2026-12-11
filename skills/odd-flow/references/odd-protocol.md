@@ -53,7 +53,10 @@ Load `tracking.md` and create the feature document before the first source write
 
 ## 7. Close
 
-- Report verified outcome, every failed, skipped or pending check, residual risks (writer `risks:`, verifier `advisories`/`unverified`), reported out-of-scope bugs (follow-ups for the person, unfixed in-branch) and next step. For code changes, add `Risk: item N (reason)` or `Risk: none`; when workers ran, name the profile and roles used. Items the writer judged missing count as residual risks, even when its `risks:` field also says `Risk: none`.
-- List every worker prompt the session answered (`escalation.md`).
-- Before `Risk: none`, check whether the diff changes code unrequested behavior also uses; if so, that is item 3.
-- If `Risk:` names a high-risk item, add exactly one line: `Review: done | declined | skipped (<reason>)` (meanings: `review.md`). With `Risk: none`, omit it.
+- Small inline tasks: short unsectioned close covering the verified outcome and applicable items below.
+- Large tasks (with a feature document) or requests where role workers ran: use these five sections in order, in the user's language, omitting empty sections and without padding:
+  1. What changed: behavior before and after in plain words, then files and commits.
+  2. What was verified: each check with its observed result; when workers ran, name the profile and roles used.
+  3. Pending and risks: failed, skipped or pending checks; residual risks (writer `risks:`, verifier `advisories`/`unverified`, and items the writer judged missing even when `risks:` says `Risk: none`); worker prompts answered (`escalation.md`); for code changes, `Risk: item N (reason)` or `Risk: none` (before `Risk: none`, check whether the diff changes code unrequested behavior also uses—that is item 3); if `Risk:` names a high-risk item, add `Review: done | declined | skipped (<reason>)` (`review.md`), omitted with `Risk: none`.
+  4. New issues: reported out-of-scope bugs, unfixed in-branch (follow-ups for the person).
+  5. Next step.
