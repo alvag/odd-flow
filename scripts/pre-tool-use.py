@@ -563,6 +563,22 @@ def antigravity_native_subagent(payload):
     return isinstance(agent_id, str) and bool(agent_id)
 
 
+def antigravity_scratch_root(payload):
+    """Return the current conversation's scratch folder, or None when the payload does not name it."""
+    artifact = payload.get("artifactDirectoryPath")
+    conversation = payload.get("conversationId")
+    if not (isinstance(artifact, str) and artifact and isinstance(conversation, str) and conversation):
+        return None
+    try:
+        if not os.path.isabs(artifact):
+            return None
+        resolved = Path(artifact).resolve()
+    except (OSError, ValueError, RuntimeError):
+        return None
+    # Left unresolved: a scratch link must not move the exemption to its referent.
+    return resolved / "scratch" if resolved.name == conversation else None
+
+
 def antigravity_edit_decision(payload, args, field):
     """Classify a parent edit; returns (decision, reason) with decision None to allow."""
     try:
@@ -582,6 +598,10 @@ def antigravity_edit_decision(payload, args, field):
         root = workspace_root(cwd, workspaces)
         env_root = env_workspace_root(cwd)
         temp_roots = system_temp_roots()
+        scratch_root = antigravity_scratch_root(payload)
+        # resolve() follows a link before '..' while the tool may collapse '..' first, so they can disagree.
+        if scratch_root is not None and ".." not in target_path.parts:
+            temp_roots.append(scratch_root)
         decisions = [target_decision(path, root, temp_roots, env_root) for path in paths]
     except Exception:
         return None, None

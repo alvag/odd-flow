@@ -22,6 +22,7 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Fixed
 
+- In full-delegation mode, an Antigravity parent writing to its own conversation's `scratch` folder (under the `artifactDirectoryPath` the hook receives) no longer stops at an approval prompt. Other conversations' scratch, the rest of the app folder, and links or `..` that leave `scratch` still ask (#302).
 - The Codex `Hooks need review` menu steps in `skills/odd-flow/references/orca-codex.md` now confirm the choice with `ORCA terminal send --terminal <handle> --enter` alone, because Orca 1.4.305 rejects an empty `--text` and left the menu open (#295).
 
 - The ODD Flow Orca plugin `agent.launch.before` hook no longer depends on row order when a `# odd-flow: main` dispatch that has no terminal yet is listed next to a `starting` row whose `worker-show --full` fails: both orders now disable Engram, so a role worker no longer keeps it enabled when its row comes first (#292). The launch hook tests now count unexpected Orca calls and assert after the hook resolves instead of calling `assert.fail` where the hook's `catch` swallowed it. `skills/odd-flow/references/orca-dispatch.md`, `skills/odd-flow/references/orca-codex.md`, `docs/permission-prompts.md` and `orca-plugin/README.md` now say that `# odd-flow: main` dispatches keep their launch command and that a lookup failure keeps Engram disabled only once a dispatch has matched (#293). The ODD Flow Orca plugin is `0.2.11` for this fix and not yet published in `orca-catalog.json`.
