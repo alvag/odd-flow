@@ -374,22 +374,32 @@ plugin classifies dispatches by their task spec: it reads
 `orca orchestration worker-list --environment local --json`, resolves each
 relevant dispatch's Run with `orca orchestration worker-show --environment local --dispatch <id> --json`,
 and checks every task in that Run with `orca orchestration task-list --environment local --run <runId> --json --full`
-for a `# Role: <role>` line (`explore`, `write`, `verify`, `review`, `refute`,
-or `advise`, case-insensitive). Dispatched terminal and chat sessions whose
-spec has no matching `# Role:` line are treated as sessions—showing profile
+for a `# odd-flow: main` first non-empty line, matching `scripts/prompt-submit.py`
+(case-sensitive, surrounding whitespace allowed, CRLF/LF and leading blank
+lines allowed, UTF-8 BOM rejected). Dispatched terminal and chat sessions whose
+spec starts with `# odd-flow: main` are treated as sessions—showing profile
 and mode controls, status bar state, and **ODD Flow: Toggle mode** (chat rows
-still omit dashboards when `terminalId` is null). Active chat rows are matched
-by task title against resolved active chat dispatches, hiding a chat if any
-matching candidate has a `# Role:` line or if no candidate matches while an
-active chat lookup is unresolved. Terminal dispatches fail closed across all
-dispatches on that terminal for missing IDs, `run_not_found`, missing or
-non-string-spec tasks, or CLI lookup errors, keeping rows hidden as workers
-without exposing task spec text in state, errors, or logs. Because active chat
-rows are matched by task title, in rare cases (such as a plugin restart, a
-settled or headerless follow-up chat, or two chats sharing a title) a chat role
-worker can appear as a session card, and while a chat lookup is unresolved, a
-chat main session whose title matches no active task can stay hidden. Lookups
-are cached in memory (with permanent
+still omit dashboards when `terminalId` is null). Ordinary Orca workers and
+role workers without `# odd-flow: main` stay hidden and immutable. Terminal
+dispatches require every dispatch on that terminal to start with
+`# odd-flow: main`, failing closed across all dispatches on that terminal for
+missing IDs, `run_not_found`, missing or non-string-spec tasks, or CLI lookup
+errors without exposing task spec text in state, errors, or logs. Active chat
+rows with a `task` title match by task title against resolved active chat
+dispatches and show only when at least one active chat dispatch matches and
+every match starts with `# odd-flow: main` (so failed lookups, missing or
+non-string specs, and task-bearing chats whose dispatch is settled or absent
+stay hidden). Once Orca clears `task` to `null` after a chat dispatch settles,
+a settled chat worker that stays open is indistinguishable from a user-opened
+chat and can still appear as a session card. In narrow edge cases, a chat
+worker whose lookup is unresolved can appear as a session card if an active
+`# odd-flow: main` chat shares its title, and a task-bearing `# odd-flow: main`
+chat stays hidden if its lookup fails, its dispatch is no longer active while
+`task` is still populated, or an active worker chat shares its title. In
+Windows terminals for agents other than Codex, the panel
+reads `task.spec` directly and can still show a `# odd-flow: main` terminal
+session even though the odd-flow prompt hook sees only a pointer prompt and
+treats the session as a worker. Lookups are cached in memory (with permanent
 negatives never retried and transient errors retried up to a small cap with
 backoff). If the `worker-list` check fails, the panel shows the error and
 leaves only the title lines; the worker blocks profile reads and binding

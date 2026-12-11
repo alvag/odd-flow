@@ -10,7 +10,7 @@ import { createBlockedAlertTracker, deliverBlockedAlerts, formatWaitDuration, ha
 import { attentionItems, featureOwners, hiddenDashboardWork, isActiveDispatch, parseOrcaTime, selectFeatureDoc,
   workerRows, type FeatureOwnership, type RawDispatch, type RawRun, type RawTask } from './dashboard'
 import { commandWithWorkerEngramDisabled } from './launch-hook'
-import { promptWithWorkerMarker, ROLE_LINE, windowsTokenDirectoryChecker } from './prompt-hook'
+import { promptWithWorkerMarker, windowsTokenDirectoryChecker } from './prompt-hook'
 import { isAgentKind, isMode, type Agent, type AgentRow, type Dashboard, type OddState, type ProfileList,
   type MutationResult, type Script, type SessionTarget, type State } from './protocol'
 import { isFile, resolveScript } from './script'
@@ -67,7 +67,7 @@ type CachedDispatch = {
   agent: string | null
   attention: string[] | undefined
 }
-type ResolvedTask = { status: 'resolved'; isRoleWorker: boolean; title: string }
+type ResolvedTask = { status: 'resolved'; isMain: boolean; title: string }
 type TaskClassification = ResolvedTask | { status: 'missing' }
 type LookupFailure = { status: 'permanent_failed' } | { status: 'transient_failed'; attempts: number; nextRetryAt: number }
 type DispatchRunRecord = { status: 'resolved'; runId: string } | LookupFailure
@@ -237,8 +237,8 @@ function dispatchRoot(workspace: string | null | undefined) {
   if (isAbsolute(path)) return path
 }
 
-function hasWorkerRoleLine(spec: string): boolean {
-  return spec.replace(/^\ufeff/, '').split(/\r?\n/).some((line) => ROLE_LINE.test(line.trimEnd()))
+function isMainSessionSpec(spec: string): boolean {
+  return /^[^\S\ufeff]*# odd-flow: main[^\S\r\n\ufeff]*(?:\r?\n|$)/.test(spec)
 }
 
 function normalizeTitle(value: unknown): string {
@@ -262,7 +262,7 @@ function isChatCandidateDispatch(dispatch: CachedDispatch): boolean {
 function isTerminalWorker(dispatches: readonly CachedDispatch[], taskCache: ReadonlyMap<string, TaskClassification>): boolean {
   return dispatches.some((dispatch) => {
     const classified = dispatch.taskId ? taskCache.get(dispatch.taskId) : undefined
-    return classified?.status !== 'resolved' || classified.isRoleWorker
+    return classified?.status !== 'resolved' || !classified.isMain
   })
 }
 
@@ -704,7 +704,7 @@ export function createWorker({
         for (const row of page.rows) {
           if (typeof row?.id !== 'string' || !row.id.trim()) continue
           taskCache.set(row.id.trim(), typeof row.spec === 'string'
-            ? { status: 'resolved', isRoleWorker: hasWorkerRoleLine(row.spec), title: taskTitle(row, row.spec) }
+            ? { status: 'resolved', isMain: isMainSessionSpec(row.spec), title: taskTitle(row, row.spec) }
             : { status: 'missing' })
         }
         for (const requestedId of initialTaskIds) {
@@ -778,11 +778,9 @@ export function createWorker({
       await runBatch([...needTasksByRun], ([runId, taskIds], bin, cliEnv) => ensureRunTasks(runId, [...taskIds], bin, cliEnv))
 
       const resolvedChatCandidates: ResolvedTask[] = []
-      let hasUnresolvedChatCandidate = false
       for (const dispatch of chatCandidates) {
         const classified = dispatch.taskId ? taskCache.get(dispatch.taskId) : undefined
         if (classified?.status === 'resolved') resolvedChatCandidates.push(classified)
-        else hasUnresolvedChatCandidate = true
       }
 
       return agents.map((row) => {
@@ -795,7 +793,7 @@ export function createWorker({
         const matched = rowTitle
           ? resolvedChatCandidates.filter((c) => c.title === rowTitle || ellipsize(c.title, 80) === rowTitle)
           : []
-        return matched.some((c) => c.isRoleWorker) || (matched.length === 0 && hasUnresolvedChatCandidate)
+        return matched.length === 0 || matched.some((c) => !c.isMain)
       })
     }
 
