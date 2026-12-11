@@ -269,9 +269,10 @@ when the row omitted them) and fetches
 within the same 1800 ms budget to check whether `task.spec` starts with
 `# odd-flow: main` (using the same first non-empty line rule as
 `agent.prompt.before`). Dispatched `# odd-flow: main` sessions are left
-untouched, while role workers, ordinary Orca workers, and any `worker-show` or
-`task-list` lookup failures, timeouts, ID mismatches, or missing tasks keep
-Engram disabled by rewriting the launch command:
+untouched, while role workers and ordinary Orca workers keep Engram disabled by
+rewriting the launch command. Once a dispatch has matched, any `worker-show` or
+`task-list` failure, timeout, ID mismatch, or missing task keeps Engram
+disabled too:
 
 - **Claude Code**: appends `--settings <claude-worker-settings.json>` (bundled
   with this plugin) when `--settings` is not already in the command.
@@ -283,10 +284,13 @@ Engram disabled by rewriting the launch command:
 Non-dispatched main sessions (no matching `starting` dispatch), dispatched
 `# odd-flow: main` sessions, Antigravity, and other agents are left untouched.
 The hook fails open on any initial `worker-list` error or timeout, leaving the
-original command unchanged, and logs a diagnostic line if the bundled Claude
-settings file is missing or its path is unsafe. Upgrading from an earlier
-plugin release asks for approval again because `agent.launch.before` is a new
-hook contribution.
+original command unchanged. A failed `worker-show --full` for a row that has not
+reported its agent matches nothing, so on its own it also leaves the command
+unchanged. If the only other match is a `# odd-flow: main` dispatch that has no
+terminal yet, that failed lookup disables Engram, whichever row is listed
+first. The hook logs a diagnostic line if the bundled Claude settings file is
+missing or its path is unsafe. Upgrading from an earlier plugin release asks
+for approval again because `agent.launch.before` is a new hook contribution.
 
 ## Settings
 

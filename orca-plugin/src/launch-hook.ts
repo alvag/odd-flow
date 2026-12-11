@@ -236,6 +236,7 @@ export async function commandWithWorkerEngramDisabled(
     let cursor: string | undefined
     let matched = false
     let sawProvisionalMain = false
+    let sawFailedLookup = false
     while (!matched) {
       const remaining = Math.floor(deadline - now())
       if (remaining <= 0) {
@@ -310,10 +311,7 @@ export async function commandWithWorkerEngramDisabled(
             )
             const shown = JSON.parse(showStdout)
             if (shown?.ok !== true) {
-              if (sawProvisionalMain) {
-                matched = true
-                break
-              }
+              sawFailedLookup = true
               continue
             }
             const worker = shown.result?.worker
@@ -339,10 +337,7 @@ export async function commandWithWorkerEngramDisabled(
               break
             }
           } catch {
-            if (sawProvisionalMain) {
-              matched = true
-              break
-            }
+            sawFailedLookup = true
             continue
           }
         }
@@ -359,6 +354,7 @@ export async function commandWithWorkerEngramDisabled(
       seenCursors.add(nextCursor)
       cursor = nextCursor
     }
+    if (sawProvisionalMain && sawFailedLookup) matched = true
     if (!matched) return undefined
 
     if (event.agent === 'claude') {
