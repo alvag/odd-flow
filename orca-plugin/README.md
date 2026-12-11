@@ -261,8 +261,17 @@ For terminal `worker-start` launches of Claude Code and Codex, the
 for a matching `starting` dispatch in the same workspace—and, when a `starting`
 row has not yet reported its agent, checks
 `orca orchestration worker-show --environment local --dispatch <id> --json --full`
-(within an 1800 ms total budget)—and rewrites the launch command so workers do
-not load Engram:
+within an 1800 ms total budget. Before rewriting the command, it resolves the
+matched dispatch's Run and task IDs (reusing the `worker-show` payload when
+already fetched, or calling `worker-show --environment local --dispatch <id> --json`
+when the row omitted them) and fetches
+`orca orchestration task-list --environment local --run <runId> --json --full`
+within the same 1800 ms budget to check whether `task.spec` starts with
+`# odd-flow: main` (using the same first non-empty line rule as
+`agent.prompt.before`). Dispatched `# odd-flow: main` sessions are left
+untouched, while role workers, ordinary Orca workers, and any `worker-show` or
+`task-list` lookup failures, timeouts, ID mismatches, or missing tasks keep
+Engram disabled by rewriting the launch command:
 
 - **Claude Code**: appends `--settings <claude-worker-settings.json>` (bundled
   with this plugin) when `--settings` is not already in the command.
@@ -271,8 +280,9 @@ not load Engram:
   `~/.codex/config.toml`) or the workspace's `.codex/config.toml` defines
   `mcp_servers.engram`.
 
-Main sessions (no matching `starting` dispatch), Antigravity, and other agents
-are left untouched. The hook fails open on any error or timeout, leaving the
+Non-dispatched main sessions (no matching `starting` dispatch), dispatched
+`# odd-flow: main` sessions, Antigravity, and other agents are left untouched.
+The hook fails open on any initial `worker-list` error or timeout, leaving the
 original command unchanged, and logs a diagnostic line if the bundled Claude
 settings file is missing or its path is unsafe. Upgrading from an earlier
 plugin release asks for approval again because `agent.launch.before` is a new
