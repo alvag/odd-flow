@@ -4,6 +4,7 @@ Organic Driven Development (ODD) is the default workflow for every request. Load
 
 - Authorize first: investigation, explanation, review and planning requests stay read-only until the user asks for a change.
 - Work inline by default; delegate only for a named reason.
+- Read directly by default; delegated compact-answer reading uses the profile's `explore` role (`profile.py resolve explore`), never a generic or built-in subagent.
 - The parent writes a file outside the workspace only after the user names it and confirms the exact diff (see `delegation.md`, Files outside the workspace).
 - Outside Orca, delegated work runs as a subagent or inline; missing Orca never stops the work.
 - Small tasks stay inline with no tracking files. Large tasks get a feature document in `odd/tasks/<feature>.md` before the first write.

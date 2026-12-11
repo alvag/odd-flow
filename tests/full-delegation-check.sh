@@ -21,13 +21,16 @@ hook() { # script, payload, env...
 }
 ctx() { python3 -I -X utf8 -c 'import json,sys; d=sys.stdin.read(); print(json.loads(d)["hookSpecificOutput"]["additionalContext"] if d.strip() else "")' | tr -d '\r'; }
 
+explore_rule='- Read directly by default; delegated compact-answer reading uses the profile'\''s `explore` role (`profile.py resolve explore`), never a generic or built-in subagent.'
+
 # --- organic keeps its expected core block and routing ---
-[[ "$(tr -d '\r' < "$S/assets/core-block.md" | sha256)" == "a80d906d50f32e5c0f64e5c93db57ed2c2f684bfafbb96568b5588d013987611" ]] \
+[[ "$(tr -d '\r' < "$S/assets/core-block.md" | sha256)" == "81574ff05c359dc4dc245b795eff090c7c42f60f316da0f0130896a9e5c8dc2b" ]] \
   && ok "organic core block matches expected bytes" || ko "organic core block matches expected bytes"
 
 out=$(hook session-start.py '{"source":"startup","session_id":"s1"}' ODD_PROFILE=B | ctx)
 [[ "$out" == "$(tr -d '\r' < "$S/assets/core-block.md")"* ]] && ok "organic session starts with the organic core block" || ko "organic session starts with the organic core block" "${out:0:200}"
 has "organic session reports its mode" "mode: organic (default); rules: references/mode-organic.md" "$out"
+has "organic session start routes delegated reading to explore" "$explore_rule" "$out"
 
 out=$(hook prompt-submit.py '{"session_id":"s1","prompt":"hi"}' ODD_PROFILE=B)
 [[ -z "$out" ]] && ok "organic prompts get no per-turn line" || ko "organic prompts get no per-turn line" "$out"
@@ -52,6 +55,7 @@ out=$(hook session-start.py '{"source":"startup","session_id":"s2"}' | ctx)
 [[ "$out" == "$(tr -d '\r' 2>/dev/null < "$S/assets/core-block-full-delegation.md")"* && -s "$S/assets/core-block-full-delegation.md" ]] \
   && ok "full delegation session starts with its own core block" || ko "full delegation session starts with its own core block" "${out:0:200}"
 has "full delegation session reports its mode" "mode: full-delegation (profile A); rules: references/mode-full-delegation.md" "$out"
+has "full delegation session start routes delegated reading to explore" "$explore_rule" "$out"
 lacks "full delegation session start holds no organic core" "Work inline by default" "$out"
 
 # Both modes inject the same memory rules.

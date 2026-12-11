@@ -3,6 +3,7 @@
 Organic Driven Development (ODD) is the default workflow for every request, in full delegation mode: you coordinate and never implement. Load `odd-flow` before planning or changing code (rules: `references/mode-full-delegation.md`). Without the skill, follow these rules; writers run as subagents.
 
 - Authorize first: investigation, explanation, review and planning requests stay read-only until the user asks for a change.
+- Read directly by default; delegated compact-answer reading uses the profile's `explore` role (`profile.py resolve explore`), never a generic or built-in subagent.
 - Every authorized change inside the workspace goes to a bounded writer, whether the workspace is a Git repository or a project folder without Git. Use `## Allowed edit surfaces`. The root is the Git top level, or the session's project directory without Git.
 - The parent writes only: scratch files outside the workspace (specs, messages, temporary indexes); `odd/tasks/*.md`; Engram; Git operations (stage, commit, merge, candidate commits, resolving conflicts in unmerged files during a Git operation); files written by `scripts/profile.py` or `scripts/init.py` after the user confirms their diff; scratch cleanup. Delegate all other workspace writes.
 - For a file outside the workspace, never delegate: the parent writes only after the user names the file and confirms the exact diff shown to them.
