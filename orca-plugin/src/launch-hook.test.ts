@@ -984,3 +984,105 @@ test('handles multiple starting rows: terminal-null main continues to worker and
   assert.equal(exactHandleMain, undefined)
   assert.deepEqual(seenFullDispatches, ['d-exact-full'])
 })
+
+test('falls back to disabling Engram when scan ends inconclusively after a provisional terminal-null main match', async () => {
+  const mainRow = { dispatchId: 'd-main', runId: 'run-main', taskId: 't-main', state: 'starting', agent: 'codex', workspace: WORKSPACE_ID, terminal: null }
+  const mainTask = () => taskListOk([{ id: 't-main', run_id: 'run-main', spec: '# odd-flow: main\n' }], 'run-main')
+  const disabledCodex = 'codex -c plugins.engram@engram.enabled=false'
+
+  // (a) Deadline expiry before page 2.
+  let tickPage = 0
+  let page2ListCalled = false
+  assert.equal(
+    await commandWithWorkerEngramDisabled(launchEvent({ agent: 'codex', command: 'codex', terminalId: 'term-1' }), baseOptions({
+      now: () => [0, 0, 100, 1800][Math.min(tickPage++, 3)],
+      runExecutable: async (_exe, argv) => argv[1] !== 'worker-list' ? mainTask()
+        : argv.includes('--cursor') ? (page2ListCalled = true, assert.fail('unexpected page 2 call')) : workerListOk([mainRow], { nextCursor: 'c2' })
+    })),
+    disabledCodex
+  )
+  assert.equal(page2ListCalled, false)
+
+  // (b) Page-2 worker-list failures (throw, bad JSON, ok: false, non-array workers, Run-scoped), plus agent-less provisional main.
+  const page2Failures: Array<[string, () => Promise<{ stdout: string; stderr: string }>, Record<string, unknown>?]> = [
+    ['throw', async () => { throw new Error('page 2 failed') }],
+    ['bad JSON', async () => ({ stdout: 'not-json', stderr: '' })],
+    ['ok: false', async () => ({ stdout: JSON.stringify({ ok: false }), stderr: '' })],
+    ['non-array workers', async () => ({ stdout: JSON.stringify({ ok: true, result: {} }), stderr: '' })],
+    ['Run-scoped', async () => workerListOk([], { scope: { source: 'bound', run: 'run-1' } })],
+    ['agent-less provisional main + page 2 throw', async () => { throw new Error('page 2 failed') }, { dispatchId: 'd-main', state: 'starting', workspace: WORKSPACE_ID, terminal: null }]
+  ]
+  for (const [label, respond, page1Row] of page2Failures) {
+    const result = await commandWithWorkerEngramDisabled(launchEvent({ agent: 'codex', command: 'codex', terminalId: 'term-1' }), baseOptions({
+      runExecutable: async (_exe, argv) => {
+        if (argv[1] === 'worker-list') return argv.includes('--cursor') ? respond() : workerListOk([page1Row ?? mainRow], { nextCursor: 'c2' })
+        if (argv[1] === 'worker-show') return workerShowOk({ state: 'starting', worktreeId: WORKSPACE_ID, agentTerminalHandle: null, startOptions: { agent: 'codex', mode: { mode: 'terminal' } } }, { runId: 'run-main', taskId: 't-main' })
+        return mainTask()
+      }
+    }))
+    assert.equal(result, disabledCodex, `expected conservative fallback on page-2 ${label}`)
+  }
+
+  // (c) Repeated nextCursor falls back conservatively; conclusive pagination stays undefined.
+  assert.equal(
+    await commandWithWorkerEngramDisabled(launchEvent({ agent: 'claude', command: 'claude --model sonnet', terminalId: 'term-1' }), baseOptions({
+      runExecutable: async (_exe, argv) => argv[1] !== 'worker-list' ? mainTask()
+        : argv.includes('--cursor') ? workerListOk([], { nextCursor: 'c-loop' }) : workerListOk([{ ...mainRow, agent: 'claude' }], { nextCursor: 'c-loop' })
+    })),
+    `claude --model sonnet --settings '${BUNDLED_CLAUDE_SETTINGS}'`
+  )
+  assert.equal(
+    await commandWithWorkerEngramDisabled(launchEvent({ agent: 'codex', command: 'codex', terminalId: 'term-1' }), baseOptions({
+      runExecutable: async (_exe, argv) => argv[1] !== 'worker-list' ? mainTask()
+        : argv.includes('--cursor') ? workerListOk([]) : workerListOk([mainRow], { nextCursor: 'c2' })
+    })),
+    undefined
+  )
+
+  // (d) Subsequent agent-less starting row whose worker-show --full fails or hits the deadline falls back conservatively.
+  const fullShowFailures: Array<[string, () => Promise<{ stdout: string; stderr: string }>]> = [
+    ['throw', async () => { throw new Error('full show failed') }],
+    ['bad JSON', async () => ({ stdout: '{bad', stderr: '' })],
+    ['ok: false', async () => ({ stdout: JSON.stringify({ ok: false }), stderr: '' })]
+  ]
+  for (const [label, respond] of fullShowFailures) {
+    const result = await commandWithWorkerEngramDisabled(launchEvent({ agent: 'codex', command: 'codex', terminalId: 'term-1' }), baseOptions({
+      runExecutable: async (_exe, argv) => argv[1] === 'worker-list'
+        ? workerListOk([mainRow, { dispatchId: 'd-agentless', state: 'starting', workspace: WORKSPACE_ID, terminal: null }])
+        : argv[1] === 'worker-show' ? respond() : mainTask()
+    }))
+    assert.equal(result, disabledCodex, `expected conservative fallback on agent-less worker-show ${label}`)
+  }
+
+  let tickFullShow = 0
+  let fullShowCalled = false
+  assert.equal(
+    await commandWithWorkerEngramDisabled(launchEvent({ agent: 'codex', command: 'codex', terminalId: 'term-1' }), baseOptions({
+      now: () => [0, 0, 100, 1800][Math.min(tickFullShow++, 3)],
+      runExecutable: async (_exe, argv) => argv[1] === 'worker-list'
+        ? workerListOk([mainRow, { dispatchId: 'd-agentless', state: 'starting', workspace: WORKSPACE_ID, terminal: null }])
+        : argv[1] === 'worker-show' ? (fullShowCalled = true, assert.fail('unexpected worker-show')) : mainTask()
+    })),
+    disabledCodex
+  )
+  assert.equal(fullShowCalled, false)
+
+  // Preserves fail-open behavior when no provisional main match was seen.
+  let tickNoMain = 0
+  assert.equal(
+    await commandWithWorkerEngramDisabled(launchEvent({ agent: 'codex', command: 'codex', terminalId: 'term-1' }), baseOptions({
+      now: () => [0, 0, 1800][Math.min(tickNoMain++, 2)],
+      runExecutable: async () => workerListOk([{ dispatchId: 'd-agentless', state: 'starting', workspace: WORKSPACE_ID, terminal: null }])
+    })),
+    undefined
+  )
+  assert.equal(
+    await commandWithWorkerEngramDisabled(launchEvent({ agent: 'codex', command: 'codex', terminalId: 'term-1' }), baseOptions({
+      runExecutable: async (_exe, argv) => {
+        if (argv[1] === 'worker-list') return workerListOk([{ dispatchId: 'd-agentless', state: 'starting', workspace: WORKSPACE_ID, terminal: null }])
+        throw new Error('full show failed')
+      }
+    })),
+    undefined
+  )
+})

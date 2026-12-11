@@ -235,14 +235,36 @@ export async function commandWithWorkerEngramDisabled(
     const seenCursors = new Set<string>()
     let cursor: string | undefined
     let matched = false
+    let sawProvisionalMain = false
     while (!matched) {
       const remaining = Math.floor(deadline - now())
-      if (remaining <= 0) return undefined
+      if (remaining <= 0) {
+        if (sawProvisionalMain) {
+          matched = true
+          break
+        }
+        return undefined
+      }
       const argv = cursor ? [...WORKER_LIST, '--cursor', cursor] : WORKER_LIST
-      const { stdout } = await options.runExecutable(executable, argv, cliEnv, undefined, remaining)
-      const parsed = JSON.parse(stdout)
-      const result = parsed?.result
-      if (parsed?.ok !== true || !Array.isArray(result?.workers) || result.scope?.source === 'bound') {
+      let parsed: unknown
+      try {
+        const { stdout } = await options.runExecutable(executable, argv, cliEnv, undefined, remaining)
+        parsed = JSON.parse(stdout)
+      } catch {
+        if (sawProvisionalMain) {
+          matched = true
+          break
+        }
+        return undefined
+      }
+      const parsedRecord = asRecord(parsed)
+      const result = asRecord(parsedRecord?.result)
+      const scope = asRecord(result?.scope)
+      if (parsedRecord?.ok !== true || !Array.isArray(result?.workers) || scope?.source === 'bound') {
+        if (sawProvisionalMain) {
+          matched = true
+          break
+        }
         return undefined
       }
       for (const rawRow of result.workers) {
@@ -260,6 +282,7 @@ export async function commandWithWorkerEngramDisabled(
             const check = await isMainSessionDispatch(row)
             if (check.isMain) {
               if (isExactTerminal(row, check.agentTerminalHandle)) return undefined
+              sawProvisionalMain = true
               continue
             }
             matched = true
@@ -270,7 +293,13 @@ export async function commandWithWorkerEngramDisabled(
         const dispatchId = row.agent == null ? validOrcaId(row.dispatchId) : undefined
         if (dispatchId) {
           const showRemaining = Math.floor(deadline - now())
-          if (showRemaining <= 0) return undefined
+          if (showRemaining <= 0) {
+            if (sawProvisionalMain) {
+              matched = true
+              break
+            }
+            return undefined
+          }
           try {
             const { stdout: showStdout } = await options.runExecutable(
               executable,
@@ -280,7 +309,13 @@ export async function commandWithWorkerEngramDisabled(
               showRemaining
             )
             const shown = JSON.parse(showStdout)
-            if (shown?.ok !== true) continue
+            if (shown?.ok !== true) {
+              if (sawProvisionalMain) {
+                matched = true
+                break
+              }
+              continue
+            }
             const worker = shown.result?.worker
             const declaredAgent =
               worker?.startOptions?.launch?.effective?.agent ??
@@ -297,19 +332,28 @@ export async function commandWithWorkerEngramDisabled(
               const check = await isMainSessionDispatch(row, shown.result ?? null)
               if (check.isMain) {
                 if (isExactTerminal(row, worker?.agentTerminalHandle)) return undefined
+                sawProvisionalMain = true
                 continue
               }
               matched = true
               break
             }
           } catch {
+            if (sawProvisionalMain) {
+              matched = true
+              break
+            }
             continue
           }
         }
       }
       if (matched) break
       const nextCursor = result.nextCursor
-      if (typeof nextCursor !== 'string' || !nextCursor.trim() || seenCursors.has(nextCursor)) {
+      if (typeof nextCursor !== 'string' || !nextCursor.trim()) {
+        break
+      }
+      if (seenCursors.has(nextCursor)) {
+        if (sawProvisionalMain) matched = true
         break
       }
       seenCursors.add(nextCursor)
