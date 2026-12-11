@@ -1101,9 +1101,11 @@ if [[ "$ec" == 0 && "$out" != *hc_terminal* ]]; then pass=$((pass+1)); echo "PAS
 
 # --- T3 Code thread detection ---
 T3_HOME="$T/t3-code"; mkdir -p "$T3_HOME"
-cat > "$T3_HOME/profiles.json" <<'JSON'
+# Windows refuses model names with whitespace; POSIX keeps the only spaced-name coverage.
+t3_model="Gemini 3.6 Flash (High)"; if [[ "$platform" == win32 ]]; then t3_model=gemini-4-hydrogen; fi
+cat > "$T3_HOME/profiles.json" <<JSON
 {"default": "mixed", "profiles": {"mixed": {
-  "explore": {"agent": "antigravity", "model": "Gemini 3.6 Flash (High)", "effort": "medium"},
+  "explore": {"agent": "antigravity", "model": "$t3_model", "effort": "medium"},
   "write": {"agent": "claude", "model": "claude-sonnet-5-5", "effort": "high"},
   "verify": {"agent": "codex", "model": "gpt-6.2-sol", "effort": "xhigh"},
   "review": {"agent": "codex", "model": "gpt-6.2-sol"},
@@ -1111,7 +1113,7 @@ cat > "$T3_HOME/profiles.json" <<'JSON'
   "review-risk": {"agent": "grok", "model": "grok-5"}
 }}}
 JSON
-if "$PYEXE" -I - "$P" "$T3_HOME" "$HOME" "$PATH" "$hc_cli" "$T/hc.log" <<'PY'
+if "$PYEXE" -I - "$P" "$T3_HOME" "$HOME" "$PATH" "$hc_cli" "$T/hc.log" "$t3_model" <<'PY'
 import json
 import os
 from pathlib import Path
@@ -1119,7 +1121,7 @@ import subprocess
 import sys
 import unittest
 
-script, odd_home, home, path, hc_cli, hc_log = sys.argv[1:]
+script, odd_home, home, path, hc_cli, hc_log, t3_model = sys.argv[1:]
 THREAD = "3dc98956-07f0-4b3c-ad83-e7378d227fb0"
 CHILD = f"thread:delegated-task:command%3Amcp%3A{THREAD}%3Adelegate-task%3A{THREAD}"
 CLAUDE = {"CLAUDE_CODE_SESSION_ID": "s1"}
@@ -1204,7 +1206,7 @@ class T3Code(unittest.TestCase):
     def test_target_for_each_agent(self):
         codex = {"CODEX_THREAD_ID": "c1"}
         for role, session, want in (
-            ("explore", CLAUDE, {"driverKind": "antigravity", "model": "Gemini 3.6 Flash (High)",
+            ("explore", CLAUDE, {"driverKind": "antigravity", "model": t3_model,
                                  "options": {"thought_level": "medium"}}),
             ("write", codex, {"driverKind": "claudeAgent", "model": "claude-sonnet-5-5",
                               "options": {"effort": "high"}}),
