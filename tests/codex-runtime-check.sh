@@ -20,63 +20,72 @@ cat > "$HOME/.config/odd-flow/profiles.json" <<'EOF'
 EOF
 CLAUDE_CODE_SESSION_ID=s1 python3 -I "$root/skills/odd-flow/scripts/profile.py" use fd >/dev/null
 sha() { printf %s "$1" | sha256; }
-out=$(echo '{"session_id":"c2","source":"startup"}' | CLAUDE_CODE_SESSION_ID=s1 PLUGIN_ROOT="$root" CLAUDE_PLUGIN_ROOT=/nonexistent python3 -I "$root/scripts/session-start.py" --runtime codex)
+# Run a hook on stdin and print its additional context. Without context, a Claude hook prints nothing and a
+# Codex hook prints an empty one. A failed hook or any other output prints text that no check expects,
+# because an exit status is lost inside "$(...)".
+hook_context() {
+  local runtime=$1 script=$2 event=UserPromptSubmit output
+  if [ "$script" = session-start.py ]; then event=SessionStart; fi
+  set --
+  if [ "$runtime" = codex ]; then set -- --runtime codex; fi
+  if ! output=$(python3 -I "$root/scripts/$script" "$@"); then echo "hook failed"; return; fi
+  if [ "$runtime" = claude ] && [ -z "$output" ]; then return; fi
+  printf '%s' "$output" | python3 -I -X utf8 -c '
+import json, sys
+runtime, event = sys.argv[1:]
+output = json.load(sys.stdin)
+context = output["hookSpecificOutput"]["additionalContext"]
+assert output == {"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}, output
+assert isinstance(context, str) and (context or runtime == "codex"), output
+print(context)' "$runtime" "$event" || echo "invalid hook output"
+}
+out=$(echo '{"session_id":"c2","source":"startup"}' | CLAUDE_CODE_SESSION_ID=s1 PLUGIN_ROOT="$root" CLAUDE_PLUGIN_ROOT=/nonexistent hook_context codex session-start.py)
 check "codex ignores inherited Claude session" '[[ "$out" == *"profile: org (file default); session key: CODEX_THREAD_ID; agent: codex"* ]]'
-out=$(echo '{"session_id":"c2","prompt":"# Role: verify"}' | CLAUDE_CODE_SESSION_ID=s1 PLUGIN_ROOT="$root" PLUGIN_DATA="$tmp/pd" CLAUDE_PLUGIN_DATA="$tmp/cpd" python3 -I "$root/scripts/prompt-submit.py" --runtime codex)
+out=$(echo '{"session_id":"c2","prompt":"# Role: verify"}' | CLAUDE_CODE_SESSION_ID=s1 PLUGIN_ROOT="$root" PLUGIN_DATA="$tmp/pd" CLAUDE_PLUGIN_DATA="$tmp/cpd" hook_context codex prompt-submit.py)
 check "codex marker under PLUGIN_DATA" '[ "$(cat "$tmp/pd/prompt-sessions/$(sha c2)")" = worker ] && [ ! -e "$tmp/cpd" ]'
-check "codex organic prints empty context" '[ "$out" = '"'"'{"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ""}}'"'"' ]'
-out=$(echo '{"session_id":"s3","source":"startup"}' | PLUGIN_ROOT=/nonexistent CODEX_THREAD_ID=c9 python3 -I "$root/scripts/session-start.py")
+check "codex organic prints empty context" '[ -z "$out" ]'
+out=$(echo '{"session_id":"s3","source":"startup"}' | PLUGIN_ROOT=/nonexistent CODEX_THREAD_ID=c9 hook_context claude session-start.py)
 check "claude mode keeps CLAUDE key" '[[ "$out" == *"session key: CLAUDE_CODE_SESSION_ID; agent: claude"* ]]'
-out=$(echo '{"session_id":"s3","prompt":"# Role: write"}' | ODD_ORCHESTRATOR_MODE=full-delegation PLUGIN_DATA="$tmp/pd2" CLAUDE_PLUGIN_DATA="$tmp/cpd2" python3 -I "$root/scripts/prompt-submit.py")
+out=$(echo '{"session_id":"s3","prompt":"# Role: write"}' | ODD_ORCHESTRATOR_MODE=full-delegation PLUGIN_DATA="$tmp/pd2" CLAUDE_PLUGIN_DATA="$tmp/cpd2" hook_context claude prompt-submit.py)
 check "claude marker under CLAUDE_PLUGIN_DATA" '[ "$(cat "$tmp/cpd2/prompt-sessions/$(sha s3)")" = worker ] && [ ! -e "$tmp/pd2" ]'
 worker_line="You are a dispatched worker. Follow your spec's role rules, not the coordinator rules from session start."
-context=$(printf '%s' "$out" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["hookSpecificOutput"]["additionalContext"])')
-check "claude full delegation worker gets role context" '[ "$context" = "$worker_line" ]'
+check "claude full delegation worker gets role context" '[ "$out" = "$worker_line" ]'
 
 switch_hook() {
-  local script=$1
-  shift
   printf '{"session_id":"codex-switch","source":"resume","prompt":"hello"}\n' |
-    PLUGIN_ROOT="$root" PLUGIN_DATA="$tmp/switch" CLAUDE_PLUGIN_DATA="$tmp/wrong" \
-    env "$@" python3 -I "$root/scripts/$script" --runtime codex
-}
-codex_context() {
-  python3 -I -c 'import json, sys; output = json.load(sys.stdin)["hookSpecificOutput"]; assert output["hookEventName"] == "UserPromptSubmit"; print(output["additionalContext"])'
+    PLUGIN_ROOT="$root" PLUGIN_DATA="$tmp/switch" CLAUDE_PLUGIN_DATA="$tmp/wrong" hook_context codex "$1"
 }
 mode_marker="$tmp/switch/session-modes/$(sha codex-switch)"
-switch_hook session-start.py ODD_ORCHESTRATOR_MODE=full-delegation >/dev/null
+out=$(ODD_ORCHESTRATOR_MODE=full-delegation switch_hook session-start.py)
+check "Codex SessionStart gives full-delegation context" '[[ "$out" == *"mode: full-delegation"* ]]'
 check "Codex SessionStart records under PLUGIN_DATA" '[[ -f "$mode_marker" && "$(cat "$mode_marker")" == full-delegation && ! -e "$tmp/wrong" ]]'
-out=$(switch_hook prompt-submit.py | codex_context)
+out=$(switch_hook prompt-submit.py)
 check "Codex organic switch emits exactly the notice" '[ "$out" = "odd-flow mode changed to organic (default); the session-start full-delegation rules no longer apply. Rules: skills/odd-flow/references/mode-organic.md." ]'
-out=$(switch_hook prompt-submit.py | codex_context)
+out=$(switch_hook prompt-submit.py)
 check "Codex organic notice does not repeat" '[ -z "$out" ]'
 seed="$tmp/seed"
-out=$(printf '{"session_id":"codex-seed","prompt":"hello"}\n' | PLUGIN_DATA="$seed" python3 -I "$root/scripts/prompt-submit.py" --runtime codex | codex_context)
+out=$(printf '{"session_id":"codex-seed","prompt":"hello"}\n' | PLUGIN_DATA="$seed" hook_context codex prompt-submit.py)
 mode_marker="$seed/session-modes/$(sha codex-seed)"
 check "first Codex prompt seeds missing mode without a notice" '[[ -z "$out" && -f "$mode_marker" && "$(cat "$mode_marker")" == organic ]]'
 
 run_ps() {
-  local session=$1 prompt=$2 data=$3
-  shift 3
+  local session=$1 prompt=$2 runtime=$3
   printf '{"session_id":"%s","prompt":%s}\n' "$session" "$prompt" |
-    ODD_ORCHESTRATOR_MODE=full-delegation PLUGIN_ROOT="$root" PLUGIN_DATA="$tmp/$data" CLAUDE_PLUGIN_DATA="$tmp/$data" \
-    python3 -I "$root/scripts/prompt-submit.py" "$@" |
-    python3 -I -c 'import json, sys; print(json.load(sys.stdin)["hookSpecificOutput"]["additionalContext"])'
+    ODD_ORCHESTRATOR_MODE=full-delegation PLUGIN_ROOT="$root" PLUGIN_DATA="$tmp/$runtime" CLAUDE_PLUGIN_DATA="$tmp/$runtime" \
+    hook_context "$runtime" prompt-submit.py
 }
 for rt in claude codex; do
-  set --
-  if [ "$rt" = codex ]; then set -- --runtime codex; fi
   o2='"Please carry out this task from my Orca coordinator by following the brief I pasted below.\n\nx"'
-  check "orca2 worker first prompt [$rt]" '[ "$(run_ps w9 "$o2" "$rt" "$@")" = "$worker_line" ]'
-  check "worker line persists [$rt]" '[ "$(run_ps w9 "\"hello\"" "$rt" "$@")" = "$worker_line" ]'
-  check "advise role marks worker [$rt]" '[ "$(run_ps a9 "\"# Role: advise\"" "$rt" "$@")" = "$worker_line" ]'
-  run_ps p9 '"hello"' "$rt" "$@" >/dev/null
-  check "parent gets no worker line [$rt]" '[[ "$(run_ps p9 "\"# Role: write\"" "$rt" "$@")" == "" ]]'
-  check "repeat prompt without a mode change emits nothing [$rt]" '[ -z "$(run_ps p9 "\"again\"" "$rt" "$@")" ]'
-  check "role must be whole first line [$rt]" '[[ "$(run_ps x9 "\"# Role: write extra\"" "$rt" "$@")" == "" ]]'
-  check "no data dir keeps coordinator [$rt]" '[[ "$(printf "%s\n" "{\"session_id\":\"n9\",\"prompt\":\"# Role: write\"}" | ODD_ORCHESTRATOR_MODE=full-delegation PLUGIN_ROOT="$root" python3 -I "$root/scripts/prompt-submit.py" "$@")" == "" ]]'
-  check "dispatched main session gets no worker line [$rt]" '[[ "$(run_ps m9 "\"You are working inside Orca, a multi-agent IDE.\nDispatch data\n\n=== TASK ===\r\n# odd-flow: main\r\nTask\"" "$rt" "$@")" == "" ]]'
-  check "dispatched role worker keeps the worker line [$rt]" '[ "$(run_ps r9 "\"You are working inside Orca, a multi-agent IDE.\nDispatch data\n\n=== TASK ===\n# Role: write\nTask\"" "$rt" "$@")" = "$worker_line" ]'
+  check "orca2 worker first prompt [$rt]" '[ "$(run_ps w9 "$o2" "$rt")" = "$worker_line" ]'
+  check "worker line persists [$rt]" '[ "$(run_ps w9 "\"hello\"" "$rt")" = "$worker_line" ]'
+  check "advise role marks worker [$rt]" '[ "$(run_ps a9 "\"# Role: advise\"" "$rt")" = "$worker_line" ]'
+  check "first prompt without a mode change emits nothing [$rt]" '[ -z "$(run_ps p9 "\"hello\"" "$rt")" ]'
+  check "parent gets no worker line [$rt]" '[[ "$(run_ps p9 "\"# Role: write\"" "$rt")" == "" ]]'
+  check "repeat prompt without a mode change emits nothing [$rt]" '[ -z "$(run_ps p9 "\"again\"" "$rt")" ]'
+  check "role must be whole first line [$rt]" '[[ "$(run_ps x9 "\"# Role: write extra\"" "$rt")" == "" ]]'
+  check "no data dir keeps coordinator [$rt]" '[[ "$(printf "%s\n" "{\"session_id\":\"n9\",\"prompt\":\"# Role: write\"}" | ODD_ORCHESTRATOR_MODE=full-delegation PLUGIN_ROOT="$root" hook_context "$rt" prompt-submit.py)" == "" ]]'
+  check "dispatched main session gets no worker line [$rt]" '[[ "$(run_ps m9 "\"You are working inside Orca, a multi-agent IDE.\nDispatch data\n\n=== TASK ===\r\n# odd-flow: main\r\nTask\"" "$rt")" == "" ]]'
+  check "dispatched role worker keeps the worker line [$rt]" '[ "$(run_ps r9 "\"You are working inside Orca, a multi-agent IDE.\nDispatch data\n\n=== TASK ===\n# Role: write\nTask\"" "$rt")" = "$worker_line" ]'
 done
 export ODD_FLOW_STATE_DIR="$tmp"
 windows_token_acl() {
@@ -126,7 +135,7 @@ with os.fdopen(os.open(record, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w"
 PYTHON
 }
 marker_prompt() {
-  run_ps "$1" "\"Updated Orca dispatch\\n$2\"" codex --runtime codex
+  run_ps "$1" "\"Updated Orca dispatch\\n$2\"" codex
 }
 token=11111111111111111111111111111111
 issue "$token" verify 0
@@ -140,11 +149,11 @@ token=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 issue "$token" write 0
 dispatch="\"You are working inside Orca, a multi-agent IDE.\n# Role: write\n\nodd-flow-worker: write $token\""
 for session in tokened-dispatch reused-tokened-dispatch; do
-  out=$(run_ps "$session" "$dispatch" codex --runtime codex)
+  out=$(run_ps "$session" "$dispatch" codex)
   check "$session gives Codex worker context" '[ "$out" = "$worker_line" ]'
   check "$session leaves no Codex token record" '[ ! -e "$ODD_FLOW_STATE_DIR/worker-tokens/$(sha "$token")" ]'
 done
-out=$(run_ps copied-dispatch-marker "\"odd-flow-worker: write $token\"" codex --runtime codex)
+out=$(run_ps copied-dispatch-marker "\"odd-flow-worker: write $token\"" codex)
 check "copied dispatch marker leaves the new Codex session in coordinator context" '[[ "$out" == "" ]]'
 
 out=$(marker_prompt bare-marker "odd-flow-worker: verify")
@@ -186,7 +195,7 @@ done
 
 token=99999999999999999999999999999999
 issue "$token" verify 0
-out=$(run_ps t3-wrapped "\"[T3 Code: the agent in T3 thread \\\"x\\\" sent this message, not the user.]\n\n# Role: verify\n\nodd-flow-worker: verify $token\n\n## Task\n\nCheck it.\"" codex --runtime codex)
+out=$(run_ps t3-wrapped "\"[T3 Code: the agent in T3 thread \\\"x\\\" sent this message, not the user.]\n\n# Role: verify\n\nodd-flow-worker: verify $token\n\n## Task\n\nCheck it.\"" codex)
 check "marker inside a T3 message gives Codex worker context" '[ "$out" = "$worker_line" ]'
 
 token=00000000000000000000000000000000
