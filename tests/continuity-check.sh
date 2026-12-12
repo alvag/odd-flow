@@ -29,6 +29,7 @@ for block in core-block.md core-block-full-delegation.md; do
   has "$block: run the next step" 'next step you can run now; run it' "$section"
   has "$block: interpret short replies in context" 'against the immediately preceding proposal' "$section"
   has "$block: preference is not authorization" 'Accepting a preference alone does not authorize implementation' "$section"
+  has "$block: pushback judged on its merits" 'When the user challenges your work, judge it on its merits: defend reasoning that still holds, investigate when unsure, and name and fix a real mistake.' "$section"
   has "$block: stop conditions" 'Stop only for a real human decision' "$section"
   if [[ "$section" == *'binds only the work it names'* && "$section" == *'continue independent authorized work'* ]]; then
     ok "$block: scoped stop"

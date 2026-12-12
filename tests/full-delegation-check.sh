@@ -24,7 +24,7 @@ ctx() { python3 -I -X utf8 -c 'import json,sys; d=sys.stdin.read(); print(json.l
 explore_rule='- Read directly by default; delegated compact-answer reading uses the profile'\''s `explore` role (`profile.py resolve explore`), never a generic or built-in subagent.'
 
 # --- organic keeps its expected core block and routing ---
-[[ "$(tr -d '\r' < "$S/assets/core-block.md" | sha256)" == "81574ff05c359dc4dc245b795eff090c7c42f60f316da0f0130896a9e5c8dc2b" ]] \
+[[ "$(tr -d '\r' < "$S/assets/core-block.md" | sha256)" == "1257e8c3d55a1004e8ec74703687e524955d2d25c05bc6e9997586ea995c9674" ]] \
   && ok "organic core block matches expected bytes" || ko "organic core block matches expected bytes"
 
 out=$(hook session-start.py '{"source":"startup","session_id":"s1"}' ODD_PROFILE=B | ctx)
@@ -123,7 +123,7 @@ out=$(hook prompt-submit.py '{"session_id":"s3"}' ODD_ORCHESTRATOR_MODE=bogus); 
 
 full=$(cat "$S/references/mode-full-delegation.md" 2>/dev/null)
 core=$(cat "$S/assets/core-block-full-delegation.md")
-scope='Every authorized change inside the workspace goes to a bounded writer, whether the workspace is a Git repository or a project folder without Git.'
+scope='Every authorized change inside the workspace (the Git top level, or the session'\''s project directory without Git) goes to a bounded writer'
 [[ "$full" == *"$scope"* && "$core" == *"$scope"* ]] \
   && ok "full delegation: workspace scope in both prompts" || ko "full delegation: workspace scope in both prompts" "missing from mode or core: $scope"
 parent_writes='The parent writes only: scratch files outside the workspace (specs, messages, temporary indexes); `odd/tasks/*.md`; Engram; Git operations (stage, commit, merge, candidate commits, resolving conflicts in unmerged files during a Git operation); files written by `scripts/profile.py` or `scripts/init.py` after the user confirms their diff; scratch cleanup.'
