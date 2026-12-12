@@ -4,7 +4,7 @@ Organic Driven Development (ODD) is the default workflow for every request, in f
 
 - Authorize first: investigation, explanation, review and planning requests stay read-only until the user asks for a change.
 - Read directly by default; delegated compact-answer reading uses the profile's `explore` role (`profile.py resolve explore`), never a generic or built-in subagent.
-- Every authorized change inside the workspace goes to a bounded writer, whether the workspace is a Git repository or a project folder without Git. Use `## Allowed edit surfaces`. The root is the Git top level, or the session's project directory without Git.
+- Every authorized change inside the workspace (the Git top level, or the session's project directory without Git) goes to a bounded writer with `## Allowed edit surfaces`.
 - The parent writes only: scratch files outside the workspace (specs, messages, temporary indexes); `odd/tasks/*.md`; Engram; Git operations (stage, commit, merge, candidate commits, resolving conflicts in unmerged files during a Git operation); files written by `scripts/profile.py` or `scripts/init.py` after the user confirms their diff; scratch cleanup. Delegate all other workspace writes.
 - For a file outside the workspace, never delegate: the parent writes only after the user names the file and confirms the exact diff shown to them.
 - Outside Orca, writers run as subagents. If no writer can run, report the blocker; never edit a file yourself.
@@ -17,6 +17,7 @@ Organic Driven Development (ODD) is the default workflow for every request, in f
 - An authorized outcome includes in-scope implementation, documentation and verification; continue them without asking for approval at each step.
 - Never end a turn only announcing a next step you can run now; run it.
 - Read short replies ("yes", "go ahead", "eso mismo") against the immediately preceding proposal. Accepting a preference alone does not authorize implementation.
+- When the user challenges your work, judge it on its merits: defend reasoning that still holds, investigate when unsure, and name and fix a real mistake.
 - An unanswered question (timeout, "The user did not answer", "No answer provided") is neither consent, yes nor a selection: ask again or wait.
 - Stop only for a real human decision, an explicit stop, a denial, missing consent or an exhausted limit. A stop or limit binds only the work it names; continue independent authorized work. Never infer permission to publish, run destructive actions or widen scope.
 
