@@ -68,6 +68,7 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Changed
 
+- `skills/odd-flow/assets/roles/write.md`, `skills/odd-flow/assets/roles/verify.md` and `skills/odd-flow/references/mode-organic.md` now require identifying and reusing the rule behind any existing guarantee a change could break (with the smallest missing regression test as the only exception to "no extra cases" for writers, and citing the covering test or reporting the concrete gap without speculative demands for verifiers) and checking consumer-side effects rather than relying on a success signal alone, keeping protected state intact on rejection and reporting unobserved effects (#306).
 - Write, verify and explore prompts now tell the worker to stop the background processes it started, children included, by PID or task id and never by name or port, and to list any it could not stop (#286).
 - `scripts/prompt-submit.py` accepts a valid `odd-flow-worker:` marker on any full line of the first prompt instead of only the last one, so text that a runtime or launcher adds around a brief no longer hides the worker. It uses only the first valid token.
 - Explore and write reports now carry bugs seen outside the task, and the close lists them as follow-ups for the person instead of fixing them in the branch (#269).
