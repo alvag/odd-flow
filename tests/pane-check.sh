@@ -745,17 +745,28 @@ expect "outside Orca: refuse" 2 "$ec" "workers fall back to subagents or inline"
 
 out=$(parent="" structured_session=1 agent_session=chat_abc open_pane --role verify --cols 200); ec=$?
 expect "chat session: exit 0 with handle null and no Orca calls" 0 "$ec" \
-  '"placement": "tab", "handle": null, "parent": null, "target": null, "reason": "chat session; workers start with worker-start in their own tab"' \
+  '"placement": "chat", "handle": null, "parent": null, "target": null, "reason": "chat session; workers start with worker-start without opening a terminal"' \
   $'\nargv:\n\nend argv'
 
 out=$(text_output=1 parent="" structured_session=1 agent_session=chat_abc open_pane --role explore); ec=$?
-expect "chat session text: prints tab placement note and role notice without Orca calls" 0 "$ec" \
-  'pane: tab -: chat session; workers start with worker-start in their own tab | explore -> antigravity / gemini-4 / effort low' \
+expect "chat session text: prints chat placement note and role notice without Orca calls" 0 "$ec" \
+  'pane: chat -: chat session; workers start with worker-start without opening a terminal | explore -> antigravity / gemini-4 / effort low' \
   $'\nargv:\n\nend argv'
 
 out=$(parent="" structured_session=1 agent_session='chat_a`b' open_pane --role verify --cols 200); ec=$?
 expect "chat session with malformed id: refuse without Orca calls" 2 "$ec" \
   "workers fall back to subagents or inline" $'\nargv:\n\nend argv'
+
+for role in verify explore; do
+  out=$(parent=structworker_parent structured_session=1 agent_session=chat_abc open_pane --role "$role" --cols 200); ec=$?
+  expect "dispatched chat $role: chat placement without Orca calls" 0 "$ec" \
+    '"placement": "chat", "handle": null, "parent": null, "target": null, "reason": "chat session; workers start with worker-start without opening a terminal"' \
+    $'\nargv:\n\nend argv'
+done
+
+out=$(parent=structworker_parent open_pane --role verify --cols 200); ec=$?
+expect "chat handle without chat session: refuse without Orca calls" 2 "$ec" \
+  "chat handle without an active chat session" $'\nargv:\n\nend argv'
 
 layout "$p"
 base_term=$(open_pane --role verify --cols 160); base_ec=$?
@@ -970,7 +981,13 @@ expect "unconfigured advise via --role exits 2 without Orca calls" 2 "$ec" \
 out=$(open_pane --spec-file "$T/advise-spec.md" --cols 200); ec=$?
 expect "unconfigured advise via --spec-file exits 2 without Orca calls" 2 "$ec" \
   "odd-flow: role 'advise' is not configured in profile 'test'" $'\nargv:\n\nend argv'
+out=$(parent=structworker_parent structured_session=1 agent_session=chat_abc open_pane --role advise --cols 200); ec=$?
+expect "dispatched chat: unconfigured advise exits 2 without Orca calls" 2 "$ec" \
+  "odd-flow: role 'advise' is not configured in profile 'test'" $'\nargv:\n\nend argv'
 printf '%s\n' '{"default":"test","profiles":{"test":{"advise":{"agent":"claude"}}}}' >"$T/profiles.json"
+out=$(parent=structworker_parent structured_session=1 agent_session=chat_abc open_pane --role advise --cols 200); ec=$?
+expect "dispatched chat: configured advise places a chat without Orca calls" 0 "$ec" \
+  '"placement": "chat", "handle": null' $'\nargv:\n\nend argv'
 out=$(open_pane --spec-file "$T/advise-spec.md" --cols 160); ec=$?
 expect "configured advise via --spec-file opens normally" 0 "$ec" \
   '"placement": "split-right", "handle": "term_new"' "$list_call$right_call$title_call"

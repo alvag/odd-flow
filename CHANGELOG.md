@@ -23,6 +23,7 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Fixed
 
+- When the main session is an Orca chat, including a dispatched `structworker_` chat, every role now starts through plain `worker-start` without opening a terminal: `skills/odd-flow/scripts/profile.py` detects the chat and reports `split_command: null`, and `pane.py open` returns `placement: "chat"` with `handle: null` without calling Orca. The dispatch, escalation, Antigravity and permission prompt docs now cover chat workers, including that installed Engram stays loaded in them, and the checks pin it (#308).
 - In full-delegation mode, an Antigravity parent writing to its own conversation's `scratch` folder (under the `artifactDirectoryPath` the hook receives) no longer stops at an approval prompt. Other conversations' scratch, the rest of the app folder, and links or `..` that leave `scratch` still ask (#302).
 - The Codex `Hooks need review` menu steps in `skills/odd-flow/references/orca-codex.md` now confirm the choice with `ORCA terminal send --terminal <handle> --enter` alone, because Orca 1.4.305 rejects an empty `--text` and left the menu open (#295).
 

@@ -18,7 +18,7 @@ Resolve the Orca executable as the installed `orchestration` skill says (`ORCA_C
    `pane.py` reads the role from the spec and resolves agent, model and effort itself; launch with what it returns. Pass `--role <role>` too for `review-*` roles. Run `pane.py open` again for every launch; never reuse a placement result or handle.
    On non-zero exit, report the error without launching. Load [orca-recovery.md](orca-recovery.md) on that exit, `orphan_leaf`, an unusable reply, or a Windows parent. Report any `title_error` and continue.
    - A returned `handle` (Claude, Antigravity and Codex on Windows; split pane or tab): use it for terminal steps 1, 3 and 4 below and skip step 2.
-   - Only when `handle` is `null`: start via the resolve `launch` field.
+   - Only when `handle` is `null`: start via the resolve `launch` field. This includes Orca chats (`placement: "chat"`, no terminal opened): every role uses plain `worker-start`.
    - `worker-start`:
      `ORCA orchestration worker-start --environment local --spec-file <file> --task-title "<T# role: short title>" --worktree current <flags>`
      For a dependent unit, create the Task up front with terminal step 1. Once it can launch, use `--task <taskId>` instead of `--spec-file` and `--task-title`.
@@ -71,7 +71,7 @@ An agent or model launch failure is not an Orca outage: report it under hard rul
 ## Limits
 
 - `--effort` requires `--model`; neither combines with `--terminal`. An `effort`-only role is invalid.
-- Claude split, tab, and plugin-hooked (`agent.launch.before`) terminal `worker-start --agent claude` launches, except `# odd-flow: main` dispatches, pass the bundled `--settings` file: it disables only the Engram plugin (hooks and MCP server), allows the Orca lifecycle commands it lists, asks before `git push`, and sets no permission mode. Structured chat workers, launches without that plugin, and [folder launches without Git](no-git-folders.md#project-folders-without-git) (`ORCA agent launch ... <flags>`) still load installed Engram and get neither rule.
+- Claude split, tab, and plugin-hooked (`agent.launch.before`) terminal `worker-start --agent claude` launches, except `# odd-flow: main` dispatches, pass the bundled `--settings` file: it disables only the Engram plugin (hooks and MCP server), allows the Orca lifecycle commands it lists, asks before `git push`, and sets no permission mode. Structured chat workers, launches without that plugin, and [folder launches without Git](no-git-folders.md#project-folders-without-git) (`ORCA agent launch ... <flags>`) still load installed Engram and get neither rule; the role prompts' memory-tool ban is their barrier.
 - Antigravity cannot disable Engram per session. Subagent writers inherit the parent session's plugin hooks.
 - OpenCode takes no effort; agents outside Claude, Codex, Cursor, Antigravity, Grok, Muse, OMP and Pi use their own configured model.
 - `--worktree current` workers share your tree: parallel writers need disjoint surfaces or `--worktree new-child`.

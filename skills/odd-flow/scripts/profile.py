@@ -113,6 +113,9 @@ def orca_terminal():
     handle = os.environ.get("ORCA_TERMINAL_HANDLE", "").strip()
     # The handle reaches the session context through the SessionStart hook;
     # anything outside a plain identifier is treated as no terminal.
+    # Structured chats carry a synthetic structworker_ handle that no terminal verb accepts.
+    if handle.startswith("structworker_"):
+        return None
     return handle if ORCA_HANDLE_RE.fullmatch(handle) else None
 
 
@@ -208,7 +211,7 @@ def orca_line(mode=None, *, has_hc=False, has_t3=False):
         return f"orca: terminal {handle}; workers launch through Orca"
     chat = orca_chat()
     if chat:
-        return f"orca: chat session {chat}; workers start with worker-start in their own tab"
+        return f"orca: chat session {chat}; workers start with worker-start without opening a terminal"
     if has_hc:
         suffix = "workers launch through hc"
     elif has_t3:
@@ -216,7 +219,10 @@ def orca_line(mode=None, *, has_hc=False, has_t3=False):
     else:
         fallback = "subagents" if mode == "full-delegation" else "subagents or inline"
         suffix = f"workers fall back to {fallback}"
-    if os.environ.get("ORCA_TERMINAL_HANDLE", "").strip():
+    raw = os.environ.get("ORCA_TERMINAL_HANDLE", "").strip()
+    if raw.startswith("structworker_") and raw != "structworker_" and ORCA_HANDLE_RE.fullmatch(raw):
+        return f"orca: no Orca terminal (chat handle without an active chat session); {suffix}"
+    if raw:
         return f"orca: ORCA_TERMINAL_HANDLE is malformed (ignored); {suffix}"
     return f"orca: no Orca terminal (ORCA_TERMINAL_HANDLE unset); {suffix}"
 
@@ -568,7 +574,7 @@ def resolve_role(doc, role, *, selection=None, _hc_tid=_UNSET):
         agent, entry.get("model"), entry.get("effort") if entry.get("model") else None
     )
     split_command = command
-    if agent in SPLIT_CLIS:
+    if not chat and agent in SPLIT_CLIS:
         split_command = SPLIT_CLIS[agent]
         if entry.get("model"):
             split_command += f" --model {launch_arg('model', entry['model'])}"
