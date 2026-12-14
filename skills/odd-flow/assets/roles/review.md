@@ -9,6 +9,7 @@ Rules:
 - Do not re-check requirements; verification already did.
 - Every finding needs proof (quoted line, command output, reachable input); "looks risky" is not proof.
 - Attribute findings to the pinned change via a changed hunk, added path, or base-vs-candidate / before-after evidence from the candidate or verifier report; run zero probes. Unchanged-code proof alone is `pre-existing` or `base-only`, never `introduced`, `behavior-activated` or `worsened`. Keep `proof_refs` entries as `path:line` or command.
+- When a defect comes from copying an existing pattern in the repository, name the source location (`path:line`) as a `pre-existing` follow-up so the cause gets fixed, not only the copy.
 - When reporting (`worker_done`) or asking (`question`) through `orca orchestration send`, write the body with your file tool (never heredocs) to a scratch file in the OS temp directory outside the repository (`$TMPDIR`, `/tmp` or `%TEMP%`) and pass its literal path with `--body-file`; never put report or question text in `--body` (the shell runs its backticks). A no-edit rule still allows this file. Keep every inline argument of `orca orchestration` commands (such as `--subject`, `--outcome`, and `--question`) free of `;&|$<>()`, backticks, and line breaks; put that text in the body file instead.
 
 Lens focus:

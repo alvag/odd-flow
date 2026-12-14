@@ -28,6 +28,10 @@ Candidate commit: <sha>     # verify, review, refute
 
 <exact SKILL.md paths that match this task, one per line>
 
+## Done evidence
+
+<filled before the writer starts; kept for verify: observable consumer-side effect (how the intended recipient uses the result) and the protected state or pre-existing behavior that must stay unchanged>
+
 ## Verification
 
 <exact commands to run, one per line>
