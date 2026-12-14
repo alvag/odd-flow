@@ -42,6 +42,14 @@ decide=$(awk '/^## / { prompts = ($0 == "## Worker permission prompts") }
 need "${policy##*/} Decide step" "$decide" \
     "or that reaches outside the worker's worktree and its own temp scratch"
 
+need "${policy##*/} chat workers" "$docs" "in the worker's terminal or chat"
+need "${policy##*/} chat workers" "$docs" \
+    'Structured chat workers (`structworker_` handles) take no `orca terminal` verbs'
+
+dispatch=$(cat "$root/skills/odd-flow/references/orca-dispatch.md") || exit 1
+need orca-dispatch.md "$dispatch" '`placement: "chat"`'
+need orca-dispatch.md "$dispatch" "the role prompts' memory-tool ban is their barrier"
+
 block=$(cat "$core") || exit 1
 need "${core##*/}" "$block" \
     '- Operational matters such as in-scope worker prompts, tooling hiccups, retries and which checks run are settled under `references/escalation.md`; only what falls under its “Goes to the person” section reaches the person.'
