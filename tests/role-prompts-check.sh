@@ -35,8 +35,9 @@ need "$roles/verify.md" 'In a Git repository, make each copy a local clone into 
 need "$roles/verify.md" 'Report any skip caused by the copy under `unverified`.'
 need "$roles/verify.md" 'identify what establishes it (a caller, documented behavior, an invariant, a reproduced fault or a safety boundary), reuse the rule that already enforces it, and cite the covering test or report the concrete gap'
 need "$roles/verify.md" 'Do not demand changes for hypothetical uses or a preferred design'
-need "$roles/verify.md" 'a success signal alone is not proof—check that the intended recipient can use the result, that rejection leaves protected state intact (stored data byte-identical after rejected commands, hash before and after), and that pre-existing commands stay unchanged against the base commit copy'
+need "$roles/verify.md" 'Check `## Done evidence` and consumer-side invariants: a success signal alone is not proof—check that the intended recipient can use the result, that rejection leaves protected state intact (stored data byte-identical after rejected commands, hash before and after), and that pre-existing commands stay unchanged against the base commit copy'
 need "$roles/verify.md" 'Report under `unverified` any effect you cannot observe'
+need "$roles/verify.md" 'When a defect comes from copying an existing pattern in the repository, name the source location (`path:line`) under `advisories` as a follow-up so the cause gets fixed, not only the copy'
 
 need "$roles/explore.md" 'If a probe or measurement that spawns a process fails with a sandbox denial such as `EPERM`, report it as blocked, quote the command and error, and leave the measurement to the parent. Never return it as "no output".'
 
@@ -45,6 +46,7 @@ need "$roles/explore.md" '3. Open questions, what you did not read, and out-of-s
 
 need "$roles/review.md" '"proof_refs": ["path:line or command"]'
 need "$roles/review.md" 'never `introduced`'
+need "$roles/review.md" 'When a defect comes from copying an existing pattern in the repository, name the source location (`path:line`) as a `pre-existing` follow-up so the cause gets fixed, not only the copy'
 for lens in risk resilience readability reliability; do
     grep -qE "^- $lens: .*Do not flag" "$roles/review.md" || fail "$lens counterexample"
 done
@@ -62,10 +64,14 @@ need "$roles/write.md" 'risks: <Risk: item N (reason) | Risk: none>; out of scop
 need "$roles/write.md" 'implement the minimum change that turns it GREEN'
 need "$roles/write.md" 'When a change could break an existing guarantee, identify what establishes it (a caller, documented behavior, an invariant, a reproduced fault or a safety boundary) and reuse the rule that already enforces it'
 need "$roles/write.md" 'no extra cases except the smallest regression test for an at-risk guarantee with no covering test'
-need "$roles/write.md" 'Tests assert every observable effect through the public interface'
+need "$roles/write.md" 'Tests assert every observable effect through the public interface, including `## Done evidence`'
 need "$roles/write.md" 'A success signal alone is not proof: check the effect from the consumer'"'"'s side (can the intended recipient use the result?) and that rejection leaves protected state intact; if the effect cannot be observed, say what remains unverified under `risks`'
+need "$root/skills/odd-flow/assets/spec-template.md" '## Done evidence'
+need "$root/skills/odd-flow/assets/spec-template.md" 'filled before the writer starts; kept for verify: observable consumer-side effect (how the intended recipient uses the result) and the protected state or pre-existing behavior that must stay unchanged'
+need "$delegation" '`## Done evidence` (writers, `verify`)'
 need "$root/skills/odd-flow/references/mode-organic.md" 'When a change could break an existing guarantee, identify what establishes it (a caller, documented behavior, an invariant, a reproduced fault or a safety boundary) and reuse the rule that already enforces it'
 need "$root/skills/odd-flow/references/mode-organic.md" 'no other cases except the smallest regression test for an at-risk guarantee with no covering test'
+need "$root/skills/odd-flow/references/mode-organic.md" 'Before writing, state the observable evidence of done (consumer-side effect and state that must stay unchanged).'
 need "$root/skills/odd-flow/references/mode-organic.md" 'Tests assert every observable effect through the public interface'
 need "$root/skills/odd-flow/references/mode-organic.md" 'A success signal alone is not proof: check the effect from the consumer'"'"'s side (can the intended recipient use the result?) and that rejection leaves protected state intact; if the effect cannot be observed, say what remains unverified'
 need "$roles/write.md" 'Update help text and docs when a command, option or message changes'

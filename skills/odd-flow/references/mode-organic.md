@@ -13,7 +13,7 @@
 - When a change could break an existing guarantee, identify what establishes it (a caller, documented behavior, an invariant, a reproduced fault or a safety boundary) and reuse the rule that already enforces it.
 - Test-first when a runnable deterministic test and a clear expected outcome exist: RED, GREEN with the minimum change, refactor. One RED test per requested rule; one preservation test per existing command or option the change touches; no other cases except the smallest regression test for an at-risk guarantee with no covering test. Otherwise state the exception and run proportionate checks.
 - Differential check when the diff changes shared code that an unrequested command also uses: run that command against a base copy in `mktemp -d` and against the change; compare stdout, stderr, exit code. Any unrequested difference is a regression to fix and pin.
-- Tests assert every observable effect through the public interface. A success signal alone is not proof: check the effect from the consumer's side (can the intended recipient use the result?) and that rejection leaves protected state intact; if the effect cannot be observed, say what remains unverified.
+- Before writing, state the observable evidence of done (consumer-side effect and state that must stay unchanged). Tests assert every observable effect through the public interface. A success signal alone is not proof: check the effect from the consumer's side (can the intended recipient use the result?) and that rejection leaves protected state intact; if the effect cannot be observed, say what remains unverified.
 - Update help text and docs when a command, option or message changes.
 
 ## Writer triggers
