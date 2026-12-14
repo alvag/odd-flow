@@ -230,7 +230,7 @@ ARGS="resolve verify --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1); ec=$?
 expect "resolve: no orca terminal, launch unchanged" '"launch": "worker-start", "terminal_command": null, "orca_terminal": null' "$out" 0 $ec
 
 ARGS="show"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ORCA_STRUCTURED_SESSION=1 ORCA_AGENT_SESSION_ID=chat_abc); ec=$?
-expect "show: inside an Orca chat session" "orca: chat session chat_abc; workers start with worker-start in their own tab" "$out" 0 $ec
+expect "show: inside an Orca chat session" "orca: chat session chat_abc; workers start with worker-start without opening a terminal" "$out" 0 $ec
 
 ARGS="show --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ORCA_STRUCTURED_SESSION=1 ORCA_AGENT_SESSION_ID=chat_abc); ec=$?
 expect "show --json: chat session includes orca_chat" '"orca_chat": "chat_abc"' "$out" 0 $ec
@@ -268,6 +268,59 @@ for check_args in "show" "show --json" "resolve verify" "resolve verify --json";
   if [[ "$base_out" == *orca_chat* ]]; then fail=$((fail+1)); echo "FAIL terminal $check_args emitted orca_chat"; else pass=$((pass+1)); echo "PASS terminal $check_args omits orca_chat"; fi
   non_orca_out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_PROFILE=claude-codex); non_orca_ec=$?
   if [[ "$non_orca_ec" == 0 && "$non_orca_out" != *orca_chat* ]]; then pass=$((pass+1)); echo "PASS non-Orca $check_args omits orca_chat"; else fail=$((fail+1)); echo "FAIL non-Orca $check_args emitted orca_chat"; fi
+done
+
+# Dispatched structured chats carry a synthetic structworker_ terminal handle.
+DC="$T/dispatched-chat"; mkdir -p "$DC"
+printf '%s\n' '{"default":"with-advise","profiles":{"with-advise":{"explore":{"agent":"antigravity","model":"gemini-4","effort":"low"},"write":{"agent":"claude","model":"claude-opus-5-5","effort":"high"},"verify":{"agent":"codex","model":"gpt-6.2-astra","effort":"high"},"review":{"agent":"claude"},"refute":{"agent":"antigravity"},"advise":{"agent":"claude","model":"claude-fable-5-2","effort":"high"}},"plain":{"write":{"agent":"claude"}}}}' > "$DC/profiles.json"
+chat_run() { run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$DC" ORCA_STRUCTURED_SESSION=1 ORCA_AGENT_SESSION_ID=chat_abc "$@"; }
+chat_launch='"launch": "worker-start", "terminal_command": null, "orca_terminal": null, "split_command": null, "orca_chat": "chat_abc"'
+
+ARGS="show"; out=$(chat_run ORCA_TERMINAL_HANDLE=structworker_abc); ec=$?
+expect "dispatched chat: show reports the chat session" "orca: chat session chat_abc; workers start with worker-start without opening a terminal" "$out" 0 $ec
+ARGS="show --json"; out=$(chat_run ORCA_TERMINAL_HANDLE=structworker_abc); ec=$?
+expect "dispatched chat: show --json" '"orca_terminal": null, "orca_chat": "chat_abc"' "$out" 0 $ec
+for role_flags in \
+  'explore|"--agent", "antigravity", "--model", "gemini-4", "--effort", "low"' \
+  'write|"--agent", "claude", "--model", "claude-opus-5-5", "--effort", "high"' \
+  'verify|"--agent", "codex", "--model", "gpt-6.2-astra", "--effort", "high"' \
+  'review|"--agent", "claude"' \
+  'refute|"--agent", "antigravity"' \
+  'advise|"--agent", "claude", "--model", "claude-fable-5-2", "--effort", "high"'; do
+  ARGS="resolve ${role_flags%%|*} --json"; out=$(chat_run ORCA_TERMINAL_HANDLE=structworker_abc); ec=$?
+  expect "dispatched chat: resolve ${role_flags%%|*} launches without a terminal" "$chat_launch" "$out" 0 $ec
+  expect "dispatched chat: resolve ${role_flags%%|*} keeps flags" "\"flags\": [${role_flags#*|}]" "$out" 0 $ec
+done
+ARGS="resolve advise --json"; out=$(chat_run ORCA_TERMINAL_HANDLE=structworker_abc ODD_PROFILE=plain); ec=$?
+expect "dispatched chat: unconfigured advise stays skipped" '"flags": [], "notice": "profile: plain (env ODD_PROFILE) | advise -> unset (skip)", "launch": null, "terminal_command": null, "orca_terminal": null, "split_command": null, "orca_chat": "chat_abc"' "$out" 0 $ec
+
+for role in write explore; do
+  ARGS="resolve $role --json"; out=$(chat_run); ec=$?
+  expect "user-opened chat: resolve $role has no split command" "$chat_launch" "$out" 0 $ec
+done
+
+ARGS="resolve write --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$DC"); ec=$?
+expect "non-Orca: claude keeps its split command" '"split_command": "claude --model ' "$out" 0 $ec
+ARGS="resolve explore --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$DC" ORCA_TERMINAL_HANDLE=term_abc); ec=$?
+expect "terminal: antigravity keeps its split command" '"orca_terminal": "term_abc", "split_command": "agy --model ' "$out" 0 $ec
+
+check_handle_without_chat() { # label, env assignments...
+  local label="$1"; shift
+  ARGS="show"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$DC" ORCA_TERMINAL_HANDLE=structworker_abc "$@"); ec=$?
+  expect "chat handle $label: show" "orca: no Orca terminal (chat handle without an active chat session); workers fall back to subagents or inline" "$out" 0 $ec
+  if [[ "$out" == *injected* ]]; then fail=$((fail+1)); echo "FAIL chat handle $label: untrusted text leaked"; else pass=$((pass+1)); echo "PASS chat handle $label: no untrusted text"; fi
+  ARGS="resolve write --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$DC" ORCA_TERMINAL_HANDLE=structworker_abc "$@"); ec=$?
+  expect "chat handle $label: no terminal" '"orca_terminal": null' "$out" 0 $ec
+  if [[ "$out" == *orca_chat* ]]; then fail=$((fail+1)); echo "FAIL chat handle $label: emitted orca_chat"; else pass=$((pass+1)); echo "PASS chat handle $label: omits orca_chat"; fi
+}
+check_handle_without_chat "without structured session" ORCA_AGENT_SESSION_ID=chat_abc
+check_handle_without_chat "with structured session 0" ORCA_STRUCTURED_SESSION=0 ORCA_AGENT_SESSION_ID=chat_abc
+check_handle_without_chat "without session id" ORCA_STRUCTURED_SESSION=1
+check_handle_without_chat "with malformed session id" ORCA_STRUCTURED_SESSION=1 ORCA_AGENT_SESSION_ID=$'chat_abc\ninjected'
+
+for bad_handle in structworker_ 'structworker_a`b'; do
+  ARGS="show"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$DC" ORCA_TERMINAL_HANDLE="$bad_handle"); ec=$?
+  expect "chat handle $bad_handle: malformed" "orca: ORCA_TERMINAL_HANDLE is malformed (ignored); workers fall back to subagents or inline" "$out" 0 $ec
 done
 
 printf '{"profiles":{"X":{"write":{"effort":"high"}}}}' > "$T/profiles.json"

@@ -419,11 +419,11 @@ def open_pane(args):
     if chat is not None:
         return (
             dict(
-                placement="tab",
+                placement="chat",
                 handle=None,
                 parent=None,
                 target=None,
-                reason="chat session; workers start with worker-start in their own tab",
+                reason="chat session; workers start with worker-start without opening a terminal",
                 title_error=None,
             ),
             role,
