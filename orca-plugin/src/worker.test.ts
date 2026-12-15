@@ -1,4 +1,4 @@
-import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import { test, type TestContext } from 'node:test'
@@ -508,14 +508,49 @@ test('picks a newer Antigravity install by its plugin manifest version', async (
   assert.deepEqual(await resolved(home), { path: paths.gemini, source: 'Gemini config' })
 })
 
-test('keeps Claude, then Codex, then Gemini on equal versions', async (t) => {
+async function stamp(paths: string[], seconds: number) {
+  for (const path of paths) await utimes(path, seconds, seconds)
+}
+
+test('keeps Claude, then Codex, then Gemini on equal versions and equal modification times', async (t) => {
   const home = await temp(t)
   const paths = await installs(home, { claude: '1.0.0', codex: '1.0.0', gemini: '1.0.0' })
+  await stamp([paths.claude, paths.codex, paths.gemini], 1_700_000_000)
   assert.deepEqual(await resolved(home), { path: paths.claude, source: 'Claude cache' })
   await rm(join(home, '.claude'), { recursive: true })
   assert.deepEqual(await resolved(home), { path: paths.codex, source: 'Codex cache' })
   await rm(join(home, '.codex'), { recursive: true })
   assert.deepEqual(await resolved(home), { path: paths.gemini, source: 'Gemini config' })
+})
+
+test('picks the newer profile.py on equal versions', async (t) => {
+  const home = await temp(t)
+  const paths = await installs(home, { claude: '1.0.0', codex: '1.0.0' })
+  await stamp([paths.claude], 1_700_000_000)
+  await stamp([paths.codex], 1_700_000_100)
+  assert.deepEqual(await resolved(home), { path: paths.codex, source: 'Codex cache' })
+
+  const second = await temp(t)
+  const other = await installs(second, { claude: '1.0.0', codex: '1.0.0', gemini: '1.0.0' })
+  await stamp([other.claude, other.codex], 1_700_000_000)
+  await stamp([other.gemini], 1_700_000_100)
+  assert.deepEqual(await resolved(second), { path: other.gemini, source: 'Gemini config' })
+})
+
+test('lets a newer version beat an older version with a newer profile.py', async (t) => {
+  const home = await temp(t)
+  const paths = await installs(home, { claude: '1.1.0', codex: '1.0.0' })
+  await stamp([paths.claude], 1_700_000_000)
+  await stamp([paths.codex], 1_700_000_100)
+  assert.deepEqual(await resolved(home), { path: paths.claude, source: 'Claude cache' })
+})
+
+test('ranks Antigravity without a valid manifest version last despite a newer profile.py', async (t) => {
+  const home = await temp(t)
+  const paths = await installs(home, { claude: '0.1.0', gemini: null })
+  await stamp([paths.claude], 1_700_000_000)
+  await stamp([paths.gemini], 1_700_000_100)
+  assert.deepEqual(await resolved(home), { path: paths.claude, source: 'Claude cache' })
 })
 
 test('treats Antigravity without a valid manifest version as the last choice', async (t) => {
