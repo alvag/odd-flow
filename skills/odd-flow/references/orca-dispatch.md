@@ -66,7 +66,7 @@ After a non-`hc` fallback, Orca messaging steps (release, `question`, `escalatio
 
 Exception, Named agent trigger: use any path running that agent (subagent, CLI, plugin runtime), read-only for read-only requests; if none, report it unreachable and ask whether to use the session agent.
 
-An agent or model launch failure is not an Orca outage: report it under hard rule 3, without fallback.
+An agent or model launch failure is not an Orca outage: for an availability failure on a role with a fallback, follow [role-fallback.md](role-fallback.md); otherwise report it under hard rule 3.
 
 ## Limits
 

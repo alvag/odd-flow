@@ -177,7 +177,7 @@ For every change published to `main` that users should receive, bump `version` t
 
 ## Profiles
 
-File at `~/.config/odd-flow/profiles.json`, edited by hand or through the profile commands (override with `ODD_FLOW_HOME`). See `skills/odd-flow/references/profiles.md` and `skills/odd-flow/assets/profiles.example.json`.
+File at `~/.config/odd-flow/profiles.json`, edited by hand or through the profile commands (override with `ODD_FLOW_HOME`). See `skills/odd-flow/references/profiles.md` and `skills/odd-flow/assets/profiles.example.json`. A role may define an optional `fallback` for model availability failures (`skills/odd-flow/references/role-fallback.md`).
 
 Set `ODD_FLOW_DISABLE=1` (any user) or `PI_CODING_AGENT=true` (Pi sessions) to make every hook exit silently.
 

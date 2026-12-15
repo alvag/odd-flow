@@ -4,7 +4,7 @@ Load when `profile.py show` or `resolve --json` reports `hc_terminal` and Orca i
 
 ## Launch workers
 
-1. Resolve role: `python3 <skill-dir>/scripts/profile.py resolve <role> --json`; print `notice`, stop and report error, never guess flags or switch agent/model.
+1. Resolve role: `python3 <skill-dir>/scripts/profile.py resolve <role> --json`; print `notice`, stop and report error, never guess flags. Switch agent/model only by [role-fallback.md](role-fallback.md) (`--fallback`, manifest `fallback`) on availability failure.
 2. Write spec body from `assets/spec-template.md` (file tool, no heredocs) outside worktree (`$TMPDIR/odd-flow/<session>/<task-id>.body.md`); `python3 <skill-dir>/scripts/spec.py build --role <role> --body <body-file> --out <spec-file>` (`--role review` for `review-*`).
 3. Launch (macOS Antigravity: bypass the terminal sandbox):
    - Single: `python3 <skill-dir>/scripts/hc_worker.py launch --spec-file <spec-file> --name <worker-name> [--role <role>] --json` (pass `--role <role>` for `review-*` so `review-second` avoids `review`'s model).
@@ -17,11 +17,11 @@ Record dependencies inline as `(after T#)` in feature doc `## Tasks` `Route` col
 
 ## Wait for completion
 
-Run `hc wait <terminal> --json` or `hc wait --children any --json` — **one wait per tool call, never sleep or poll**. Since `hc` delivers child news once and argv workers lack launch tasks, key completion on `report_file`: handle `children` and check outstanding `report_file`s on every return.
+Run `hc wait <terminal> --json` or `hc wait --children any --json` — **one wait per tool call, never sleep or poll**. `hc` delivers child news once and argv workers lack launch tasks, so key completion on `report_file`: handle `children` and check outstanding `report_file`s on every return.
 
 - `reason: "timeout"` (180s): check `report_file` or `hc read <terminal> --lines 40`; re-wait on screen/turn/report progress. After 2 consecutive 180s `timeout` check-ins without progress: `hc read`, stop once with `hc interrupt <terminal>`, and apply [delegation.md](delegation.md#correction-bounds) correction bounds.
-- `reason: "message"`: end only the shell tool call — **never end your turn idle while workers remain active** (unless waiting on the person); handle the delivered message, check outstanding `report_file`s and live children with `hc get <terminal> --json`, and immediately start a fresh `hc wait` if any worker remains active.
-- `status: "idle"` or `status: null` at `turn == 0` right after launch: check `report_file` first (complete means done); then inspect briefly and re-wait once started.
+- `reason: "message"`: end only the shell tool call — **never end your turn idle while workers remain active** (unless waiting on the person); handle the delivered message, check outstanding `report_file`s and live children with `hc get <terminal> --json`, and start a fresh `hc wait` if any remains.
+- `status: "idle"` or `status: null` at `turn == 0` right after launch: check `report_file` first (complete means done); then inspect briefly, re-wait once started.
 - `status: "blocked"`, `"error"`, or `reason: "exit"`: `hc read <terminal> --lines 80`; see [Blocked prompts and questions](#blocked-prompts-and-questions) and [escalation.md](escalation.md) (user decisions to person only).
 
 ## Blocked prompts and questions
