@@ -27,8 +27,8 @@
 
 Run `python3 <skill-dir>/scripts/context.py` before the first write of each implementation unit, and quote its line in the one-line reason. Never estimate the context from the conversation's length when the script reports a number.
 
-- Measured: Claude Code, the last main-thread reply in the session transcript (input, cache creation and cache read); Codex, input tokens of the last `token_count` event in the session rollout, with the model's context window.
-- `unknown` (Antigravity, a missing file, no session id): judge the trigger yourself and say that the number was unavailable.
+- Measured: Claude Code, the last main-thread reply in the session transcript (input, cache creation and cache read); Codex, input tokens of the last `token_count` event in the session rollout, with the model's context window; Antigravity, the last `PLANNER_RESPONSE` in the conversation transcript (input, cache read and cache creation).
+- `unknown` (a missing file, no usage yet, no session id): judge the trigger yourself and say that the number was unavailable.
 
 The trigger threshold is `min(150000, max(1, floor(0.15 × window)))` tokens, or 150k when the model window is unknown. Set `ODD_FLOW_CONTEXT_WINDOW` to a positive integer to override the runtime window.
 
