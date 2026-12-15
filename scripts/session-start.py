@@ -60,18 +60,21 @@ def profile_env(session_id):
     env = dict(os.environ)
     # Hook processes may not inherit the agent's session variable; the payload carries the same id.
     if ANTIGRAVITY:
-        # profile.py checks the Claude and Codex keys first, even in an inherited environment.
+        # Each runtime drops inherited foreign ids: the hook knows its runtime, so profile.py needs no process lookup.
         for foreign in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID"):
             env.pop(foreign, None)
         if isinstance(session_id, str) and session_id:
             env["ANTIGRAVITY_CONVERSATION_ID"] = session_id
     elif CODEX:
-        # profile.py checks the Claude key first, even in an inherited environment.
-        env.pop("CLAUDE_CODE_SESSION_ID", None)
+        for foreign in ("CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID"):
+            env.pop(foreign, None)
         if isinstance(session_id, str) and session_id:
             env["CODEX_THREAD_ID"] = session_id
-    elif session_id and not env.get("CLAUDE_CODE_SESSION_ID"):
-        env["CLAUDE_CODE_SESSION_ID"] = session_id
+    else:
+        for foreign in ("CODEX_THREAD_ID", "CODEX_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID"):
+            env.pop(foreign, None)
+        if session_id and not env.get("CLAUDE_CODE_SESSION_ID"):
+            env["CLAUDE_CODE_SESSION_ID"] = session_id
     return env
 
 

@@ -311,18 +311,21 @@ def mode_state(session_id):
     saved = {key: os.environ.get(key) for key in session_keys}
     try:
         if ANTIGRAVITY:
-            # profile.py checks the Claude and Codex keys first, even in an inherited environment.
+            # Each runtime drops inherited foreign ids: the hook knows its runtime, so profile.py needs no process lookup.
             for foreign in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID"):
                 os.environ.pop(foreign, None)
             if isinstance(session_id, str) and session_id:
                 os.environ["ANTIGRAVITY_CONVERSATION_ID"] = session_id
         elif CODEX:
-            # profile.py checks the Claude key first, even in an inherited environment.
-            os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+            for foreign in ("CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID"):
+                os.environ.pop(foreign, None)
             if isinstance(session_id, str) and session_id:
                 os.environ["CODEX_THREAD_ID"] = session_id
-        elif isinstance(session_id, str) and session_id and not os.environ.get("CLAUDE_CODE_SESSION_ID"):
-            os.environ["CLAUDE_CODE_SESSION_ID"] = session_id
+        else:
+            for foreign in ("CODEX_THREAD_ID", "CODEX_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID"):
+                os.environ.pop(foreign, None)
+            if isinstance(session_id, str) and session_id and not os.environ.get("CLAUDE_CODE_SESSION_ID"):
+                os.environ["CLAUDE_CODE_SESSION_ID"] = session_id
         sys.dont_write_bytecode = True
         data = runpy.run_path(PROFILE_SCRIPT)["mode_state"]()
         return data if isinstance(data, dict) else {}
