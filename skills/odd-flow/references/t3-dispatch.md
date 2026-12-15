@@ -28,7 +28,7 @@ Load when `resolve --json` reports `t3_thread`. In Codex the session-start conte
    Call the MCP tool directly, never through `tool_call` or a shell transport: the [launch check](guards.md#writer-launch-admission) sees only the direct call (`call_mcp_tool` in Antigravity).
 6. Keep `taskId` and `childThreadId`, and show the person the child's `link`.
 
-Launch independent writers with disjoint surfaces together in one turn. If T3 Code rejects the provider or model for availability on a role with a fallback, follow [role-fallback.md](role-fallback.md) (`resolve <role> --fallback --json` and a fresh `--worker-token` build; without `t3_target` the fallback routes to `subagent:<role>`); otherwise report role, profile and error (hard rule 3).
+Launch independent writers with disjoint surfaces together in one turn. If T3 Code rejects the provider or model for availability on a role with a fallback, follow [role-fallback.md](role-fallback.md) (`resolve <role> --fallback --json` and a fresh `--worker-token` build; without `t3_target`, route to `subagent:<role>` only when the fallback matches the session agent and keeps writer independence; otherwise report under hard rule 3); otherwise report role, profile and error (hard rule 3).
 
 ## Wait for completion
 

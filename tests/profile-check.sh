@@ -1381,7 +1381,10 @@ assert used["primary"] == PRIMARY
 assert (used["agent"], used["model"], used["effort"]) == ("codex", "g-b", "low")
 assert used["flags"] == ["--agent", "codex", "--model", "g-b", "--effort", "low"]
 assert used["notice"] == "profile: p (env ODD_PROFILE) | verify role fallback -> codex / g-b / effort low (primary: codex / g-a / effort high)", used["notice"]
-assert used["launch"] == "worker-start"
+if sys.platform == "win32":
+    assert used["launch"] == "terminal" and "'g-b'" in used["terminal_command"] and "'low'" in used["terminal_command"], used
+else:
+    assert used["launch"] == "worker-start"
 chat = ok("verify", "--fallback", ORCA_STRUCTURED_SESSION="1", ORCA_AGENT_SESSION_ID="chat_1")
 assert chat["orca_chat"] == "chat_1" and chat["split_command"] is None
 claude_fb = {"agent": "claude", "model": "m-fb", "effort": "low"}
@@ -1389,7 +1392,8 @@ setup({"write": {"agent": "codex"}, "verify": {**PRIMARY, "fallback": claude_fb}
 split = ok("verify", "--fallback")["split_command"]
 assert split.startswith("claude --model 'm-fb' --effort 'low' --settings "), split
 t3 = ok("verify", "--fallback", T3CODE_THREAD_ID="thread-1", CLAUDE_CODE_SESSION_ID="", CODEX_THREAD_ID="c1")
-assert t3["t3_target"]["driverKind"] == "claudeAgent" and "t3_target" not in t3.get("fallback", {})
+assert t3["t3_target"] == {"driverKind": "claudeAgent", "model": "m-fb", "options": {"effort": "low"}}, t3["t3_target"]
+assert "t3_target" not in t3.get("fallback", {})
 assert "split_command" not in primary["fallback"] and "flags" not in primary["fallback"]
 
 # omitted agent inherits the primary agent, never its model
