@@ -60,7 +60,7 @@ export async function resolveScript(home: string, configured: unknown): Promise<
       : { error: `The profileScript setting is not a file: ${configured}` }
   }
 
-  const candidates: { script: Script & { path: string }; version: Version | null }[] = []
+  const candidates: { script: Script & { path: string }; version: Version | null; mtimeMs: number }[] = []
   for (const [cache, source] of [
     ['.claude/plugins/cache/odd-flow/odd-flow', 'Claude cache'],
     ['.codex/plugins/cache/odd-flow/odd-flow', 'Codex cache']
@@ -69,17 +69,21 @@ export async function resolveScript(home: string, configured: unknown): Promise<
     const latest = await newestVersion(root)
     if (!latest) continue
     const path = join(root, latest, SCRIPT)
-    if (await isFile(path)) candidates.push({ script: { path, source }, version: version(latest) })
+    const info = await stat(path).catch(() => null)
+    if (info?.isFile()) candidates.push({ script: { path, source }, version: version(latest), mtimeMs: info.mtimeMs })
   }
   const gemini = join(home, '.gemini/config/plugins/odd-flow')
-  if (await isFile(join(gemini, SCRIPT))) {
+  const geminiInfo = await stat(join(gemini, SCRIPT)).catch(() => null)
+  if (geminiInfo?.isFile()) {
     const manifest = await readFile(join(gemini, '.antigravity-plugin/plugin.json'), 'utf8').then(JSON.parse).catch(() => null)
     const declared = typeof manifest?.version === 'string' ? version(manifest.version) : null
-    candidates.push({ script: { path: join(gemini, SCRIPT), source: 'Gemini config' }, version: declared })
+    candidates.push({ script: { path: join(gemini, SCRIPT), source: 'Gemini config' }, version: declared, mtimeMs: geminiInfo.mtimeMs })
   }
   let best = candidates[0]
   for (const candidate of candidates.slice(1)) {
-    if (candidate.version && (!best.version || compareVersion(candidate.version, best.version) > 0)) best = candidate
+    if (!candidate.version) continue
+    const order = best.version ? compareVersion(candidate.version, best.version) : 1
+    if (order > 0 || (order === 0 && candidate.mtimeMs > best.mtimeMs)) best = candidate
   }
   if (best) return best.script
   return { error: 'No installed profile.py was found. Set profileScript to its absolute path in Orca Settings.' }

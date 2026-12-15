@@ -309,7 +309,8 @@ Both settings are optional.
   without a script yields no candidate rather than an older directory.
   Antigravity's version comes from
   `.antigravity-plugin/plugin.json`; without a valid one it ranks last.
-  On equal versions the order above wins. The panel shows the selected path and source. To
+  On equal versions the copy whose `profile.py` has the newest modification
+  time wins, and the order above breaks any remaining tie. The panel shows the selected path and source. To
   override the choice, set the absolute path to a trusted
   `profile.py` that supports `list --json`, `show --json`, `use`,
   `session-mode`, and `clear`.

@@ -1656,6 +1656,101 @@ PY
 check human-t3-unreadable 0
 grep -Fx 'T3 Code Antigravity profiles: unreadable (cannot read T3 Code profiles)' out
 
+bin="$scratch/bin"
+rm -f "$bin/orca" "$bin/orca.cmd"
+live_claude="$HOME/claude-live"
+copy_install "$live_claude"
+cat > "$bin/claude" <<'SH'
+#!/bin/bash
+[[ "$*" = "plugin list --json" ]] || exit 99
+printf '[{"id":"odd-flow@odd-flow","version":"%s","installPath":"%s","readFromFolder":"%s","folderVersion":"%s"}]\n' "$CLAUDE_CACHE_VERSION" "$CLAUDE_INSTALL_PATH" "$LIVE_FOLDER" "$LIVE_VERSION"
+SH
+export LIVE_FOLDER=$(if [[ -n "$windows" ]]; then cygpath -m "$live_claude"; else printf '%s' "$live_claude"; fi) LIVE_VERSION=$version
+
+claude_cache_json() {
+    "$python" -I - "$1" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+lines = Path("out").read_text().splitlines()
+assert len(lines) == 1, lines
+assert not Path("err").read_text()
+report = json.loads(lines[0])
+rows = {row["runtime"]: row for row in report["installs"]}
+assert rows["claude"]["status"] == "in sync", rows["claude"]
+cache = report.get("claude_cache")
+case = sys.argv[1]
+if case == "omitted":
+    assert "claude_cache" not in report, cache
+    assert report["warnings"] == [], report["warnings"]
+    raise SystemExit
+assert isinstance(cache, list) and len(cache) == 1, cache
+row = cache[0]
+assert "runtime" not in row, row
+warnings = [w for w in report["warnings"] if w.startswith("Claude Code cache: ")]
+if case == "in-sync":
+    assert row["status"] == "in sync" and row["files_differ"] == [], row
+    assert report["warnings"] == [], report["warnings"]
+    raise SystemExit
+assert len(warnings) == 1 and len(report["warnings"]) == 1, report["warnings"]
+for text in ("ODD Flow Orca panel", "profile.py", "claude plugin marketplace update odd-flow",
+             "claude plugin uninstall odd-flow@odd-flow --scope user --keep-data",
+             "claude plugin install odd-flow@odd-flow --scope user"):
+    assert text in warnings[0], warnings
+assert "&&" not in warnings[0], warnings
+if case == "files-differ":
+    assert row["status"] == "files differ", row
+    assert row["files_differ"] == ["skills/odd-flow/scripts/profile.py"], row
+elif case == "version-differs":
+    assert row["status"] == "version differs" and row["version"] == "0.6.0", row
+else:
+    assert row == {"status": "unreadable", "reason": "plugin path is not a directory"}, row
+    assert "ODD Flow Orca panel" in warnings[0] and "unreadable" in warnings[0], warnings
+PY
+}
+
+cache_native() { if [[ -n "$windows" ]]; then cygpath -m "$1"; else printf '%s\n' "$1"; fi; }
+
+stale_cache="$HOME/claude-cache-stale"
+copy_install "$stale_cache"
+printf '# stale\n' >> "$stale_cache/skills/odd-flow/scripts/profile.py"
+CLAUDE_CACHE_VERSION=$version CLAUDE_INSTALL_PATH=$(cache_native "$stale_cache") check claude-cache-files-differ 0 --json
+claude_cache_json files-differ
+CLAUDE_CACHE_VERSION=$version CLAUDE_INSTALL_PATH=$(cache_native "$stale_cache") check human-claude-cache-files-differ 0
+grep -Fx "Claude Code cache: files differ [$(native "$(CDPATH= cd -- "$stale_cache" && pwd -P)")] (odd-flow $version): skills/odd-flow/scripts/profile.py" out
+grep -Fx 'Warning: Claude Code cache: the ODD Flow Orca panel can run a stale profile.py from this copy; refresh it by running, in order: claude plugin marketplace update odd-flow; claude plugin uninstall odd-flow@odd-flow --scope user --keep-data; claude plugin install odd-flow@odd-flow --scope user' out
+
+old_cache="$HOME/claude-cache-old"
+copy_install "$old_cache"
+CLAUDE_CACHE_VERSION=0.6.0 CLAUDE_INSTALL_PATH=$(cache_native "$old_cache") check claude-cache-version-differs 0 --json
+claude_cache_json version-differs
+CLAUDE_CACHE_VERSION=0.6.0 CLAUDE_INSTALL_PATH=$(cache_native "$old_cache") check human-claude-cache-version-differs 0
+grep -Fx "Claude Code cache: version differs [$(native "$(CDPATH= cd -- "$old_cache" && pwd -P)")] (odd-flow 0.6.0; checkout odd-flow $version)" out
+grep -F 'Warning: Claude Code cache: the ODD Flow Orca panel' out
+
+synced_cache="$HOME/claude-cache-synced"
+copy_install "$synced_cache"
+CLAUDE_CACHE_VERSION=$version CLAUDE_INSTALL_PATH=$(cache_native "$synced_cache") check claude-cache-in-sync 0 --json
+claude_cache_json in-sync
+CLAUDE_CACHE_VERSION=$version CLAUDE_INSTALL_PATH=$(cache_native "$synced_cache") check human-claude-cache-in-sync 0
+grep -Fx "Claude Code cache: in sync [$(native "$(CDPATH= cd -- "$synced_cache" && pwd -P)")] (odd-flow $version)" out
+refute_output '^Warning: Claude Code cache'
+
+cache_file="$HOME/claude-cache-file"
+printf 'not a directory\n' > "$cache_file"
+CLAUDE_CACHE_VERSION=$version CLAUDE_INSTALL_PATH=$(cache_native "$cache_file") check claude-cache-unreadable 0 --json
+claude_cache_json unreadable
+CLAUDE_CACHE_VERSION=$version CLAUDE_INSTALL_PATH=$(cache_native "$cache_file") check human-claude-cache-unreadable 0
+grep -Fx 'Claude Code cache: unreadable (plugin path is not a directory)' out
+grep -F 'Warning: Claude Code cache: unreadable (plugin path is not a directory)' out
+refute_output 'claude-cache-file'
+
+CLAUDE_CACHE_VERSION=$version CLAUDE_INSTALL_PATH=$LIVE_FOLDER check claude-cache-same-folder 0 --json
+claude_cache_json omitted
+CLAUDE_CACHE_VERSION=$version CLAUDE_INSTALL_PATH=$(cache_native "$HOME/missing-cache") check claude-cache-missing 0 --json
+claude_cache_json omitted
+
 check usage 2 --unknown
 test ! -s out
 grep -F 'usage:' err
