@@ -36,7 +36,7 @@ HERDR_APP_TIMEOUT_SECS = 5
 HERDR_APP_KEEP_RETRY_SECS = 2
 HERDR_APP_KEEP_POLL_SECS = 0.1
 GIT_TOPLEVEL_TIMEOUT_SECS = 10
-MANIFEST_KEYS = ("spec_file", "name", "role", "cwd", "report_file", "hidden")
+MANIFEST_KEYS = ("spec_file", "name", "role", "cwd", "report_file", "hidden", "fallback")
 ORPHAN_HINT = "; check hc ls --all for an orphan terminal before retrying"
 HC_PARENT_REASONS = {
     "unset": "HC_TERMINAL_ID is unset",
@@ -331,7 +331,7 @@ def prepare_worker(entry, profiles):
         except surface.SurfaceError as exc:
             raise profile.ProfileError(str(exc)) from exc
 
-    resolved = profile.resolve_role(profiles, role_name, _hc_tid=None)
+    resolved = profile.resolve_role(profiles, role_name, use_fallback=bool(entry.get("fallback")), _hc_tid=None)
     if not resolved.get("configured", True):
         raise profile.ProfileError(
             f"role '{role_name}' is not configured in profile '{resolved['profile'] or 'none'}'"
@@ -357,6 +357,7 @@ def prepare_worker(entry, profiles):
         "model": model,
         "effort": effort,
         "notice": resolved["notice"],
+        "used_fallback": bool(resolved.get("used_fallback")),
     }
 
 
@@ -478,6 +479,8 @@ def spawn_worker(worker, hc_cmd, tid, placement, placer):
         "tab": tab,
         "argv": child_argv,
     }
+    if worker["used_fallback"]:
+        result["used_fallback"] = True
     if layout_warning:
         result["layout_warning"] = layout_warning
     if use_herdr_app:
@@ -521,6 +524,8 @@ def load_manifest(manifest_path, default_cwd, default_hidden):
                 raise profile.ProfileError(f"manifest worker[{idx}] '{key}' must be a non-empty string")
         if "hidden" in item and type(item["hidden"]) is not bool:
             raise profile.ProfileError(f"manifest worker[{idx}] 'hidden' must be a boolean")
+        if "fallback" in item and type(item["fallback"]) is not bool:
+            raise profile.ProfileError(f"manifest worker[{idx}] 'fallback' must be a boolean")
         entries.append({
             "spec_file": item["spec_file"],
             "name": item["name"],
@@ -528,6 +533,7 @@ def load_manifest(manifest_path, default_cwd, default_hidden):
             "cwd": item.get("cwd", default_cwd),
             "report_file": item.get("report_file"),
             "hidden": item.get("hidden", bool(default_hidden)),
+            "fallback": item.get("fallback", False),
         })
     return entries
 
@@ -657,6 +663,7 @@ def cmd_launch(args):
         "cwd": args.cwd,
         "report_file": args.report_file,
         "hidden": args.hidden,
+        "fallback": args.fallback,
     }
     _, _, launched, failure = start_workers([entry], args.max_tab_panes)
     if failure:
@@ -755,13 +762,14 @@ def main(argv=None):
     launch.add_argument("--name", required=True, help="worker terminal name")
     launch.add_argument("--role", help="worker role (required for review-* roles)")
     launch.add_argument("--report-file", help="scratch report file path outside --cwd")
+    launch.add_argument("--fallback", action="store_true", help="launch the role's configured fallback instead")
     launch.set_defaults(func=cmd_launch)
 
     batch = sub.add_parser("batch", parents=[common], help="validate and start multiple role workers as hc child terminals")
     batch.add_argument(
         "--manifest",
         required=True,
-        help='JSON manifest file (array or {"workers": [...]}; keys: spec_file, name, optional role, cwd, report_file, hidden)',
+        help='JSON manifest file (array or {"workers": [...]}; keys: spec_file, name, optional role, cwd, report_file, hidden, fallback)',
     )
     batch.set_defaults(func=cmd_batch)
 

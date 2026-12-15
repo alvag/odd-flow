@@ -413,7 +413,7 @@ def open_pane(args):
     chat = None if parent is not None else orca_chat()
     if parent is None and chat is None:
         raise ProfileError(orca_line())
-    role = resolve_role(load_profiles(), role_name)
+    role = resolve_role(load_profiles(), role_name, use_fallback=args.fallback)
     if not role.get("configured", True):
         raise ProfileError(f"role '{role_name}' is not configured in profile '{role['profile'] or 'none'}'")
     if chat is not None:
@@ -582,6 +582,7 @@ def main():
     open_cmd.add_argument("--spec-file", help="worker spec file whose first line gives # Role: <role>")
     open_cmd.add_argument("--title", required=True)
     open_cmd.add_argument("--cols", type=int, help="override the measured parent width")
+    open_cmd.add_argument("--fallback", action="store_true", help="open a split pane or tab for the role's configured fallback instead")
     open_cmd.add_argument("--json", action="store_true")
     args = parser.parse_args()
     try:
@@ -594,6 +595,8 @@ def main():
         return 1
     if args.json:
         result.update({key: role[key] for key in ("role", "agent", "model", "effort")})
+        if role.get("used_fallback"):
+            result["used_fallback"] = True
         print(json.dumps(result))
     else:
         line = f"pane: {result['placement']} {result['handle'] or '-'}: {result['reason']}"

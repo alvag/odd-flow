@@ -27,6 +27,15 @@ cat >"$T/odd/profiles.json" <<'JSON'
       "review-second": {"agent": "codex", "model": "gpt-6.2-sol", "effort": "medium"},
       "refute": {"agent": "pi", "model": "pi-fast", "effort": "low"}
     },
+    "fb": {
+      "write": {"agent": "claude", "model": "claude-opus-5-5", "effort": "high"},
+      "verify": {"agent": "codex", "model": "g-a", "effort": "high", "fallback": {"agent": "pi", "model": "pi-b", "effort": "low"}},
+      "explore": {"agent": "antigravity"}
+    },
+    "fb-same-writer": {
+      "write": {"agent": "claude", "model": "m-w"},
+      "verify": {"agent": "codex", "fallback": {"agent": "claude", "model": "m-w", "effort": "low"}}
+    },
     "custom-plain": {"explore": {"agent": "my-agent"}},
     "custom-flags": {"explore": {"agent": "my-agent", "model": "m1", "effort": "high"}}
   }
@@ -692,7 +701,7 @@ ec=$?
 CHECK_CODE='
 ec, out = int(sys.argv[1]), " ".join(sys.argv[2].split())
 assert ec == 0, f"ec={ec} out={out}"
-want = "JSON manifest file (array or {\"workers\": [...]}; keys: spec_file, name, optional role, cwd, report_file, hidden)"
+want = "JSON manifest file (array or {\"workers\": [...]}; keys: spec_file, name, optional role, cwd, report_file, hidden, fallback)"
 assert want in out, out
 '
 check_py "batch --help documents manifest schema keys" "$ec" "$out"
@@ -1058,6 +1067,81 @@ assert len(esc.split()) <= 552, f"escalation.md exceeds 552 word cap: {len(esc.s
 assert len(doc.split()) <= 850, f"hc-dispatch.md exceeds 850 word cap: {len(doc.split())}"
 '
 check_py "hc-dispatch.md and escalation.md keep their documented contract and word caps" "$HC_DOC" "$ESC_DOC"
+
+# Role fallback: --fallback and manifest "fallback": true launch the configured fallback.
+no_hc_calls() { # name
+  if [[ ! -s "$T/hc.log" ]]; then
+    pass=$((pass + 1)); echo "PASS $1"
+  else
+    fail=$((fail + 1)); echo "FAIL $1: expected no hc calls"; cat "$T/hc.log"
+  fi
+}
+out=$(override_profile=fb rt launch --spec-file "$T/specs/verify.md" --name "fb-1" --cwd "$T/work" --fallback --json)
+ec=$?
+CHECK_CODE='
+ec, out, log_path = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+assert ec == 0, f"ec={ec} out={out}"
+data = json.loads(out)
+assert (data["agent"], data["model"], data["effort"]) == ("pi", "pi-b", "low"), data
+assert data["used_fallback"] is True, data
+assert "role fallback -> pi / pi-b / effort low (primary: codex / g-a / effort high)" in data["notice"], data
+_, child_part = child(log_path)
+assert child_part[:-1] == ["pi", "--model", "pi-b", "--thinking", "low"], child_part
+assert data["argv"] == child_part, data
+'
+if ((skip_multiline_argv)); then
+  echo "SKIP launch --fallback: csc.exe is missing, so the mock hc cannot pass a multi-line prompt"
+else
+  check_py "launch --fallback spawns the fallback with its notice and used_fallback" "$ec" "$out" "$T/hc.log"
+fi
+
+out=$(override_profile=fb rt launch --spec-file "$T/specs/verify.md" --name "fb-2" --cwd "$T/work" --fallback)
+ec=$?
+assert_exit_and_contains "launch --fallback text prints the fallback notice" 0 "$ec" "role fallback -> pi / pi-b / effort low" "$out"
+
+out=$(override_profile=fb rt launch --spec-file "$T/specs/verify.md" --name "fb-3" --cwd "$T/work" --json)
+ec=$?
+CHECK_CODE='
+ec, out, log_path = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+assert ec == 0, f"ec={ec} out={out}"
+data = json.loads(out)
+assert (data["agent"], data["model"], data["effort"]) == ("codex", "g-a", "high"), data
+assert "used_fallback" not in data and "fallback" not in data["notice"], data
+'
+if ((skip_multiline_argv)); then
+  echo "SKIP launch without --fallback: csc.exe is missing, so the mock hc cannot pass a multi-line prompt"
+else
+  check_py "launch without --fallback keeps the primary and omits used_fallback" "$ec" "$out" "$T/hc.log"
+fi
+
+override_profile=fb reject "launch --fallback rejects a role without a fallback" 2 "role 'explore' has no fallback configured" \
+  launch --spec-file "$T/specs/explore.md" --name "fb-4" --cwd "$T/work" --fallback --json
+no_hc_calls "launch --fallback without a fallback does not call hc"
+override_profile=fb-same-writer reject "launch --fallback rejects a verify fallback matching the writer" 2 "fallback for 'verify' cannot be used" \
+  launch --spec-file "$T/specs/verify.md" --name "fb-5" --cwd "$T/work" --fallback --json
+no_hc_calls "launch --fallback failing independence does not call hc"
+
+mkdir -p "$T/manifests"
+printf '%s\n' "{\"workers\":[{\"spec_file\":\"$T/specs/verify.md\",\"name\":\"fbm-1\"},{\"spec_file\":\"$T/specs/verify.md\",\"name\":\"fbm-2\",\"fallback\":true}]}" >"$T/manifests/fallback-ok.json"
+printf '%s\n' "{\"workers\":[{\"spec_file\":\"$T/specs/verify.md\",\"name\":\"fbm-3\",\"fallback\":\"yes\"}]}" >"$T/manifests/fallback-bad.json"
+out=$(override_profile=fb rt batch --manifest "$T/manifests/fallback-ok.json" --cwd "$T/work" --json)
+ec=$?
+CHECK_CODE='
+ec, out, log_path = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+assert ec == 0, f"ec={ec} out={out}"
+workers = json.loads(out)["workers"]
+assert [w["agent"] for w in workers] == ["codex", "pi"], workers
+assert "used_fallback" not in workers[0] and workers[1]["used_fallback"] is True, workers
+assert child(log_path, 1)[1][:-1] == ["pi", "--model", "pi-b", "--thinking", "low"], calls(log_path)
+'
+if ((skip_multiline_argv)); then
+  echo "SKIP batch fallback: csc.exe is missing, so the mock hc cannot pass a multi-line prompt"
+else
+  check_py "batch launches a fallback worker alongside a primary worker" "$ec" "$out" "$T/hc.log"
+fi
+override_profile=fb reject "batch rejects a non-boolean fallback" 2 "manifest worker[0] 'fallback' must be a boolean" \
+  batch --manifest "$T/manifests/fallback-bad.json" --cwd "$T/work" --json
+no_hc_calls "batch with a non-boolean fallback does not call hc"
 
 echo "passed=$pass failed=$fail scratch=$T"
 [ "$fail" -eq 0 ]
