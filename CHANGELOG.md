@@ -9,6 +9,8 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-14
+
 ### Added
 
 - `skills/odd-flow/references/odd-protocol.md` (`## 7. Close`) closes large tasks and requests where role workers ran with five ordered sections omitting empty ones and without padding (`What changed`, `What was verified`, `Pending and risks`, `New issues`, `Next step`), while small inline tasks keep a short unsectioned close (#303).
