@@ -15,6 +15,10 @@ separately; see the [compatibility table](docs/compatibility.md).
 - `skills/odd-flow/references/odd-protocol.md` (`## 3. Resolve uncertainty`) and `skills/odd-flow/references/escalation.md` (`## The main session settles`) now require settling experiment-decidable design forks with a throwaway probe in temp scratch (never the workspace, respecting no settings, no remote operations and no other external files, carrying the observed result if a question is still needed, while product, scope and judgment calls stay with the person) before asking the person (#310).
 - `skills/odd-flow/references/mode-full-delegation.md` and `skills/odd-flow/references/mode-organic.md` (`## After a worker exhausts its bound`) now require the diagnosis to name the premise the failed attempts shared and the observation that confirmed or refuted it before the next writer launches (#310).
 
+### Changed
+
+- `## Done evidence` now names a concrete domain-matched artifact (a live UI screenshot or user-flow check for UI changes, a golden input/output fixture for parsers and pipelines, a real loopback response or CLI output for services and CLIs), and passing unit tests alone are not proof when such an artifact applies: `skills/odd-flow/assets/spec-template.md`, `skills/odd-flow/references/mode-organic.md`, and the `write` and `verify` roles, which produce and observe that artifact (#315).
+
 ### Fixed
 
 - `orca-plugin/src/script.ts` (`resolveScript`) now breaks equal-version ties by the newest `profile.py` modification time, falling back to the Claude cache, Codex cache and Gemini config on equal times, so the panel no longer runs an older copy; the ODD Flow Orca plugin is `0.2.12` for this fix and is not yet published in `orca-catalog.json`. `skills/odd-flow/scripts/install_check.py` now compares Claude Code's cached `installPath` with the checkout when Claude Code uses a folder marketplace (`readFromFolder`), reporting `claude_cache` in JSON and warning with the refresh commands when it is stale or unreadable, without changing the exit code (#312).

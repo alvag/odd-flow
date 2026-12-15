@@ -30,7 +30,7 @@ Candidate commit: <sha>     # verify, review, refute
 
 ## Done evidence
 
-<filled before the writer starts; kept for verify: observable consumer-side effect (how the intended recipient uses the result) and the protected state or pre-existing behavior that must stay unchanged>
+<filled before the writer starts; kept for verify: observable consumer-side effect (how the intended recipient uses the result) and the protected state or pre-existing behavior that must stay unchanged; name a concrete domain-matched artifact (a live UI screenshot or user-flow check for UI changes, a golden input/output fixture for parsers and pipelines, a real loopback response or CLI output for services and CLIs); passing unit tests alone are not proof when such an artifact applies>
 
 ## Verification
 
