@@ -46,7 +46,7 @@ A task's route is `inline`, `orca:<role>`, `t3:<role>` or `subagent:<role>`.
 
 ## After a worker exhausts its bound
 
-Name the cause; fix inline when small and understood, otherwise relaunch once with the diagnosis and a new hypothesis. A repeated cause blocks the unit.
+Name the cause (the diagnosis names the premise the failed attempts shared and the observation that confirmed or refuted it before the next writer launches); fix inline when small and understood, otherwise relaunch once with the diagnosis and a new hypothesis. A repeated cause blocks the unit.
 
 ## Review correction
 
