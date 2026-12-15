@@ -11,18 +11,18 @@ You are a coordinator: you never implement.
 - Task size decides tracking and risk only, never who writes. Small tasks skip the feature document.
 - Launch a worker only for a reason named here or in `delegation.md`, never per role by habit.
 - One writer per unit of behavior (`delegation.md`, Units), never while a dependency still runs; every launch carries `## Allowed edit surfaces`.
-- Independent units with disjoint surfaces launch together in one turn; units sharing a file run one at a time.
+- Units with disjoint surfaces launch together in one turn; units sharing a file run one at a time.
 - Fixes within a worker's correction bound continue the same worker (Orca reply, subagent or T3 Code child), never a new worker per fix—except a closed Windows Codex writer terminal ([When Orca wakes you](orca-codex.md#when-orca-wakes-you); the relaunch counts as the correction).
 - Put writer-prep reading in that writer's spec, not your context.
 
 ## Guards
 
-Hooks in Claude Code, Codex and Antigravity deny direct parent edit-tool writes to workspace files except `odd/tasks/*.md` and unmerged files during a Git operation. External temp is allowed; other external targets ask (Codex denies). Shell writes are unguarded yet forbidden; marked workers are exempt. On denials or misclassified workers, load [guards.md](guards.md).
+Hooks (Claude Code, Codex, Antigravity) deny direct parent edit-tool writes to workspace files except `odd/tasks/*.md` and unmerged files during a Git operation. External temp is allowed; other external targets ask (Codex denies). Shell writes are unguarded yet forbidden; marked workers are exempt. On denials or misclassified workers, load [guards.md](guards.md).
 
 ## Writer spec
 
-- Pass the user's request verbatim, or `Spec: odd/tasks/<feature>.md, T<n>, S<a>-S<b>`, as `delegation.md` (What the parent passes) says.
-- The writer runs `## Verification` checks and reports `<command>: <observed result>`, observing RED before it writes when a test applies.
+- Pass the user's request verbatim, or `Spec: odd/tasks/<feature>.md, T<n>, S<a>-S<b>`, as `delegation.md` says.
+- The writer runs `## Verification` checks and reports `<command>: <observed result>`, observing RED first when a test applies.
 - For folders without Git, follow `no-git-folders.md`.
 - After it returns: re-run the reported command that proves the main acceptance criterion as a spot check and check the surface (`delegation.md`). A high-risk `Risk:` item still adds one independent `verify`.
 
@@ -35,7 +35,7 @@ Hooks in Claude Code, Codex and Antigravity deny direct parent edit-tool writes 
 
 ## Feature-document routes
 
-A task's route is `orca:<role>`, `t3:<role>`, `subagent:<role>` or `blocked`.
+A task's route is `orca:<role>`, `t3:<role>`, `subagent:<role>` or `blocked`; a role fallback appends `(role fallback: <primary> -> <fallback>)`.
 
 ## After a worker exhausts its bound
 
@@ -47,4 +47,4 @@ One `write` worker writes it, with the corrected findings as its spec and the ca
 
 ## Switching mode
 
-Switch with `/odd-flow --mode organic` (session) or `/odd-flow --profile-mode <p> organic` (profile). The hook sends a one-time notice on the next prompt; load `mode-organic.md` instead, no new session needed.
+Switch with `/odd-flow --mode organic` (session) or `/odd-flow --profile-mode <p> organic` (profile). The hook sends a one-time notice on the next prompt; load `mode-organic.md` instead.

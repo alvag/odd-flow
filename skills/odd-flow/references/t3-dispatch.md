@@ -15,7 +15,7 @@ Load when `resolve --json` reports `t3_thread`. In Codex the session-start conte
 
 ## Launch workers
 
-1. Resolve the role: `python3 <skill-dir>/scripts/profile.py resolve <role> --json`. On success print `notice` and continue; on non-zero exit, stop and report the error. Never guess a target or switch agent or model.
+1. Resolve the role: `python3 <skill-dir>/scripts/profile.py resolve <role> --json`. On success print `notice` and continue; on non-zero exit, stop and report the error. Never guess a target; switch agent or model only by [role-fallback.md](role-fallback.md).
 2. Before the first launch of the thread, call `orchestrator_capabilities` once.
 3. Write the spec body from `assets/spec-template.md` (file tool, no heredocs) outside the worktree (`$TMPDIR/odd-flow/<session>/<task-id>.body.md`).
 4. Right before launching, run `python3 <skill-dir>/scripts/spec.py build --role <role> --body <body-file> --out <spec-file> --worker-token` (`--role review` for `review-*`). The token identifies the worker to the hooks, lasts 15 minutes and works once: every relaunch needs a new build. If the build fails, report it; never launch without the marker.
@@ -28,7 +28,7 @@ Load when `resolve --json` reports `t3_thread`. In Codex the session-start conte
    Call the MCP tool directly, never through `tool_call` or a shell transport: the [launch check](guards.md#writer-launch-admission) sees only the direct call (`call_mcp_tool` in Antigravity).
 6. Keep `taskId` and `childThreadId`, and show the person the child's `link`.
 
-Launch independent writers with disjoint surfaces together in one turn. If T3 Code rejects the provider or model, report role, profile and error (hard rule 3); never switch.
+Launch independent writers with disjoint surfaces together in one turn. If T3 Code rejects the provider or model for availability on a role with a fallback, follow [role-fallback.md](role-fallback.md) (`resolve <role> --fallback --json` and a fresh `--worker-token` build; without `t3_target`, route to `subagent:<role>` only when the fallback matches the session agent and keeps writer independence; otherwise report under hard rule 3); otherwise report role, profile and error (hard rule 3).
 
 ## Wait for completion
 

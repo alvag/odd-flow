@@ -42,7 +42,7 @@ For a subagent or inline run, print the notice with `fallback: subagent` or `fal
 
 ## Feature-document routes
 
-A task's route is `inline`, `orca:<role>`, `t3:<role>` or `subagent:<role>`.
+A task's route is `inline`, `orca:<role>`, `t3:<role>` or `subagent:<role>`; a run on a role fallback appends `(role fallback: <primary> -> <fallback>)`.
 
 ## After a worker exhausts its bound
 

@@ -10,7 +10,7 @@ Who writes, and the writer triggers, are the active mode file's rule. The trigge
 | Review | The user asks for review (ordinary or dual), or verification passed on a change that names a high-risk item | `review`, `refute`; dual also uses `review-second` |
 | Named agent | User explicitly requests another agent ("have Codex check this") | matching role |
 
-Optional `advise`: skip silently with no fallback when `profile.py resolve advise` reports `configured: false`. One consultation per trigger, no back-and-forth, no other uses; pass context, options, and lean. Not a gate: nothing waits on it beyond its own answer, and the main session may set it aside with a stated reason.
+Optional `advise`: skip silently, with no default-agent fallback, when `profile.py resolve advise` reports `configured: false`; a configured `advise` may use its [role fallback](role-fallback.md) on an availability failure. One consultation per trigger, no back-and-forth, no other uses; pass context, options, and lean. Not a gate: nothing waits on it beyond its own answer, and the main session may set it aside with a stated reason.
 
 Triggers name roles, not runtimes; missing Orca never stops work.
 

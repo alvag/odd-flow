@@ -994,6 +994,45 @@ expect "configured advise via --spec-file opens normally" 0 "$ec" \
 expect "configured advise reports resolved role and agent" 0 "$ec" \
   '"role": "advise", "agent": "claude", "model": null, "effort": null'
 
+# Role fallback: --fallback opens the configured fallback; without it the primary is used.
+fb_split="claude --model 'm-fb' --effort 'low' --settings '${settings//\'/\'\\\'\'}'"
+fb_right_call=${right_call/"$claude_command"/$fb_split}
+no_calls=$'\nargv:\n\nend argv'
+printf '# Role: verify\n\n## Task\nCheck.\n' >"$T/verify-spec.md"
+printf '%s\n' '{"default":"test","profiles":{"test":{"write":{"agent":"antigravity"},"verify":{"agent":"codex","model":"g-a","fallback":{"agent":"claude","model":"m-fb","effort":"low"}}}}}' >"$T/profiles.json"
+layout "$p"
+out=$(open_pane --spec-file "$T/verify-spec.md" --cols 160 --fallback); ec=$?
+expect "fallback opens the fallback split command and reports it" 0 "$ec" \
+  '"role": "verify", "agent": "claude", "model": "m-fb", "effort": "low", "used_fallback": true' "$list_call$fb_right_call$title_call"
+out=$(text_output=1 open_pane --spec-file "$T/verify-spec.md" --cols 160 --fallback); ec=$?
+expect "fallback text output carries the fallback notice" 0 "$ec" \
+  'role fallback -> claude / m-fb / effort low (primary: codex / g-a'
+out=$(parent=structworker_parent structured_session=1 agent_session=chat_abc open_pane --spec-file "$T/verify-spec.md" --cols 160 --fallback); ec=$?
+expect "fallback in a chat session places a chat without Orca calls" 0 "$ec" \
+  '"placement": "chat", "handle": null' "$no_calls"
+expect "fallback in a chat session reports used_fallback" 0 "$ec" '"agent": "claude", "model": "m-fb", "effort": "low", "used_fallback": true'
+out=$(open_pane --spec-file "$T/verify-spec.md" --cols 160); ec=$?
+expect "primary launch with a configured fallback uses the primary" 0 "$ec" \
+  '"role": "verify", "agent": "codex", "model": "g-a", "effort": null}'
+[[ "$out" != *used_fallback* ]]; expect "primary launch omits used_fallback" 0 "$?" ''
+
+printf '%s\n' '{"default":"test","profiles":{"test":{"write":{"agent":"antigravity"},"verify":{"agent":"claude"}}}}' >"$T/profiles.json"
+out=$(open_pane --spec-file "$T/verify-spec.md" --cols 160 --fallback); ec=$?
+expect "fallback without a configured fallback exits 2 without Orca calls" 2 "$ec" \
+  "role 'verify' has no fallback configured" "$no_calls"
+printf '%s\n' '{"default":"test","profiles":{"test":{"write":{"agent":"codex","model":"g-b","effort":"low"},"verify":{"agent":"claude","fallback":{"agent":"codex","model":"g-b","effort":"high"}}}}}' >"$T/profiles.json"
+out=$(open_pane --spec-file "$T/verify-spec.md" --cols 160 --fallback); ec=$?
+expect "verify fallback matching the writer exits 2 without Orca calls" 2 "$ec" \
+  "fallback for 'verify' cannot be used" "$no_calls"
+printf '%s\n' '{"default":"test","profiles":{"test":{"write":{"agent":"codex","model":"g-b","effort":"low"},"review":{"agent":"pi","fallback":{"agent":"codex","model":"g-b"}}}}}' >"$T/profiles.json"
+out=$(open_pane --role review-second --cols 160 --fallback); ec=$?
+expect "review-second fallback matching the writer exits 2 without Orca calls" 2 "$ec" \
+  "cannot be used" "$no_calls"
+printf '%s\n' '{"default":"test","profiles":{"test":{"write":{"agent":"antigravity"}}}}' >"$T/profiles.json"
+out=$(open_pane --spec-file "$T/advise-spec.md" --cols 160 --fallback); ec=$?
+expect "fallback for unconfigured advise exits 2 without Orca calls" 2 "$ec" \
+  "role 'advise' is not configured in profile 'test'" "$no_calls"
+
 echo "scratch: $T"
 echo "passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]
