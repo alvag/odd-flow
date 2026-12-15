@@ -563,7 +563,7 @@ file_home=$(native_path "$NF")
 nested_home="$file_home${sep}nested"
 ARGS="mode --json"; out=$(run ODD_FLOW_HOME="$nested_home"); ec=$?
 expect "ODD_FLOW_HOME below a file: mode fails" "odd-flow: $nested_home${sep}profiles.json: cannot read profiles:" "$out" 2 $ec
-out=$(set -o pipefail; ODD_FLOW_HOME="$nested_home" CLAUDE_CODE_SESSION_ID=s1 python3 -I - "$P" <<'PY' 2>&1 | sed 's/\r$//'
+out=$(set -o pipefail; env -u CODEX_THREAD_ID -u CODEX_SESSION_ID -u ANTIGRAVITY_CONVERSATION_ID ODD_FLOW_HOME="$nested_home" CLAUDE_CODE_SESSION_ID=s1 python3 -I - "$P" <<'PY' 2>&1 | sed 's/\r$//'
 import runpy
 import sys
 
