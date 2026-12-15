@@ -5,7 +5,10 @@ Claude Code: the session transcript under $CLAUDE_CONFIG_DIR (default ~/.claude)
 records each reply's usage; the context is input + cache creation + cache read
 tokens of the last main-thread reply. Codex: the session rollout under $CODEX_HOME
 (default ~/.codex) records token_count events; the context is the last event's
-input tokens. Any other runtime, or a missing file, reports unknown with a reason.
+input tokens. Antigravity: the conversation transcript under $ANTIGRAVITY_APP_DATA_DIR
+(default ~/.gemini/antigravity-cli) records each model turn; the context is input +
+cache read + cache creation tokens of the last PLANNER_RESPONSE. Any other runtime,
+or a missing file, reports unknown with a reason.
 The trigger threshold is 15% of the model window, rounded down and clamped to
 1–150,000 tokens. With no known window it stays at 150,000. A positive integer in
 ODD_FLOW_CONTEXT_WINDOW overrides the runtime window.
@@ -82,6 +85,25 @@ def codex(thread_id):
     return tokens, window, None
 
 
+def antigravity(conversation_id):
+    if conversation_id in (".", "..") or any(char in conversation_id for char in "/\\\0"):
+        return None, None, f"invalid conversation id {conversation_id!r}"
+    home = (os.environ.get("ANTIGRAVITY_APP_DATA_DIR", "").strip()
+            or os.path.join(os.path.expanduser("~"), ".gemini", "antigravity-cli"))
+    path = os.path.join(home, "brain", conversation_id, ".system_generated", "logs", "transcript.jsonl")
+    if not os.path.isfile(path):
+        return None, None, f"no transcript for conversation {conversation_id} under {home}/brain"
+    tokens = None
+    # CHECKPOINT records carry pre-compaction counts; only model turns give the live context.
+    for record in records(path):
+        if record.get("type") == "PLANNER_RESPONSE" and "input_tokens" in record:
+            tokens = sum(int(record.get(key) or 0) for key in
+                         ("input_tokens", "cache_read_tokens", "cache_creation_tokens"))
+    if tokens is None:
+        return None, None, "transcript has no usage yet"
+    return tokens, None, None
+
+
 def context_window(window=None):
     """Return the effective window, its source, and the trigger threshold."""
     if type(window) is not int or window <= 0:
@@ -110,7 +132,8 @@ def measure():
         thread = (os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_SESSION_ID")).strip()
         source, (tokens, window, reason) = "codex rollout", codex(thread)
     elif os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip():
-        source, tokens, window, reason = None, None, None, "no token source known for antigravity"
+        conversation = os.environ["ANTIGRAVITY_CONVERSATION_ID"].strip()
+        source, (tokens, window, reason) = "antigravity transcript", antigravity(conversation)
     else:
         source, tokens, window, reason = None, None, None, "no agent session id in the environment"
     window, window_source, threshold = context_window(window)

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Behavioral checks for scripts/context.py against fake Claude Code transcripts and
-# Codex rollouts in an isolated home.
+# Behavioral checks for scripts/context.py against fake Claude Code transcripts,
+# Codex rollouts and Antigravity transcripts in an isolated home.
 set -u
 C="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/skills/odd-flow/scripts/context.py"
 T=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX") || exit 1
@@ -40,8 +40,48 @@ expect "codex: last token_count is the context" '"tokens": 151000' "$out" 0 $ec
 expect "codex: reports the context window" '"window": 258400' "$out" 0 $ec
 expect "codex: over the threshold, the trigger holds" '"holds": true' "$out" 0 $ec
 
-out=$(run ANTIGRAVITY_CONVERSATION_ID=a-1); ec=$?
-expect "antigravity: unknown, with a reason" '"reason": "no token source known for antigravity"' "$out" 0 $ec
+agy() { # data dir, conversation id: transcript path
+  mkdir -p "$1/brain/$2/.system_generated/logs" && echo "$1/brain/$2/.system_generated/logs/transcript.jsonl"; }
+planner() { printf '{"type":"PLANNER_RESPONSE","source":"MODEL","input_tokens":%s,"cache_read_tokens":%s,"output_tokens":7}\n' "$@"; }
+{ printf '{"type":"USER_INPUT","source":"USER","content":"hi"}\n'
+  planner 900 20000
+  planner 2400 160000
+  printf 'not json\n'; } >"$(agy "$T/agy-data" a-1)"
+out=$(run ANTIGRAVITY_APP_DATA_DIR="$T/agy-data" ANTIGRAVITY_CONVERSATION_ID=a-1); ec=$?
+expect "antigravity: last PLANNER_RESPONSE input plus cache read is the context" '"tokens": 162400, "window": null, "threshold": 150000, "holds": true' "$out" 0 $ec
+expect "antigravity: names its source" '"source": "antigravity transcript"' "$out" 0 $ec
+
+printf '{"type":"PLANNER_RESPONSE","input_tokens":1000,"cache_read_tokens":30000,"cache_creation_tokens":500}\n' \
+  >"$(agy "$T/.gemini/antigravity-cli" a-2)"
+out=$(run ANTIGRAVITY_CONVERSATION_ID=a-2); ec=$?
+expect "antigravity: falls back to ~/.gemini/antigravity-cli, counts cache creation" '"tokens": 31500, "window": null, "threshold": 150000, "holds": false' "$out" 0 $ec
+out=$(run ANTIGRAVITY_APP_DATA_DIR="  " ANTIGRAVITY_CONVERSATION_ID=a-2); ec=$?
+expect "antigravity: a blank data dir falls back to ~/.gemini/antigravity-cli" '"tokens": 31500' "$out" 0 $ec
+out=$(run ANTIGRAVITY_CONVERSATION_ID=a-2 ODD_FLOW_CONTEXT_WINDOW=200000); ec=$?
+expect "antigravity: 31.5k holds at 15% of the override window" '"tokens": 31500, "window": 200000, "threshold": 30000, "holds": true' "$out" 0 $ec
+
+{ planner 3000 190000
+  printf '{"type":"CHECKPOINT","source":"SYSTEM","input_tokens":3000,"cache_read_tokens":190000}\n'
+  planner 4000 8000
+  printf '{"type":"CHECKPOINT","source":"SYSTEM","input_tokens":5000,"cache_read_tokens":195000}\n'; } \
+  >"$(agy "$T/agy-data" a-3)"
+out=$(run ANTIGRAVITY_APP_DATA_DIR="$T/agy-data" ANTIGRAVITY_CONVERSATION_ID=a-3); ec=$?
+expect "antigravity: CHECKPOINT records are ignored after compaction" '"tokens": 12000' "$out" 0 $ec
+
+out=$(run ANTIGRAVITY_APP_DATA_DIR="$T/agy-data" ANTIGRAVITY_CONVERSATION_ID=missing); ec=$?
+expect "antigravity: no transcript is unknown, with a reason" '"tokens": null' "$out" 0 $ec
+expect "antigravity: unknown names the missing transcript" 'no transcript for conversation missing' "$out" 0 $ec
+
+printf '{"type":"USER_INPUT","content":"hi"}\n{"type":"PLANNER_RESPONSE","content":"streaming"}\n' >"$(agy "$T/agy-data" a-4)"
+out=$(run ANTIGRAVITY_APP_DATA_DIR="$T/agy-data" ANTIGRAVITY_CONVERSATION_ID=a-4); ec=$?
+expect "antigravity: no PLANNER_RESPONSE usage yet is unknown" '"reason": "transcript has no usage yet"' "$out" 0 $ec
+
+mkdir -p "$T/agy-data/brain/x" "$T/agy-data/outside/.system_generated/logs"
+planner 1 99999 >"$T/agy-data/outside/.system_generated/logs/transcript.jsonl"
+for bad in ../outside x/../../outside "..\\outside" .. .; do
+  out=$(run ANTIGRAVITY_APP_DATA_DIR="$T/agy-data" ANTIGRAVITY_CONVERSATION_ID="$bad"); ec=$?
+  expect "antigravity: conversation id '$bad' cannot leave brain/" '"tokens": null' "$out" 0 $ec
+done
 
 out=$(env -i HOME="$T" PATH="$PATH" CLAUDE_CONFIG_DIR="$T/claude" CLAUDE_CODE_SESSION_ID=sess-1 python3 -I "$C" 2>&1); ec=$?
 expect "text mode: one line with tokens and the verdict" "context: 160060 tokens (claude transcript); writer context trigger: holds (threshold 150000)" "$out" 0 $ec
