@@ -1513,5 +1513,31 @@ then pass=$((pass+1)); echo "PASS role fallback validation, resolution, independ
 else fail=$((fail+1)); echo "FAIL role fallback validation, resolution, independence or display"
 fi
 
+. "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/fake-ps.sh"
+if [[ $fake_ps_supported == true ]]; then
+  fake_ps "$T/fake-bin"; mkdir -p "$T/nested-home"
+  nested() { run PATH="$T/fake-bin:$PATH" ODD_FLOW_HOME="$T/nested-home" CLAUDE_CODE_SESSION_ID=c1 "$@"; }
+  ARGS="show"
+  out=$(nested ANTIGRAVITY_CONVERSATION_ID=a1 FAKE_PS_CHAIN='/Users/u/.local/bin/agy|/Users/u/.local/bin/claude'); ec=$?
+  expect "nested: agy launched from Claude uses the Antigravity id" "session key: ANTIGRAVITY_CONVERSATION_ID; agent: antigravity" "$out" 0 $ec
+  out=$(nested ANTIGRAVITY_CONVERSATION_ID=a1 FAKE_PS_CHAIN='/Users/u/.local/bin/claude --resume x|/Users/u/.local/bin/agy'); ec=$?
+  expect "nested: Claude launched from agy keeps the Claude id" "session key: CLAUDE_CODE_SESSION_ID; agent: claude" "$out" 0 $ec
+  out=$(nested CLAUDE_CODE_SESSION_ID= CODEX_THREAD_ID=t1 ANTIGRAVITY_CONVERSATION_ID=a1 FAKE_PS_CHAIN='node /opt/homebrew/bin/codex|/Users/u/.local/bin/agy'); ec=$?
+  expect "nested: Codex behind a node wrapper launched from agy keeps the Codex id" "session key: CODEX_THREAD_ID; agent: codex" "$out" 0 $ec
+  out=$(nested CODEX_THREAD_ID=t1 FAKE_PS_CHAIN='/opt/homebrew/bin/codex|/Users/u/.local/bin/claude'); ec=$?
+  expect "nested: Codex launched from Claude uses the Codex id" "session key: CODEX_THREAD_ID; agent: codex" "$out" 0 $ec
+  out=$(nested ANTIGRAVITY_CONVERSATION_ID=a1 CLAUDE_PID=900001 FAKE_PS_CHAIN='node /usr/lib/claude-code/cli.js|/Users/u/.local/bin/agy'); ec=$?
+  expect "nested: CLAUDE_PID identifies a Claude process run by node" "session key: CLAUDE_CODE_SESSION_ID; agent: claude" "$out" 0 $ec
+  out=$(nested ANTIGRAVITY_CONVERSATION_ID=a1 FAKE_PS_CHAIN='/Applications/Orca.app/Contents/MacOS/orca-provider-exec -- agy|/Users/u/.local/bin/claude'); ec=$?
+  expect "nested: a wrapper naming agy as an argument is not Antigravity" "session key: CLAUDE_CODE_SESSION_ID; agent: claude" "$out" 0 $ec
+  out=$(nested ANTIGRAVITY_CONVERSATION_ID=a1 FAKE_PS_CHAIN='/bin/zsh'); ec=$?
+  expect "nested: no runtime ancestor keeps the fixed order" "session key: CLAUDE_CODE_SESSION_ID; agent: claude" "$out" 0 $ec
+  out=$(nested FAKE_PS_LOG="$T/ps.log" ANTIGRAVITY_CONVERSATION_ID= FAKE_PS_CHAIN='/Users/u/.local/bin/agy'); ec=$?
+  [[ -e "$T/ps.log" ]] && ec=ps-called
+  expect "single runtime: no process lookup" "session key: CLAUDE_CODE_SESSION_ID; agent: claude" "$out" 0 $ec
+else
+  echo "SKIP nested runtime detection: Windows keeps the fixed order"
+fi
+
 echo "passed=$pass failed=$fail scratch=$T"
 [ "$fail" -eq 0 ]

@@ -302,6 +302,19 @@ out=$(isolated CODEX_THREAD_ID=x python3 -I "$I" plan)
 out=$(isolated ANTIGRAVITY_CONVERSATION_ID=x python3 -I "$I" plan)
 [[ $? == 0 ]] && target_is "$T/home/.gemini/GEMINI.md" "$out" && ok "antigravity detected from session var" || ko "agy detect" "$out"
 
+. "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/fake-ps.sh"
+if [[ $fake_ps_supported == true ]]; then
+  fake_ps "$T/fake-bin"
+  out=$(isolated PATH="$T/fake-bin:$PATH" CLAUDE_CODE_SESSION_ID=c ANTIGRAVITY_CONVERSATION_ID=a \
+    FAKE_PS_CHAIN='/Users/u/.local/bin/agy|/Users/u/.local/bin/claude' python3 -I "$I" plan)
+  [[ $? == 0 && "$out" == "target: $T/home/.gemini/GEMINI.md "* ]] && ok "agy launched from Claude: antigravity detected" || ko "nested agy detect" "$out"
+  out=$(isolated PATH="$T/fake-bin:$PATH" CLAUDE_CODE_SESSION_ID=c ANTIGRAVITY_CONVERSATION_ID=a \
+    FAKE_PS_CHAIN='/Users/u/.local/bin/claude|/Users/u/.local/bin/agy' python3 -I "$I" plan)
+  [[ $? == 0 && "$out" == "target: $T/home/.claude/CLAUDE.md "* ]] && ok "Claude launched from agy: claude detected" || ko "nested claude detect" "$out"
+else
+  echo "SKIP nested runtime detection: Windows keeps the fixed order"
+fi
+
 # failure during the atomic write must leave the target intact and no temp
 h="$T/fail.md"; printf 'x\n<!-- odd-flow:core -->\nold\n<!-- /odd-flow:core -->\n' > "$h"; cp "$h" "$T/fail.orig"
 out=$(python3 -I -c 'import sys,os; sys.path.insert(0,os.path.dirname(sys.argv[1])); import init
