@@ -9,6 +9,7 @@ The main session settles operational matters; the person decides what [Goes to t
 - Which checks run, per odd-flow's rules ([delegation.md](delegation.md), [review.md](review.md)).
 - A worker question the spec or the user's instructions answer.
 - An added [surface path](delegation.md#allowed-edit-surfaces) that serves the authorized objective.
+- Throwaway temp-scratch probes (never the workspace) settling an experiment-decidable design fork before asking ([odd-protocol.md](odd-protocol.md#3-resolve-uncertainty)).
 
 ## Goes to the person
 
@@ -34,11 +35,11 @@ In Orca, answer a permission prompt only with `approve` or `deny`; never send ke
 Structured chat workers (`structworker_` handles) take no `orca terminal` verbs or `terminal wait`.
 
 1. **Detect.** An escalation carries `stopReason=needs-input`. Check both `ORCA agent list --state waiting` and `--state blocked` (agents differ).
-2. **Read** the tool, the exact command and `approval.approvalId` from the escalation. Without an approval id, only a person can answer, in the worker's terminal or chat: tell the person which worker waits, the command and why, and carry on with other work.
+2. **Read** tool, command and `approval.approvalId`. Without an approval id, only a person answers in the worker's terminal or chat: tell the person which worker waits, the command and why, and continue other work.
 3. **Decide** by the two lists above:
    - A command the main session settles: approve it.
    - A command outside the worker's spec or the brief's scope: deny it and say what to do instead. If the work cannot finish without it, ask the person.
-   - A command the brief calls for that is still on the person's list, or that reaches outside the worker's worktree and its own temp scratch: leave the prompt unanswered and tell the person which worker waits, the command and why.
+   - An in-scope command on the person's list, or that reaches outside the worker's worktree and its own temp scratch: leave unanswered and tell the person (step 2).
 4. **Answer**, keeping the reason within the inline-argument rule in [When Orca wakes you](orca-dispatch.md#when-orca-wakes-you):
 
    `ORCA orchestration approve --environment local --dispatch <dispatch_id> --prompt <approvalId> --reason "<why it is in scope>"`

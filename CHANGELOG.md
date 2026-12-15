@@ -9,6 +9,11 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ## [Unreleased]
 
+### Added
+
+- `skills/odd-flow/references/odd-protocol.md` (`## 3. Resolve uncertainty`) and `skills/odd-flow/references/escalation.md` (`## The main session settles`) now require settling experiment-decidable design forks with a throwaway probe in temp scratch (never the workspace, respecting no settings, no remote operations and no other external files, carrying the observed result if a question is still needed, while product, scope and judgment calls stay with the person) before asking the person (#310).
+- `skills/odd-flow/references/mode-full-delegation.md` and `skills/odd-flow/references/mode-organic.md` (`## After a worker exhausts its bound`) now require the diagnosis to name the premise the failed attempts shared and the observation that confirmed or refuted it before the next writer launches (#310).
+
 ## [0.7.0] - 2026-12-14
 
 ### Added

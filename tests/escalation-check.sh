@@ -25,6 +25,25 @@ fi
 settles=$(awk '/^## / { listed = ($0 == "## The main session settles") } listed' <<<"$docs")
 need "${policy##*/} The main session settles" "$settles" \
     "in the worker's worktree or its own temp scratch"
+need "${policy##*/} The main session settles" "$settles" \
+    "Throwaway temp-scratch probes (never the workspace)"
+need "${policy##*/} The main session settles" "$settles" \
+    "odd-protocol.md#3-resolve-uncertainty"
+
+protocol=$(tr -d '\r' < "$root/skills/odd-flow/references/odd-protocol.md") || exit 1
+uncertainty=$(awk '/^## / { listed = ($0 == "## 3. Resolve uncertainty") } listed' <<<"$protocol")
+need "odd-protocol.md Resolve uncertainty" "$uncertainty" \
+    "At most one scoped read-only challenge of a high-consequence unproven premise; no debate loops."
+need "odd-protocol.md Resolve uncertainty" "$uncertainty" \
+    "throwaway probe in temp scratch"
+need "odd-protocol.md Resolve uncertainty" "$uncertainty" \
+    "never the workspace"
+need "odd-protocol.md Resolve uncertainty" "$uncertainty" \
+    "no settings, no remote operations, no other files outside the workspace"
+need "odd-protocol.md Resolve uncertainty" "$uncertainty" \
+    "carry the observed result"
+need "odd-protocol.md Resolve uncertainty" "$uncertainty" \
+    "product, scope or judgment"
 
 person=$(awk '/^## / { listed = ($0 == "## Goes to the person") } listed' <<<"$docs")
 for item in '- Folder or workspace trust prompts' '- Settings edits' \

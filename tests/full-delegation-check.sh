@@ -50,6 +50,10 @@ for rule in \
   'Write it inline or with one `write` worker.'
 do has "organic keeps: ${rule:0:60}" "$rule" "$organic"; done
 
+organic_exhaust=$(tr -d '\r' < "$S/references/mode-organic.md" | awk '/^## / { listed = ($0 == "## After a worker exhausts its bound") } listed')
+has "organic exhaustion: names shared premise" "the diagnosis names the premise the failed attempts shared" "$organic_exhaust"
+has "organic exhaustion: names confirming or refuting observation before relaunch" "the observation that confirmed or refuted it before the next writer launches" "$organic_exhaust"
+
 # --- full delegation gets its own rules ---
 out=$(hook session-start.py '{"source":"startup","session_id":"s2"}' | ctx)
 [[ "$out" == "$(tr -d '\r' 2>/dev/null < "$S/assets/core-block-full-delegation.md")"* && -s "$S/assets/core-block-full-delegation.md" ]] \
@@ -144,6 +148,10 @@ organic_core=$(cat "$S/assets/core-block.md")
 has "full delegation: the parent never edits" "never edit a file yourself" "$full"
 has "full delegation: size never decides who writes" "Task size decides tracking and risk only, never who writes." "$full"
 has "full delegation: relaunch after exhaustion" "Launch one new bounded writer with the diagnosis" "$full"
+full_exhaust=$(tr -d '\r' < "$S/references/mode-full-delegation.md" | awk '/^## / { listed = ($0 == "## After a worker exhausts its bound") } listed')
+has "full delegation exhaustion: names shared premise" "the diagnosis names the premise the failed attempts shared" "$full_exhaust"
+has "full delegation exhaustion: names confirming or refuting observation before relaunch" "the observation that confirmed or refuted it" "$full_exhaust"
+has "full delegation exhaustion: before next writer launches" "Before the next writer launches" "$full_exhaust"
 dispatch=$(sed -n '/^## When Orca wakes you$/,/^## /p' "$S/references/orca-codex.md")
 grep -Eq 'On Windows.*Never send it a follow-up.*reopen the dispatch in its own terminal, outside .scripts/codex-worker\.ps1.' <<< "$dispatch" \
   && ok "closed Codex terminal on Windows: no follow-up" || ko "closed Codex terminal on Windows: no follow-up" "reopen note or launcher caveat missing"

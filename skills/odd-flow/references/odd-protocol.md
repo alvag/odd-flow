@@ -17,7 +17,8 @@ Run these steps in order on every request.
 
 - Recommend research only for a named uncertainty.
 - At most one scoped read-only challenge of a high-consequence unproven premise; no debate loops.
-- Ask the user only for a real product or scope decision, one question at a time, then stop and wait (at a real design fork, check `advise` in `delegation.md` first). Operational matters follow `escalation.md`.
+- Probe before asking: before a design question goes to the person, settle a fork an experiment can decide (what a tool does, timing, whether an approach works) with a throwaway probe in temp scratch—never the workspace (stays read-only), no settings, no remote operations, no other files outside the workspace (`escalation.md`); if a question is still needed, carry the observed result.
+- Ask the user only for a real product, scope or judgment decision, one question at a time, then stop and wait (at a real design fork, check `advise` in `delegation.md` first). Operational matters follow `escalation.md`.
 
 ## 4. Classify
 
