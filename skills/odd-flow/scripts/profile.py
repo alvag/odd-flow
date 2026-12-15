@@ -33,6 +33,8 @@ PROMPT_ROLES = BASE_ROLES + OPTIONAL_ROLES
 LENSES = ("risk", "resilience", "readability", "reliability")
 ROLES = BASE_ROLES + OPTIONAL_ROLES + tuple(f"review-{lens}" for lens in LENSES) + ("review-second",)
 ENTRY_FIELDS = ("agent", "model", "effort")
+ROLE_ENTRY_FIELDS = ENTRY_FIELDS + ("fallback",)
+INDEPENDENT_ROLES = ("verify", "review", "refute") + tuple(f"review-{lens}" for lens in LENSES) + ("review-second",)
 MODES = ("organic", "full-delegation")
 DEFAULT_MODE = "organic"
 MODE_ENV = "ODD_ORCHESTRATOR_MODE"
@@ -325,6 +327,21 @@ def load_profiles():
     return validate_doc(doc, path)
 
 
+def validate_fallback(fb, where):
+    if not isinstance(fb, dict):
+        raise ProfileError(f"{where}: 'fallback' must be an object")
+    extra = set(fb) - set(ENTRY_FIELDS)
+    if extra:
+        raise ProfileError(f"{where}: 'fallback' has unknown fields {sorted(extra)}")
+    if not fb:
+        raise ProfileError(f"{where}: 'fallback' must specify 'agent' or 'model'")
+    for field in ENTRY_FIELDS:
+        if field in fb and (not isinstance(fb[field], str) or not fb[field].strip()):
+            raise ProfileError(f"{where}: fallback '{field}' must be a non-empty string")
+    if "effort" in fb and "model" not in fb:
+        raise ProfileError(f"{where}: fallback 'effort' requires 'model'")
+
+
 def validate_doc(doc, path):
     """Validate a raw profile document; return its normalized view."""
     if not isinstance(doc, dict):
@@ -341,7 +358,7 @@ def validate_doc(doc, path):
                 raise ProfileError(f"{where}: unknown role (known: {', '.join(ROLES)})")
             if not isinstance(entry, dict):
                 raise ProfileError(f"{where}: must be an object")
-            extra = set(entry) - set(ENTRY_FIELDS)
+            extra = set(entry) - set(ROLE_ENTRY_FIELDS)
             if extra:
                 raise ProfileError(f"{where}: unknown fields {sorted(extra)}")
             for field in ENTRY_FIELDS:
@@ -349,6 +366,8 @@ def validate_doc(doc, path):
                     raise ProfileError(f"{where}: '{field}' must be a non-empty string")
             if "effort" in entry and "model" not in entry:
                 raise ProfileError(f"{where}: 'effort' requires 'model'")
+            if "fallback" in entry:
+                validate_fallback(entry["fallback"], where)
     default = doc.get("default")
     if default is not None and default not in profiles:
         raise ProfileError(f"{path}: default profile '{default}' is not defined")
@@ -521,7 +540,64 @@ def terminal_command(agent, model, effort):
 SPLIT_CLIS = {"claude": "claude", "antigravity": "agy"}
 
 
-def resolve_role(doc, role, *, selection=None, _hc_tid=_UNSET):
+def _build_target(agent, model, effort, *, chat, hc_tid):
+    """Launch fields shared by a role's primary entry and its fallback."""
+    flags = ["--agent", agent]
+    if model:
+        flags += ["--model", model]
+        if effort:
+            flags += ["--effort", effort]
+    command = None if chat else terminal_command(agent, model, effort if model else None)
+    split_command = command
+    if not chat and agent in SPLIT_CLIS:
+        split_command = SPLIT_CLIS[agent]
+        if model:
+            split_command += f" --model {launch_arg('model', model)}"
+            if effort:
+                split_command += f" --effort {launch_arg('effort', effort)}"
+        if agent == "claude":
+            split_command += f" --settings {shell_quote(CLAUDE_WORKER_SETTINGS)}"
+    target = {
+        "flags": flags,
+        "launch": "terminal" if command else "worker-start",
+        "terminal_command": command,
+        "split_command": split_command,
+    }
+    if t3_thread(hc_tid) and (t3 := t3_target(agent, model, effort)):
+        target["t3_target"] = t3
+    return target
+
+
+def _role_agent_model(roles, role):
+    """Agent and model a role would launch with, without probing the runtime."""
+    entry = roles.get(role)
+    if entry is None and role.startswith("review-"):
+        entry = roles.get("review")
+    if isinstance(entry, dict):
+        return entry.get("agent") or current_agent(), entry.get("model")
+    return current_agent(), None
+
+
+def _evaluate_fallback(roles, role, primary_agent, primary_model, fb):
+    fb_agent = fb.get("agent") or primary_agent
+    fb_model, fb_effort = fb.get("model"), fb.get("effort")
+    summary = {"agent": fb_agent, "model": fb_model, "effort": fb_effort}
+    if (fb_agent, fb_model) == (primary_agent, primary_model):
+        return {**summary, "usable": False, "reason": "same agent and model as primary"}
+    if role in INDEPENDENT_ROLES:
+        writer_agent, writer_model = _role_agent_model(roles, "write")
+        if writer_agent is None:
+            return {**summary, "usable": False, "reason": "writer agent is unknown; cannot verify independence"}
+        if fb_agent == writer_agent and (fb_model == writer_model or fb_model is None or writer_model is None):
+            return {
+                **summary, "usable": False,
+                "reason": f"matches writer ({writer_agent} / {writer_model or 'agent default model'}); "
+                "independent role cannot use it",
+            }
+    return {**summary, "usable": True}
+
+
+def resolve_role(doc, role, *, selection=None, _hc_tid=_UNSET, use_fallback=False):
     if role not in ROLES:
         raise ProfileError(f"unknown role '{role}' (known: {', '.join(ROLES)})")
     name, source = selected_profile(doc) if selection is None else selection
@@ -529,6 +605,8 @@ def resolve_role(doc, role, *, selection=None, _hc_tid=_UNSET):
     entry = roles.get(role)
     entry_role = role
     if role in OPTIONAL_ROLES and entry is None:
+        if use_fallback:
+            raise ProfileError(f"role '{role}' is not configured in profile '{name or 'none'}'")
         chat = orca_chat()
         hc_tid = hc_terminal() if _hc_tid is _UNSET else _hc_tid
         result = {
@@ -563,61 +641,77 @@ def resolve_role(doc, role, *, selection=None, _hc_tid=_UNSET):
         raise ProfileError(
             f"cannot determine the agent for role '{role}': add it to the profile or set ODD_FLOW_AGENT"
         )
-    flags = ["--agent", agent]
-    if entry.get("model"):
-        flags += ["--model", entry["model"]]
-        if entry.get("effort"):
-            flags += ["--effort", entry["effort"]]
+    fb = entry.get("fallback")
+    fb_summary = _evaluate_fallback(roles, role, agent, entry.get("model"), fb) if fb else None
+    if use_fallback:
+        if fb_summary is None:
+            raise ProfileError(f"role '{role}' has no fallback configured")
+        if not fb_summary["usable"]:
+            raise ProfileError(f"fallback for '{role}' cannot be used: {fb_summary['reason']}")
     chat = orca_chat()
     hc_tid = hc_terminal() if _hc_tid is _UNSET else _hc_tid
-    command = None if chat else terminal_command(
-        agent, entry.get("model"), entry.get("effort") if entry.get("model") else None
-    )
-    split_command = command
-    if not chat and agent in SPLIT_CLIS:
-        split_command = SPLIT_CLIS[agent]
-        if entry.get("model"):
-            split_command += f" --model {launch_arg('model', entry['model'])}"
-            if entry.get("effort"):
-                split_command += f" --effort {launch_arg('effort', entry['effort'])}"
-        if agent == "claude":
-            split_command += f" --settings {shell_quote(CLAUDE_WORKER_SETTINGS)}"
+    if use_fallback:
+        target_agent, target_model, target_effort = (fb_summary[key] for key in ENTRY_FIELDS)
+    else:
+        target_agent, target_model, target_effort = agent, entry.get("model"), entry.get("effort")
+    target = _build_target(target_agent, target_model, target_effort, chat=chat, hc_tid=hc_tid)
     parts = [agent, entry.get("model") or "agent default model"]
     if entry.get("effort"):
         parts.append(f"effort {entry['effort']}")
-    notice = (
-        f"profile: {name or 'none'} ({source}) | {role} -> " + " / ".join(parts)
-        + ("" if from_profile else " (role not in profile)")
-    )
+    if use_fallback:
+        fb_parts = [target_agent, target_model or "agent default model"]
+        if target_effort:
+            fb_parts.append(f"effort {target_effort}")
+        notice = (
+            f"profile: {name or 'none'} ({source}) | {role} role fallback -> {' / '.join(fb_parts)}"
+            f" (primary: {' / '.join(parts)})"
+        )
+    else:
+        notice = (
+            f"profile: {name or 'none'} ({source}) | {role} -> " + " / ".join(parts)
+            + ("" if from_profile else " (role not in profile)")
+        )
     result = {
         "role": role,
         "profile": name,
         "profile_source": source,
         **({"configured": True} if role in OPTIONAL_ROLES else {}),
         "entry_role": entry_role if from_profile else None,
-        "agent": agent,
-        "model": entry.get("model"),
-        "effort": entry.get("effort"),
-        "flags": flags,
+        "agent": target_agent,
+        "model": target_model,
+        "effort": target_effort,
+        "flags": target["flags"],
         "notice": notice,
-        "launch": "terminal" if command else "worker-start",
-        "terminal_command": command,
+        "launch": target["launch"],
+        "terminal_command": target["terminal_command"],
         "orca_terminal": orca_terminal(),
-        "split_command": split_command,
+        "split_command": target["split_command"],
     }
+    if use_fallback:
+        result["used_fallback"] = True
+        result["primary"] = {"agent": agent, "model": entry.get("model"), "effort": entry.get("effort")}
+    elif fb_summary is not None:
+        result["fallback"] = fb_summary
     if chat:
         result["orca_chat"] = chat
     if hc_tid:
         result["hc_terminal"] = hc_tid
     if thread := t3_thread(hc_tid):
         result["t3_thread"] = thread
-        if target := t3_target(agent, entry.get("model"), entry.get("effort")):
-            result["t3_target"] = target
+        if "t3_target" in target:
+            result["t3_target"] = target["t3_target"]
     return result
 
 
+def fallback_text(fb):
+    parts = [fb["agent"], fb["model"] or "agent default model"]
+    if fb["effort"]:
+        parts.append(f"effort {fb['effort']}")
+    return " / ".join(parts)
+
+
 def cmd_resolve(args):
-    result = resolve_role(load_profiles(), args.role)
+    result = resolve_role(load_profiles(), args.role, use_fallback=args.fallback)
     if args.json:
         print(json.dumps(result))
     else:
@@ -626,6 +720,8 @@ def cmd_resolve(args):
             print(" ".join(result["flags"]))
         if result["terminal_command"]:
             print(f"launch: terminal ({result['terminal_command']})")
+        if fb := result.get("fallback"):
+            print(f"fallback: {fallback_text(fb)}" if fb["usable"] else f"fallback: unavailable ({fb['reason']})")
 
 
 def cmd_use(args):
@@ -703,6 +799,8 @@ def cmd_show(args):
         for role in shown_roles:
             entry = resolve_role(doc, role, selection=(name, source), _hc_tid=hc_tid)
             roles[role] = {field: entry[field] for field in ENTRY_FIELDS}
+            if "fallback" in entry:
+                roles[role]["fallback"] = entry["fallback"]
         payload = {
             "profile": name,
             "source": source,
@@ -728,7 +826,12 @@ def cmd_show(args):
     hc_tid = hc_state[0]
     for role in shown_roles:
         try:
-            print("  " + resolve_role(doc, role, _hc_tid=hc_tid)["notice"].split(" | ", 1)[1])
+            resolved = resolve_role(doc, role, _hc_tid=hc_tid)
+            line = "  " + resolved["notice"].split(" | ", 1)[1]
+            if fb := resolved.get("fallback"):
+                detail = fallback_text(fb) if fb["usable"] else f"{fallback_text(fb)} - unusable: {fb['reason']}"
+                line += f" (fallback: {detail})"
+            print(line)
         except ProfileError as exc:
             print(f"  {role} -> error: {exc}")
     mode = resolve_mode(doc, name)[0]
@@ -798,6 +901,11 @@ def cmd_check(_args):
         for name, roles in sorted(doc["profiles"].items())
         for role, entry in sorted(roles.items())
         if entry.get("agent") and entry["agent"] not in installed
+    ] + [
+        f"{name}.{role}.fallback: agent '{entry['fallback']['agent']}' is not installed or enabled in Orca"
+        for name, roles in sorted(doc["profiles"].items())
+        for role, entry in sorted(roles.items())
+        if entry.get("fallback", {}).get("agent") and entry["fallback"]["agent"] not in installed
     ]
     print(f"Orca agents: {', '.join(sorted(a for a in installed if a))}")
     if problems:
@@ -921,7 +1029,7 @@ def cmd_discover(args):
 def inline(value):
     """One-line JSON for a role entry, in the `{ "agent": "x" }` style of a hand-written file."""
     if isinstance(value, dict) and value:
-        return "{ " + ", ".join(f"{dumps(k)}: {dumps(v)}" for k, v in value.items()) + " }"
+        return "{ " + ", ".join(f"{dumps(k)}: {inline(v)}" for k, v in value.items()) + " }"
     return dumps(value)
 
 
@@ -1643,6 +1751,7 @@ def main(argv=None):
     resolve = sub.add_parser("resolve", help="print launch flags for a role")
     resolve.add_argument("role")
     resolve.add_argument("--json", action="store_true")
+    resolve.add_argument("--fallback", action="store_true", help="resolve the role's configured fallback instead")
     resolve.set_defaults(func=cmd_resolve)
     use = sub.add_parser("use", help="bind a profile to this session")
     use.add_argument("name")
@@ -1660,7 +1769,7 @@ def main(argv=None):
     disc.set_defaults(func=cmd_discover)
     save = sub.add_parser("save", help="add or replace a profile (dry run unless --yes)")
     save.add_argument("name")
-    save.add_argument("--roles-file", required=True, help="JSON object of role -> {agent, model, effort}")
+    save.add_argument("--roles-file", required=True, help="JSON object of role -> {agent, model, effort, optional fallback}")
     save.add_argument("--replace", action="store_true", help="overwrite an existing profile")
     save.add_argument("--yes", action="store_true", help="write the file instead of a dry run")
     save.set_defaults(func=cmd_save)

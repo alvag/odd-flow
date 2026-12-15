@@ -15,7 +15,7 @@
       "review": { "agent": "codex", "model": "gpt-6.2-astra", "effort": "high" },
       "review-readability": { "agent": "claude", "model": "claude-sonnet-5-5", "effort": "medium" },
       "refute": { "agent": "claude", "model": "claude-opus-5-5", "effort": "high" },
-      "advise": { "agent": "codex", "model": "gpt-6.2-astra", "effort": "high" }
+      "advise": { "agent": "codex", "model": "gpt-6.2-astra", "effort": "high", "fallback": { "model": "gpt-6.2-sol", "effort": "high" } }
     },
     "minimal": {
       "verify": { "agent": "codex" }

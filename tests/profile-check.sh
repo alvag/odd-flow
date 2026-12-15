@@ -1289,5 +1289,225 @@ then pass=$((pass+1)); echo "PASS T3 Code thread detection and delegate target"
 else fail=$((fail+1)); echo "FAIL T3 Code thread detection or delegate target"
 fi
 
+if python3 -I - "$P" "$T" "$HOME" "$PATH" <<'PY'
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+script, scratch, home, path = sys.argv[1:]
+root = Path(scratch) / "fallback"
+root.mkdir()
+profiles = root / "profiles.json"
+agents_json = '{"result":{"agents":[{"id":"claude"},{"id":"codex"}]}}'
+if sys.platform == "win32":
+    stub = root / "orca-stub.cmd"
+    stub.write_text(f"@echo off\r\necho {agents_json}\r\n")
+else:
+    stub = root / "orca-stub"
+    stub.write_text(f"#!/bin/sh\necho '{agents_json}'\n")
+    stub.chmod(0o755)
+base_env = {"HOME": home, "USERPROFILE": home, "PATH": path, "ODD_FLOW_HOME": str(root),
+            "ODD_PROFILE": "p", "CLAUDE_CODE_SESSION_ID": "s1", "ORCA_CLI_COMMAND": str(stub)}
+base_env.update({key: os.environ[key] for key in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "SYSTEMROOT", "COMSPEC") if key in os.environ})
+
+
+def run(*args, **env):
+    done = subprocess.run([sys.executable, "-I", script, *args], env={**base_env, **env}, capture_output=True, text=True)
+    return done.returncode, done.stdout, done.stderr
+
+
+def setup(roles):
+    profiles.write_text(json.dumps({"profiles": {"p": roles}}))
+
+
+def resolve(role, *flags, **env):
+    code, out, err = run("resolve", role, "--json", *flags, **env)
+    return code, (json.loads(out) if code == 0 else None), err
+
+
+def ok(role, *flags, **env):
+    code, data, err = resolve(role, *flags, **env)
+    assert code == 0, (role, flags, err)
+    return data
+
+
+def refused(role, *flags, text=None, **env):
+    code, out, err = run("resolve", role, "--json", *flags, **env)
+    assert code == 2 and not out, (role, flags, code, out, err)
+    if text:
+        assert text in err, (text, err)
+
+
+WRITER = {"agent": "claude", "model": "m-write", "effort": "high"}
+FB = {"agent": "codex", "model": "g-b", "effort": "low"}
+PRIMARY = {"agent": "codex", "model": "g-a", "effort": "high"}
+
+# validation
+for bad, text in (
+    ("x", "'fallback' must be an object"),
+    ({}, "'fallback' must specify 'agent' or 'model'"),
+    ({"agent": "codex", "fallback": {"agent": "claude"}}, "'fallback' has unknown fields ['fallback']"),
+    ({"agent": "codex", "color": "x"}, "'fallback' has unknown fields ['color']"),
+    ({"agent": ""}, "fallback 'agent' must be a non-empty string"),
+    ({"model": 3}, "fallback 'model' must be a non-empty string"),
+    ({"agent": "codex", "effort": "low"}, "fallback 'effort' requires 'model'"),
+):
+    setup({"verify": {**PRIMARY, "fallback": bad}})
+    code, out, err = run("list")
+    assert code == 2 and text in err, (bad, code, err)
+setup({"verify": {**PRIMARY, "fallback": FB}})
+assert run("list")[0] == 0
+
+# roles without fallback keep their exact payload and text
+setup({"write": WRITER, "verify": PRIMARY})
+plain = ok("verify")
+assert "fallback" not in plain and "used_fallback" not in plain
+assert run("show", "--json")[0] == 0 and "fallback" not in run("show", "--json")[1]
+assert "fallback" not in run("show")[1] and "fallback" not in run("resolve", "verify")[1]
+refused("verify", "--fallback", text="role 'verify' has no fallback configured")
+refused("advise", "--fallback", text="role 'advise' is not configured in profile 'p'")
+
+# summary only on the primary, launch fields only with --fallback
+setup({"write": WRITER, "verify": {**PRIMARY, "fallback": FB}})
+primary = ok("verify")
+assert {k: v for k, v in primary.items() if k != "fallback"} == {k: v for k, v in plain.items()}
+assert primary["fallback"] == {"agent": "codex", "model": "g-b", "effort": "low", "usable": True}
+assert "fallback: codex / g-b / effort low" in run("resolve", "verify")[1]
+used = ok("verify", "--fallback")
+assert used["used_fallback"] is True and "fallback" not in used
+assert used["primary"] == PRIMARY
+assert (used["agent"], used["model"], used["effort"]) == ("codex", "g-b", "low")
+assert used["flags"] == ["--agent", "codex", "--model", "g-b", "--effort", "low"]
+assert used["notice"] == "profile: p (env ODD_PROFILE) | verify role fallback -> codex / g-b / effort low (primary: codex / g-a / effort high)", used["notice"]
+assert used["launch"] == "worker-start"
+chat = ok("verify", "--fallback", ORCA_STRUCTURED_SESSION="1", ORCA_AGENT_SESSION_ID="chat_1")
+assert chat["orca_chat"] == "chat_1" and chat["split_command"] is None
+claude_fb = {"agent": "claude", "model": "m-fb", "effort": "low"}
+setup({"write": {"agent": "codex"}, "verify": {**PRIMARY, "fallback": claude_fb}})
+split = ok("verify", "--fallback")["split_command"]
+assert split.startswith("claude --model 'm-fb' --effort 'low' --settings "), split
+t3 = ok("verify", "--fallback", T3CODE_THREAD_ID="thread-1", CLAUDE_CODE_SESSION_ID="", CODEX_THREAD_ID="c1")
+assert t3["t3_target"]["driverKind"] == "claudeAgent" and "t3_target" not in t3.get("fallback", {})
+assert "split_command" not in primary["fallback"] and "flags" not in primary["fallback"]
+
+# omitted agent inherits the primary agent, never its model
+setup({"write": WRITER, "verify": {**PRIMARY, "fallback": {"model": "g-c"}}})
+inherited = ok("verify", "--fallback")
+assert (inherited["agent"], inherited["model"], inherited["effort"]) == ("codex", "g-c", None)
+setup({"write": WRITER, "verify": {"model": "m-x", "fallback": {"model": "m-y"}}})
+assert ok("verify", "--fallback")["agent"] == "claude"
+setup({"write": WRITER, "verify": {"agent": "codex", "fallback": {"model": "m-y"}}})
+assert ok("verify", "--fallback")["flags"] == ["--agent", "codex", "--model", "m-y"]
+
+# same as primary is unusable
+setup({"write": WRITER, "verify": {**PRIMARY, "fallback": {"agent": "codex", "model": "g-a", "effort": "low"}}})
+fb = ok("verify")["fallback"]
+assert fb["usable"] is False and fb["reason"] == "same agent and model as primary", fb
+assert "fallback: unavailable (same agent and model as primary)" in run("resolve", "verify")[1]
+refused("verify", "--fallback", text="fallback for 'verify' cannot be used: same agent and model as primary")
+setup({"write": WRITER, "explore": {"fallback": {"agent": "claude"}}})
+assert ok("explore")["fallback"]["usable"] is False
+
+# independence from the writer
+INDEPENDENT = ("verify", "review", "review-risk", "review-second", "refute")
+cases = {
+    "same agent and model, other effort": ({"write": WRITER}, {"agent": "claude", "model": "m-write", "effort": "low"}, False),
+    "same agent, fallback model unset": ({"write": WRITER}, {"agent": "claude"}, False),
+    "same agent, writer model unset": ({"write": {"agent": "claude"}}, {"agent": "claude", "model": "m-z"}, False),
+    "write absent, session agent": ({}, {"agent": "claude", "model": "m-z"}, False),
+    "other agent": ({"write": WRITER}, {"agent": "codex", "model": "m-write"}, True),
+    "same agent, other models": ({"write": WRITER}, {"agent": "claude", "model": "m-other"}, True),
+}
+for label, (others, fallback, usable) in cases.items():
+    for role in INDEPENDENT:
+        primary_entry = {"agent": "codex", "model": "g-a", "fallback": fallback}
+        roles = {**others, "verify": primary_entry} if role == "verify" else {**others, "review": primary_entry}
+        if role in ("review-risk", "review-second", "refute"):
+            roles = {**others, role if role != "review-risk" else "review-risk": primary_entry}
+        setup(roles)
+        summary = ok(role)["fallback"]
+        assert summary["usable"] is usable, (label, role, summary)
+        if usable:
+            ok(role, "--fallback")
+        else:
+            assert "reason" in summary
+            refused(role, "--fallback", text=f"fallback for '{role}' cannot be used: ")
+setup({"verify": {"agent": "codex", "fallback": {"agent": "claude", "model": "m-z"}}})
+assert ok("verify")["fallback"]["usable"] is False
+code, out, err = run("resolve", "verify", "--json", CLAUDE_CODE_SESSION_ID="", ODD_FLOW_AGENT="")
+assert code == 0 and json.loads(out)["fallback"]["reason"] == "writer agent is unknown; cannot verify independence", (code, out, err)
+refused("verify", "--fallback", CLAUDE_CODE_SESSION_ID="", ODD_FLOW_AGENT="")
+setup({"write": WRITER, "verify": {"agent": "codex", "fallback": {"agent": "claude", "model": "m-write"}}})
+assert ok("verify")["fallback"]["reason"] == "matches writer (claude / m-write); independent role cannot use it"
+setup({"verify": {"agent": "codex", "fallback": {"agent": "claude"}}})
+assert "(claude / agent default model)" in ok("verify")["fallback"]["reason"]
+
+# roles that need no independence may match the writer
+for role in ("explore", "write", "advise"):
+    setup({"write": WRITER, role: {"agent": "codex", "model": "g-a", "fallback": WRITER} if role != "write" else {**WRITER, "fallback": {"agent": "claude", "model": "other"}}})
+    assert ok(role)["fallback"]["usable"] is True, role
+    assert ok(role, "--fallback")["used_fallback"] is True
+
+# review-* inheritance is whole-entry
+setup({"write": WRITER, "review": {**PRIMARY, "fallback": FB}})
+for role in ("review-risk", "review-second"):
+    inherited = ok(role)
+    assert inherited["entry_role"] == "review" and inherited["fallback"]["usable"] is True
+    assert ok(role, "--fallback")["model"] == "g-b"
+setup({"write": WRITER, "review": {**PRIMARY, "fallback": FB}, "review-risk": PRIMARY})
+assert "fallback" not in ok("review-risk")
+refused("review-risk", "--fallback", text="role 'review-risk' has no fallback configured")
+
+# show, list, check
+setup({"write": WRITER, "verify": {**PRIMARY, "fallback": FB},
+       "review": {**PRIMARY, "fallback": {"agent": "claude", "model": "m-write"}},
+       "refute": PRIMARY})
+shown = json.loads(run("show", "--json")[1])["roles"]
+assert shown["verify"] == {**PRIMARY, "fallback": {**FB, "usable": True}} and shown["write"] == WRITER
+assert shown["review"]["fallback"] == {
+    "agent": "claude", "model": "m-write", "effort": None, "usable": False,
+    "reason": "matches writer (claude / m-write); independent role cannot use it",
+}
+assert "fallback" not in shown["refute"]
+setup({"write": WRITER, "verify": {**PRIMARY, "fallback": {"model": "g-c"}}})
+assert json.loads(run("show", "--json")[1])["roles"]["verify"]["fallback"] == {
+    "agent": "codex", "model": "g-c", "effort": None, "usable": True}
+setup({"write": WRITER, "verify": {**PRIMARY, "fallback": FB},
+       "review": {**PRIMARY, "fallback": {"agent": "claude", "model": "m-write"}},
+       "refute": PRIMARY})
+text = run("show")[1]
+assert "  verify -> codex / g-a / effort high (fallback: codex / g-b / effort low)\n" in text, text
+assert "  review -> codex / g-a / effort high (fallback: claude / m-write - unusable: matches writer" in text, text
+assert "  refute -> codex / g-a / effort high\n" in text
+listed = json.loads(run("list", "--json")[1])["profiles"][0]["roles"]
+assert listed["verify"]["fallback"] == FB
+code, out, _ = run("check")
+assert code == 0, out
+setup({"verify": {**PRIMARY, "fallback": {"agent": "ghost", "model": "m"}}})
+code, out, _ = run("check")
+assert code == 1 and "p.verify.fallback: agent 'ghost' is not installed or enabled in Orca" in out, (code, out)
+
+# save round-trip formatting
+roles_file = root / "roles.json"
+roles_file.write_text(json.dumps({"write": WRITER, "verify": {**PRIMARY, "fallback": FB}}))
+profiles.unlink()
+assert run("save", "S", "--roles-file", str(roles_file), "--yes")[0] == 0
+saved = profiles.read_text()
+assert '      "verify": { "agent": "codex", "model": "g-a", "effort": "high", "fallback": { "agent": "codex", "model": "g-b", "effort": "low" } }\n' in saved, saved
+assert json.loads(saved)["profiles"]["S"]["verify"]["fallback"] == FB
+roles_file.write_text(json.dumps({"write": WRITER}))
+profiles.unlink()
+assert run("save", "S", "--roles-file", str(roles_file), "--yes")[0] == 0
+assert profiles.read_text() == '{\n  "profiles": {\n    "S": {\n      "write": { "agent": "claude", "model": "m-write", "effort": "high" }\n    }\n  }\n}\n'
+roles_file.write_text(json.dumps({"verify": {**PRIMARY, "fallback": {}}}))
+before = profiles.read_text()
+assert run("save", "S2", "--roles-file", str(roles_file), "--yes")[0] == 2 and profiles.read_text() == before
+PY
+then pass=$((pass+1)); echo "PASS role fallback validation, resolution, independence and display"
+else fail=$((fail+1)); echo "FAIL role fallback validation, resolution, independence or display"
+fi
+
 echo "passed=$pass failed=$fail scratch=$T"
 [ "$fail" -eq 0 ]

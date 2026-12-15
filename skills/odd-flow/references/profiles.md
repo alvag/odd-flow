@@ -12,7 +12,8 @@ Template: `assets/profiles.example.json`. The user may edit the file by hand; th
   "profiles": {
     "A": {
       "write":  { "agent": "claude", "model": "claude-sonnet-5-5", "effort": "medium" },
-      "verify": { "agent": "codex",  "model": "gpt-6.2-sol",       "effort": "high" }
+      "verify": { "agent": "codex",  "model": "gpt-6.2-sol",       "effort": "high",
+                  "fallback": { "model": "gpt-6.2-astra", "effort": "high" } }
     }
   },
   "workflow": {
@@ -23,6 +24,9 @@ Template: `assets/profiles.example.json`. The user may edit the file by hand; th
 
 - Roles: `explore`, `write`, `verify`, `review`, `refute`, plus optional `advise` (no fallback when absent; `resolve advise` exits 0 with `configured: false`). `review-<lens>` (`risk`, `resilience`, `readability`, `reliability`) overrides `review` per lens; `review-second` (dual review) falls back to `review`.
 - Every field is optional. `effort` requires `model`.
+- A role may carry an optional `fallback` (`agent`, `model`, `effort`; at least `agent` or `model`; `effort` requires `model`; no nested `fallback`). An omitted `agent` inherits the primary's resolved agent; `model` and `effort` never inherit. An absent `review-<lens>` or `review-second` inherits `review` whole, `fallback` included; an explicit entry without `fallback` has none.
+- A fallback equal to the primary's agent and model is unusable. For `verify`, `review*` and `refute` it is also unusable when it matches the writer's agent and model, when the same agent has either model unset, or when the writer's agent is unknown.
+- `resolve <role>` adds a `fallback` summary (with `usable` and, if not, `reason`); `resolve <role> --fallback` returns the fallback's launch fields, `used_fallback` and `primary`, and exits 2 when none is configured or usable. `check` also checks fallback agents.
 - Any non-optional role missing from the profile (or all when no file exists) uses the current session's agent with its own configured model (no `--model`/`--effort`); optional `advise` has no fallback.
 
 ## Orchestrator mode
