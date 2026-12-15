@@ -156,12 +156,14 @@ def list_plugins(cli):
         raise CheckError("cannot read plugin list") from None
 
 
-def installations(runtime):
+def installations(runtime, claude_cache_entries=None):
     if runtime == "claude":
         for entry in list_plugins(runtime):
             if entry["id"] == "odd-flow@odd-flow":
                 if "readFromFolder" in entry:
                     path, version = entry.get("readFromFolder"), entry.get("folderVersion")
+                    if claude_cache_entries is not None:
+                        claude_cache_entries.append(entry)
                 else:
                     path, version = entry.get("installPath"), entry.get("version")
                 if not isinstance(path, str) or not Path(path).is_absolute():
@@ -584,6 +586,59 @@ def print_init_blocks(blocks):
         print(line)
 
 
+def check_claude_cache(entries, root, hashes, warnings):
+    """Compare Claude Code's cached copy with the checkout when it uses a folder marketplace."""
+    rows, seen = [], []
+    for entry in entries:
+        try:
+            install_path = entry.get("installPath")
+            if not isinstance(install_path, str) or not Path(install_path).is_absolute():
+                continue
+            cache = directory(Path(install_path))
+            if cache is None or same_path(cache, entry["readFromFolder"]) or hashes is None:
+                continue
+            if any(same_path(cache, other) for other in seen):
+                continue
+            seen.append(cache)
+            try:
+                version = entry.get("version")
+                version_parts(version)
+            except CheckError:
+                version = None
+            row = compare_install("claude", cache, version, root, hashes)
+        except (CheckError, OSError, RuntimeError) as error:
+            row = unreadable("claude", error, "cannot read plugin directory")
+        row.pop("runtime")
+        rows.append(row)
+    refresh = ("claude plugin marketplace update odd-flow; "
+               "claude plugin uninstall odd-flow@odd-flow --scope user --keep-data; "
+               "claude plugin install odd-flow@odd-flow --scope user")
+    for row in rows:
+        if row["status"] in ("version differs", "files differ"):
+            warnings.append("Claude Code cache: the ODD Flow Orca panel can run a stale profile.py "
+                            f"from this copy; refresh it by running, in order: {refresh}")
+        elif row["status"] == "unreadable":
+            warnings.append(f'Claude Code cache: unreadable ({row["reason"]}); the ODD Flow Orca panel '
+                            f"may run a stale profile.py from it; check it, then refresh it by running, in order: {refresh}")
+    return rows
+
+
+def print_claude_cache(rows):
+    for row in rows:
+        if row["status"] == "unreadable":
+            print(f'Claude Code cache: unreadable ({sanitize_human_output(row["reason"])})')
+            continue
+        line = f'Claude Code cache: {row["status"]} [{sanitize_human_output(row["path"])}]'
+        details = [f'odd-flow {row["version"]}']
+        if row["status"] == "version differs":
+            details.append(f'checkout odd-flow {row["expected_version"]}')
+        line += " (" + "; ".join(details) + ")"
+        if row["files_differ"]:
+            prefix = ": " if row["status"] == "files differ" else ": files differ: "
+            line += prefix + ", ".join(map(sanitize_human_output, row["files_differ"]))
+        print(line)
+
+
 def check(root):
     report = {"schema": SCHEMA, "installs": [], "warnings": []}
     rows = report["installs"]
@@ -592,10 +647,11 @@ def check(root):
     except (CheckError, OSError, RuntimeError):
         hashes = None
 
+    cache_entries = []
     for runtime in ("claude", "codex", "antigravity"):
         start = len(rows)
         try:
-            for path, version in installations(runtime):
+            for path, version in installations(runtime, cache_entries):
                 if hashes is None:
                     rows.append(status(runtime, "unreadable", reason="cannot read checkout files"))
                 else:
@@ -626,6 +682,8 @@ def check(root):
     if t3_antigravity := check_t3_antigravity(report["warnings"]):
         report["t3_antigravity"] = t3_antigravity
     report["init_blocks"] = check_init_blocks(report["warnings"])
+    if claude_cache := check_claude_cache(cache_entries, root, hashes, report["warnings"]):
+        report["claude_cache"] = claude_cache
     return report
 
 
@@ -696,6 +754,8 @@ def print_report(report, root):
     if "reason" in report:
         print(f'Checkout: unreadable ({sanitize_human_output(report["reason"])})')
     print_init_blocks(report["init_blocks"])
+    if "claude_cache" in report:
+        print_claude_cache(report["claude_cache"])
     for warning in report["warnings"]:
         source, sep, message = warning.partition(": ")
         label, _, version = source.rpartition(" ")
