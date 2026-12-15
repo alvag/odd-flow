@@ -54,7 +54,7 @@ A switch applies from the next request, with no new session: load the mode file 
 3. `default` in the file.
 4. None: every role uses the current agent and its own model.
 
-The session binding is keyed by the first variable present: `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`, `CODEX_SESSION_ID`, `ANTIGRAVITY_CONVERSATION_ID`, `ORCA_PANE_KEY` (any agent in an Orca pane; binds the pane, not the conversation). With none present, `use` fails; pass `ODD_PROFILE` at launch instead.
+The session binding is keyed by the first variable present: `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`, `CODEX_SESSION_ID`, `ANTIGRAVITY_CONVERSATION_ID`, `ORCA_PANE_KEY` (any agent in an Orca pane; binds the pane, not the conversation). When ids of two runtimes are present (one launched from the other's shell), the nearest runtime ancestor process wins; on Windows, or with no such process, the order above. With none present, `use` fails; pass `ODD_PROFILE` at launch instead.
 
 ## Commands
 

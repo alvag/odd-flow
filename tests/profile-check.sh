@@ -563,7 +563,7 @@ file_home=$(native_path "$NF")
 nested_home="$file_home${sep}nested"
 ARGS="mode --json"; out=$(run ODD_FLOW_HOME="$nested_home"); ec=$?
 expect "ODD_FLOW_HOME below a file: mode fails" "odd-flow: $nested_home${sep}profiles.json: cannot read profiles:" "$out" 2 $ec
-out=$(set -o pipefail; ODD_FLOW_HOME="$nested_home" CLAUDE_CODE_SESSION_ID=s1 python3 -I - "$P" <<'PY' 2>&1 | sed 's/\r$//'
+out=$(set -o pipefail; env -u CODEX_THREAD_ID -u CODEX_SESSION_ID -u ANTIGRAVITY_CONVERSATION_ID ODD_FLOW_HOME="$nested_home" CLAUDE_CODE_SESSION_ID=s1 python3 -I - "$P" <<'PY' 2>&1 | sed 's/\r$//'
 import runpy
 import sys
 
@@ -1511,6 +1511,39 @@ assert run("save", "S2", "--roles-file", str(roles_file), "--yes")[0] == 2 and p
 PY
 then pass=$((pass+1)); echo "PASS role fallback validation, resolution, independence and display"
 else fail=$((fail+1)); echo "FAIL role fallback validation, resolution, independence or display"
+fi
+
+. "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/fake-ps.sh"
+if [[ $fake_ps_supported == true ]]; then
+  fake_ps "$T/fake-bin"; mkdir -p "$T/nested-home"
+  nested() { run PATH="$T/fake-bin:$PATH" ODD_FLOW_HOME="$T/nested-home" CLAUDE_CODE_SESSION_ID=c1 "$@"; }
+  ARGS="show"
+  out=$(nested ANTIGRAVITY_CONVERSATION_ID=a1 FAKE_PS_CHAIN='/Users/u/.local/bin/agy|/Users/u/.local/bin/claude'); ec=$?
+  expect "nested: agy launched from Claude uses the Antigravity id" "session key: ANTIGRAVITY_CONVERSATION_ID; agent: antigravity" "$out" 0 $ec
+  out=$(nested ANTIGRAVITY_CONVERSATION_ID=a1 FAKE_PS_CHAIN='/Users/u/.local/bin/claude --resume x|/Users/u/.local/bin/agy'); ec=$?
+  expect "nested: Claude launched from agy keeps the Claude id" "session key: CLAUDE_CODE_SESSION_ID; agent: claude" "$out" 0 $ec
+  out=$(nested CLAUDE_CODE_SESSION_ID= CODEX_THREAD_ID=t1 ANTIGRAVITY_CONVERSATION_ID=a1 FAKE_PS_CHAIN='node /opt/homebrew/bin/codex|/Users/u/.local/bin/agy'); ec=$?
+  expect "nested: Codex behind a node wrapper launched from agy keeps the Codex id" "session key: CODEX_THREAD_ID; agent: codex" "$out" 0 $ec
+  out=$(nested CODEX_THREAD_ID=t1 FAKE_PS_CHAIN='/opt/homebrew/bin/codex|/Users/u/.local/bin/claude'); ec=$?
+  expect "nested: Codex launched from Claude uses the Codex id" "session key: CODEX_THREAD_ID; agent: codex" "$out" 0 $ec
+  out=$(nested ANTIGRAVITY_CONVERSATION_ID=a1 CLAUDE_PID=900001 FAKE_PS_CHAIN='node /usr/lib/claude-code/cli.js|/Users/u/.local/bin/agy'); ec=$?
+  expect "nested: CLAUDE_PID identifies a Claude process run by node" "session key: CLAUDE_CODE_SESSION_ID; agent: claude" "$out" 0 $ec
+  out=$(nested ANTIGRAVITY_CONVERSATION_ID=a1 FAKE_PS_CHAIN='/Applications/Orca.app/Contents/MacOS/orca-provider-exec -- agy|/Users/u/.local/bin/claude'); ec=$?
+  expect "nested: a wrapper naming agy as an argument is not Antigravity" "session key: CLAUDE_CODE_SESSION_ID; agent: claude" "$out" 0 $ec
+  out=$(nested ANTIGRAVITY_CONVERSATION_ID=a1 FAKE_PS_CHAIN='/bin/zsh'); ec=$?
+  expect "nested: no runtime ancestor keeps the fixed order" "session key: CLAUDE_CODE_SESSION_ID; agent: claude" "$out" 0 $ec
+  out=$(nested FAKE_PS_LOG="$T/ps.log" ANTIGRAVITY_CONVERSATION_ID= FAKE_PS_CHAIN='/Users/u/.local/bin/agy'); ec=$?
+  [[ -e "$T/ps.log" ]] && ec=ps-called
+  expect "single runtime: no process lookup" "session key: CLAUDE_CODE_SESSION_ID; agent: claude" "$out" 0 $ec
+  agy_in_claude=(ANTIGRAVITY_CONVERSATION_ID=a1 FAKE_PS_CHAIN='/Users/u/.local/bin/agy|/Users/u/.local/bin/claude')
+  ARGS="session-mode full-delegation"; out=$(nested "${agy_in_claude[@]}" FAKE_PS_LOG="$T/ps-once.log" FAKE_PS_MAX_CALLS=1); ec=$?
+  ARGS="show"; shown=$(nested "${agy_in_claude[@]}")
+  expect "nested: one command looks up the process table once and binds the agy session" \
+    "mode: full-delegation (session (ANTIGRAVITY_CONVERSATION_ID))" "$out $shown" 0 $ec
+  ARGS="show"; out=$(nested ANTIGRAVITY_CONVERSATION_ID=a1 FAKE_PS_CHAIN='/bin/zsh'); ec=$?
+  expect "nested: the Claude session keeps its own mode" "mode: organic (default)" "$out" 0 $ec
+else
+  echo "SKIP nested runtime detection: Windows keeps the fixed order"
 fi
 
 echo "passed=$pass failed=$fail scratch=$T"

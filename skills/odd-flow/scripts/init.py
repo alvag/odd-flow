@@ -39,14 +39,6 @@ TARGETS = {
     "antigravity": os.path.join(".gemini", "GEMINI.md"),
 }
 
-RUNTIME_VARS = (
-    ("CLAUDE_CODE_SESSION_ID", "claude"),
-    ("CODEX_THREAD_ID", "codex"),
-    ("CODEX_SESSION_ID", "codex"),
-    ("ANTIGRAVITY_CONVERSATION_ID", "antigravity"),
-)
-
-
 class InitError(Exception):
     pass
 
@@ -57,10 +49,9 @@ class SymlinkError(InitError):
 
 
 def detect_runtime():
-    for var, runtime in RUNTIME_VARS:
-        if os.environ.get(var, "").strip():
-            return runtime
-    return None
+    import runpy
+
+    return runpy.run_path(PROFILE_SCRIPT)["runtime_session"]()[2]
 
 
 def target_path(runtime, explicit):

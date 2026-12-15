@@ -13,7 +13,7 @@ if [ "$windows" = nt ]; then
   USERPROFILE=$(cygpath -w "$HOME") || exit 1
   export USERPROFILE
 fi
-unset CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID CODEX_SESSION_ID ORCA_PANE_KEY ODD_FLOW_HOME ODD_ORCHESTRATOR_MODE ODD_PROFILE PLUGIN_ROOT PLUGIN_DATA CLAUDE_PLUGIN_ROOT CLAUDE_PLUGIN_DATA
+unset CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID CODEX_SESSION_ID ANTIGRAVITY_CONVERSATION_ID ORCA_PANE_KEY ODD_FLOW_HOME ODD_ORCHESTRATOR_MODE ODD_PROFILE PLUGIN_ROOT PLUGIN_DATA CLAUDE_PLUGIN_ROOT CLAUDE_PLUGIN_DATA
 mkdir -p "$HOME/.config/odd-flow"
 cat > "$HOME/.config/odd-flow/profiles.json" <<'EOF'
 {"default":"org","profiles":{"org":{"verify":{"agent":"claude"}},"fd":{"write":{"agent":"codex"}}},"workflow":{"fd":{"orchestratorMode":"full-delegation"}}}

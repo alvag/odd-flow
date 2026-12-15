@@ -59,8 +59,9 @@ _UNSET = object()
 CODEX_LAUNCHER_WINDOWS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "codex-worker.ps1")
 CLAUDE_WORKER_SETTINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "claude-worker-settings.json")
 
-# First present variable wins. The agent column is the Orca agent id of the
-# runtime that sets the variable; the pane key identifies no agent.
+# First present variable wins, except between runtimes (see runtime_session). The agent
+# column is the Orca agent id of the runtime that sets the variable; the pane key
+# identifies no agent and only applies when no runtime variable is present.
 SESSION_VARS = (
     ("CLAUDE_CODE_SESSION_ID", "claude"),
     ("CODEX_THREAD_ID", "codex"),
@@ -91,11 +92,84 @@ def profiles_path():
     return os.path.join(home_dir(), "profiles.json")
 
 
-def session_key():
-    """Return (variable, value, agent) for the first session variable present."""
+RUNTIME_EXECUTABLES = {"claude": "claude", "codex": "codex", "agy": "antigravity", "antigravity": "antigravity"}
+SCRIPT_HOSTS = ("node", "bun", "deno")
+
+
+_ancestor_runtimes = None
+
+
+def ancestor_runtimes():
+    """Runtime agent ids of this process's ancestors, nearest first; empty without ps.
+
+    Looked up once per process, so every session_key() call of one command agrees
+    even if a later ps call would fail.
+    """
+    global _ancestor_runtimes
+    if _ancestor_runtimes is None:
+        _ancestor_runtimes = []
+        if os.name != "nt":
+            try:
+                listing = subprocess.run(["ps", "-ww", "-A", "-o", "pid=,ppid=,command="], capture_output=True,
+                                         text=True, errors="replace", timeout=5, check=True).stdout
+            except (OSError, subprocess.SubprocessError):
+                listing = ""
+            table = {}
+            for line in listing.splitlines():
+                fields = line.split(None, 2)
+                if len(fields) >= 2 and fields[0].isascii() and fields[0].isdigit() \
+                        and fields[1].isascii() and fields[1].isdigit():
+                    table[int(fields[0])] = (int(fields[1]), fields[2] if len(fields) == 3 else "")
+            pid, seen = os.getppid(), set()
+            while pid in table and pid not in seen:
+                seen.add(pid)
+                parent, command = table[pid]
+                agent = process_runtime(pid, command)
+                if agent:
+                    _ancestor_runtimes.append(agent)
+                pid = parent
+    return _ancestor_runtimes
+
+
+def process_runtime(pid, command):
+    """Agent id of the runtime a process runs, judged by argv[0] (argv[1] under a script host)."""
+    if str(pid) == os.environ.get("CLAUDE_PID", "").strip():
+        return "claude"
+    # ps prints argv unquoted, so a path with spaces splits; such paths name no runtime here.
+    argv = command.split()
+    names = [os.path.basename(arg).lower() for arg in argv[:2]]
+    if names and names[0] in SCRIPT_HOSTS:
+        names = names[1:]
+    return RUNTIME_EXECUTABLES.get(names[0]) if names else None
+
+
+def runtime_session():
+    """Return (variable, value, agent) of the runtime this process runs under.
+
+    A runtime launched from another one's shell inherits the outer session id too.
+    When ids of two runtimes are present, the nearest runtime ancestor process decides;
+    without one (or on Windows), the first variable in SESSION_VARS order wins.
+    """
+    present = {}
     for var, agent in SESSION_VARS:
         value = os.environ.get(var, "").strip()
-        if value:
+        if agent and value and agent not in present:
+            present[agent] = (var, value, agent)
+    if len(present) > 1:
+        for agent in ancestor_runtimes():
+            if agent in present:
+                return present[agent]
+    return next(iter(present.values()), (None, None, None))
+
+
+def session_key():
+    """Return (variable, value, agent) for the session: the active runtime's id, else the pane key."""
+    found = runtime_session()
+    if found[0]:
+        return found
+    for var, agent in SESSION_VARS:
+        value = os.environ.get(var, "").strip()
+        if agent is None and value:
             return var, value, agent
     return None, None, None
 

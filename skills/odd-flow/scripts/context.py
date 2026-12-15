@@ -124,16 +124,20 @@ def context_window(window=None):
     return window, window_source, threshold
 
 
+def profile_module():
+    import runpy
+
+    return runpy.run_path(os.path.join(os.path.dirname(__file__), "profile.py"))
+
+
 def measure():
-    session = os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
-    if session:
+    _, session, agent = profile_module()["runtime_session"]()
+    if agent == "claude":
         source, (tokens, window, reason) = "claude transcript", claude(session)
-    elif os.environ.get("CODEX_THREAD_ID", "").strip() or os.environ.get("CODEX_SESSION_ID", "").strip():
-        thread = (os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_SESSION_ID")).strip()
-        source, (tokens, window, reason) = "codex rollout", codex(thread)
-    elif os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip():
-        conversation = os.environ["ANTIGRAVITY_CONVERSATION_ID"].strip()
-        source, (tokens, window, reason) = "antigravity transcript", antigravity(conversation)
+    elif agent == "codex":
+        source, (tokens, window, reason) = "codex rollout", codex(session)
+    elif agent == "antigravity":
+        source, (tokens, window, reason) = "antigravity transcript", antigravity(session)
     else:
         source, tokens, window, reason = None, None, None, "no agent session id in the environment"
     window, window_source, threshold = context_window(window)
@@ -149,9 +153,7 @@ def measure():
 
 
 def main(argv=None):
-    import runpy
-
-    runpy.run_path(os.path.join(os.path.dirname(__file__), "profile.py"))["configure_cli_output"]()
+    profile_module()["configure_cli_output"]()
     parser = argparse.ArgumentParser(prog="context.py", description=__doc__.splitlines()[0])
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)

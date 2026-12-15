@@ -122,5 +122,18 @@ else
   fail=$((fail+1)); echo "FAIL json: identifies runtime, overridden, and unknown windows"
 fi
 
+. "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/fake-ps.sh"
+if [[ $fake_ps_supported == true ]]; then
+  fake_ps "$T/fake-bin"
+  nested() { run PATH="$T/fake-bin:$PATH" CLAUDE_CONFIG_DIR="$T/claude" ANTIGRAVITY_APP_DATA_DIR="$T/agy-data" \
+    CLAUDE_CODE_SESSION_ID=sess-2 ANTIGRAVITY_CONVERSATION_ID=a-1 "$@"; }
+  out=$(nested FAKE_PS_CHAIN='/Users/u/.local/bin/agy|/Users/u/.local/bin/claude'); ec=$?
+  expect "nested: agy launched from Claude measures the Antigravity transcript" '"tokens": 162400' "$out" 0 $ec
+  out=$(nested FAKE_PS_CHAIN='/Users/u/.local/bin/claude|/Users/u/.local/bin/agy'); ec=$?
+  expect "nested: Claude launched from agy measures the Claude transcript" '"tokens": 1002' "$out" 0 $ec
+else
+  echo "SKIP nested runtime detection: Windows keeps the fixed order"
+fi
+
 echo "passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]
