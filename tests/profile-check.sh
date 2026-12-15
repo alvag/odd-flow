@@ -1535,6 +1535,13 @@ if [[ $fake_ps_supported == true ]]; then
   out=$(nested FAKE_PS_LOG="$T/ps.log" ANTIGRAVITY_CONVERSATION_ID= FAKE_PS_CHAIN='/Users/u/.local/bin/agy'); ec=$?
   [[ -e "$T/ps.log" ]] && ec=ps-called
   expect "single runtime: no process lookup" "session key: CLAUDE_CODE_SESSION_ID; agent: claude" "$out" 0 $ec
+  agy_in_claude=(ANTIGRAVITY_CONVERSATION_ID=a1 FAKE_PS_CHAIN='/Users/u/.local/bin/agy|/Users/u/.local/bin/claude')
+  ARGS="session-mode full-delegation"; out=$(nested "${agy_in_claude[@]}" FAKE_PS_LOG="$T/ps-once.log" FAKE_PS_MAX_CALLS=1); ec=$?
+  ARGS="show"; shown=$(nested "${agy_in_claude[@]}")
+  expect "nested: one command looks up the process table once and binds the agy session" \
+    "mode: full-delegation (session (ANTIGRAVITY_CONVERSATION_ID))" "$out $shown" 0 $ec
+  ARGS="show"; out=$(nested ANTIGRAVITY_CONVERSATION_ID=a1 FAKE_PS_CHAIN='/bin/zsh'); ec=$?
+  expect "nested: the Claude session keeps its own mode" "mode: organic (default)" "$out" 0 $ec
 else
   echo "SKIP nested runtime detection: Windows keeps the fixed order"
 fi

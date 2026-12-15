@@ -96,26 +96,39 @@ RUNTIME_EXECUTABLES = {"claude": "claude", "codex": "codex", "agy": "antigravity
 SCRIPT_HOSTS = ("node", "bun", "deno")
 
 
-def ancestor_commands():
-    """Yield (pid, command line) from this process's parent upward; nothing without ps."""
-    if os.name == "nt":
-        return
-    try:
-        listing = subprocess.run(["ps", "-ww", "-A", "-o", "pid=,ppid=,command="], capture_output=True,
-                                 text=True, errors="replace", timeout=5, check=True).stdout
-    except (OSError, subprocess.SubprocessError):
-        return
-    table = {}
-    for line in listing.splitlines():
-        fields = line.split(None, 2)
-        if len(fields) >= 2 and fields[0].isdigit() and fields[1].isdigit():
-            table[int(fields[0])] = (int(fields[1]), fields[2] if len(fields) == 3 else "")
-    pid, seen = os.getppid(), set()
-    while pid in table and pid not in seen:
-        seen.add(pid)
-        parent, command = table[pid]
-        yield pid, command
-        pid = parent
+_ancestor_runtimes = None
+
+
+def ancestor_runtimes():
+    """Runtime agent ids of this process's ancestors, nearest first; empty without ps.
+
+    Looked up once per process, so every session_key() call of one command agrees
+    even if a later ps call would fail.
+    """
+    global _ancestor_runtimes
+    if _ancestor_runtimes is None:
+        _ancestor_runtimes = []
+        if os.name != "nt":
+            try:
+                listing = subprocess.run(["ps", "-ww", "-A", "-o", "pid=,ppid=,command="], capture_output=True,
+                                         text=True, errors="replace", timeout=5, check=True).stdout
+            except (OSError, subprocess.SubprocessError):
+                listing = ""
+            table = {}
+            for line in listing.splitlines():
+                fields = line.split(None, 2)
+                if len(fields) >= 2 and fields[0].isascii() and fields[0].isdigit() \
+                        and fields[1].isascii() and fields[1].isdigit():
+                    table[int(fields[0])] = (int(fields[1]), fields[2] if len(fields) == 3 else "")
+            pid, seen = os.getppid(), set()
+            while pid in table and pid not in seen:
+                seen.add(pid)
+                parent, command = table[pid]
+                agent = process_runtime(pid, command)
+                if agent:
+                    _ancestor_runtimes.append(agent)
+                pid = parent
+    return _ancestor_runtimes
 
 
 def process_runtime(pid, command):
@@ -143,8 +156,7 @@ def runtime_session():
         if agent and value and agent not in present:
             present[agent] = (var, value, agent)
     if len(present) > 1:
-        for pid, command in ancestor_commands():
-            agent = process_runtime(pid, command)
+        for agent in ancestor_runtimes():
             if agent in present:
                 return present[agent]
     return next(iter(present.values()), (None, None, None))
