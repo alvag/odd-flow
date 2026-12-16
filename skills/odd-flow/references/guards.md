@@ -22,19 +22,19 @@ The guard acts on the parent in full delegation only. No runtime's guard covers 
 
 ### Claude Code
 
-Checks the parent's `Edit`, `Write` and `NotebookEdit` targets (including Code Mode REPL `write()`/`edit()`), checking both a final symlink entry and its referent (`deny` before `ask`). Allows workspace Markdown files directly under `odd/tasks/`, and non-symlink targets whose lexical and resolved paths match an unmerged path (`git ls-files -u -z`) during an active `MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `rebase-merge/`, or `rebase-apply/`; denies other workspace targets. External system temp and validated `ORCA_CHAT_SCRATCH_DIR` targets (without `..`) stay allowed; other external targets ask for [exact-diff confirmation](delegation.md#files-outside-the-workspace).
+Checks the parent's `Edit`, `Write` and `NotebookEdit` targets (including Code Mode REPL `write()`/`edit()`), checking both a final symlink entry and its referent (`deny` before `ask`). Allows workspace Markdown files directly under `odd/tasks/`, and non-symlink targets whose lexical and resolved paths match an unmerged path (`git ls-files -u -z`) during an active `MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `rebase-merge/`, or `rebase-apply/`; denies other workspace targets. External system temp and validated `ORCA_CHAT_SCRATCH_DIR` targets (without `..`, when the scratch root neither equals nor contains a discovered Git top level) stay allowed; other external targets ask for [exact-diff confirmation](delegation.md#files-outside-the-workspace).
 
 Native subagents and marked worker sessions (`CLAUDE_PLUGIN_DATA`) are exempt. Without a valid token, a worker whose first prompt lacks a recognized Orca preamble or first-line `# Role:` header is treated as the parent.
 
 ### Codex
 
-In Codex 0.171.0+, checks the coordinator's direct local `apply_patch` calls with the same path rules, covering every hunk, both move endpoints, and both a final symlink and its referent (checking `deny` across all targets before `ask`). Codex `PreToolUse` lacks `ask`, denying direct patches outside the workspace, system temp, and `ORCA_CHAT_SCRATCH_DIR` with the named-file and exact-diff requirement.
+In Codex 0.171.0+, checks the coordinator's direct local `apply_patch` calls with the same path rules, covering every hunk, both move endpoints, and both a final symlink and its referent (checking `deny` across all targets before `ask`, and denying evaluated workspace or external targets even if another hunk fails to resolve). Codex `PreToolUse` lacks `ask`, denying direct patches outside the workspace, system temp, and `ORCA_CHAT_SCRATCH_DIR` with the named-file and exact-diff requirement.
 
 Orca workers (`PLUGIN_DATA`) and native `ThreadSpawn` children (`agent_id`) are exempt. Shell writes and remote execution are not covered.
 
 ### Antigravity
 
-Checks parent `write_file`, `edit_file`, `write_to_file`, `replace_file_content`, `multi_replace_file_content` (last three untested live) via each tool's own `Path` or `TargetFile` field across all non-scratch `workspacePaths` roots (using the innermost matching root; relative targets without `cwd` check every workspace folder); same path rules, external non-temp targets: `force_ask`, except `ORCA_CHAT_SCRATCH_DIR` and the current conversation's `scratch` folder under `artifactDirectoryPath` (without `..`). Exempts marked workers (`PLUGIN_DATA`), `1.5.22+` native subagents (`rootConversationId != conversationId`).
+Checks parent `write_file`, `edit_file`, `write_to_file`, `replace_file_content`, `multi_replace_file_content` (last three untested live) via each tool's own `Path` or `TargetFile` field across all non-scratch `workspacePaths` roots (using the innermost matching root; relative targets without `cwd` check every workspace folder); same path rules, external non-temp targets: `force_ask`, except `ORCA_CHAT_SCRATCH_DIR` and the current conversation's `scratch` folder under `artifactDirectoryPath` (without `..`, when not at or above a discovered Git top level). Exempts marked workers (`PLUGIN_DATA`), `1.5.22+` native subagents (`rootConversationId != conversationId`).
 
 ## Writer launch admission
 

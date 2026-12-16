@@ -1004,9 +1004,9 @@ shim_cases = (
     "claude Write: failing env rev-parse preserves stripped-root odd/tasks allow",
     "codex apply_patch: failing env rev-parse preserves stripped-root deny",
     "antigravity write_file: failing env rev-parse preserves stripped-root deny",
-    "claude Edit: slow env rev-parse allows",
-    "codex apply_patch: slow env rev-parse allows",
-    "antigravity write_file: slow env rev-parse allows",
+    "claude Edit: slow env rev-parse falls back to path rules",
+    "codex apply_patch: slow env rev-parse falls back to path rules",
+    "antigravity write_file: slow env rev-parse falls back to path rules",
     "claude Edit: slow workspace rev-parse keeps clean file denied",
     "codex apply_patch: slow workspace rev-parse keeps clean file denied",
     "antigravity write_file: slow workspace rev-parse keeps clean file denied",
@@ -1307,29 +1307,45 @@ else:
         denied=True,
         extra_env={"PATH": shim_path(fail_env_toplevel_bin), "GIT_WORK_TREE": str(other_repo)},
     )
-    # Timeout on env-derived rev-parse fails open (allows)
+    # Timeout on env-derived rev-parse falls back to path rules
     slow_dotfiles_env = {**dotfiles_env, "PATH": shim_path(slow_env_bin)}
-    check_claude(
-        "claude Edit: slow env rev-parse allows",
-        "Edit",
-        "../.bashrc",
-        dotfiles_sub,
-        None,
-        extra_env=slow_dotfiles_env,
+    bashrc_target = "../.bashrc"
+    bashrc_reason = (
+        f"odd-flow: Parent edit to {bashrc_target!r} outside the workspace requires confirmation. "
+        "The parent writes it only after the user named the file and confirmed the exact diff."
     )
-    check_codex(
-        "codex apply_patch: slow env rev-parse allows",
-        "*** Update File: ../.bashrc\n@@\n-export PATH=/usr/bin\n+export PATH=/bin",
-        dotfiles_sub,
-        extra_env=slow_dotfiles_env,
-    )
-    check_antigravity(
-        "antigravity write_file: slow env rev-parse allows",
-        "../.bashrc",
-        dotfiles_sub,
-        denied=False,
-        extra_env=slow_dotfiles_env,
-    )
+    if sys_temp_skip:
+        for label in (
+            "claude Edit: slow env rev-parse falls back to path rules",
+            "codex apply_patch: slow env rev-parse falls back to path rules",
+            "antigravity write_file: slow env rev-parse falls back to path rules",
+        ):
+            print(f"SKIP {label}: {sys_temp_skip}")
+    else:
+        check_claude(
+            "claude Edit: slow env rev-parse falls back to path rules",
+            "Edit",
+            bashrc_target,
+            dotfiles_sub,
+            "ask",
+            extra_env=slow_dotfiles_env,
+            expected_reason=bashrc_reason,
+        )
+        check_codex(
+            "codex apply_patch: slow env rev-parse falls back to path rules",
+            f"*** Update File: {bashrc_target}\n@@\n-export PATH=/usr/bin\n+export PATH=/bin",
+            dotfiles_sub,
+            extra_env=slow_dotfiles_env,
+            expected_reason=bashrc_reason,
+        )
+        check_antigravity(
+            "antigravity write_file: slow env rev-parse falls back to path rules",
+            bashrc_target,
+            dotfiles_sub,
+            decision="force_ask",
+            extra_env=slow_dotfiles_env,
+            expected_reason=bashrc_reason,
+        )
 
     # Timeout on workspace_root() rev-parse falls back to workspace_paths / CLAUDE_PROJECT_DIR / cwd
     slow_toplevel_env = {"PATH": shim_path(slow_toplevel_bin)}

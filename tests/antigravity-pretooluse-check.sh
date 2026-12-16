@@ -661,6 +661,116 @@ class PreToolUseCheck(unittest.TestCase):
                 self.check("write_file", {"Path": "module/odd/tasks/x.md"}, "deny", "bounded writer",
                            hook_env=h_env, cwd=str(workspace), workspacePaths=[str(module)])
 
+    def test_non_string_or_empty_cwd_still_enforces_workspace_paths(self):
+        external = "/odd-flow-fixture-external/denied.txt"
+        for bad_cwd in (False, 0, True, 123, [], {}, ""):
+            with self.subTest(cwd=bad_cwd):
+                self.check("write_file", {"Path": str(workspace / "src/code.py")}, "deny",
+                           "bounded writer", cwd=bad_cwd)
+                self.check("write_file", {"Path": "src/code.py"}, "deny",
+                           "bounded writer", cwd=bad_cwd)
+                self.check("write_file", {"Path": "odd/tasks/new.md"}, "allow", cwd=bad_cwd)
+                self.check("write_file", {"Path": external}, "force_ask",
+                           "named the file", "exact diff", cwd=bad_cwd)
+        self.check("write_file", {"Path": str(workspace / "src/code.py")}, "allow", cwd="bad\0cwd")
+
+    def test_scratch_at_or_above_repo_root_is_rejected(self):
+        self.check_isolated("write_file", {"Path": str(workspace / "src/code.py")}, "deny",
+                            "bounded writer", hook_env=dict(env, ORCA_CHAT_SCRATCH_DIR=str(workspace)),
+                            cwd=str(workspace))
+        parent_dir = scratch / "ag-scratch-parent"
+        (parent_dir / "inner-repo/src").mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "-q", str(parent_dir / "inner-repo")], env=env, check=True)
+        self.check_isolated("write_file", {"Path": str(parent_dir / "notes.md")}, "force_ask",
+                            "named the file", "exact diff",
+                            hook_env=dict(env, ORCA_CHAT_SCRATCH_DIR=str(parent_dir)),
+                            omit_cwd=True, workspacePaths=[str(parent_dir / "inner-repo")])
+
+        artifact = scratch / "ag-scratch-repo/brain/parent"
+        ag_scratch = artifact / "scratch"
+        (ag_scratch / "src").mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "-q", str(ag_scratch)], env=env, check=True)
+        self.check_isolated("write_file", {"Path": str(ag_scratch / "src/code.py")}, "deny",
+                            "bounded writer", cwd=str(ag_scratch), workspacePaths=[str(ag_scratch)],
+                            artifactDirectoryPath=str(artifact))
+
+        repo_with_scratch = scratch / "repo-containing-scratch"
+        nested_ag = repo_with_scratch / "brain/parent"
+        (nested_ag / "scratch/sub").mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "-q", str(repo_with_scratch)], env=env, check=True)
+        self.check_isolated("write_file", {"Path": str(nested_ag / "scratch/sub/notes.md")}, "allow",
+                            cwd=str(nested_ag / "scratch/sub"), workspacePaths=[str(nested_ag / "scratch")],
+                            artifactDirectoryPath=str(nested_ag))
+
+    def test_large_workspace_paths_avoids_quadratic_samefile(self):
+        import importlib.util
+        from unittest.mock import patch
+
+        spec = importlib.util.spec_from_file_location("pre_tool_use_ag", root / "scripts/pre-tool-use.py")
+        mod = importlib.util.module_from_spec(spec)
+        orig_argv = sys.argv[:]
+        sys.argv = [str(root / "scripts/pre-tool-use.py"), "--runtime", "antigravity"]
+        try:
+            spec.loader.exec_module(mod)
+        finally:
+            sys.argv = orig_argv
+
+        many_dir = scratch / "many-ws"
+        many_dir.mkdir(exist_ok=True)
+        subdirs = []
+        for idx in range(150):
+            sub = many_dir / f"s{idx}"
+            sub.mkdir(exist_ok=True)
+            subdirs.append(str(sub))
+        ws_paths = [str(workspace)] * 150 + subdirs
+
+        calls = 0
+        real_samefile = Path.samefile
+
+        def count_samefile(self, other, *args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return real_samefile(self, other, *args, **kwargs)
+
+        with patch.object(Path, "samefile", count_samefile):
+            roots, _scratch = mod.workspace_roots(workspace, ws_paths, ())
+        self.assertEqual(len(roots), 151)
+        self.assertLess(calls, 200)
+
+    def test_equal_depth_conversation_scratch_symlink_asks(self):
+        self.require_symlinks()
+        brain = scratch / "symlink-brain"
+        parent_art = brain / "parent"
+        other_scratch = brain / "other/scratch"
+        parent_art.mkdir(parents=True, exist_ok=True)
+        other_scratch.mkdir(parents=True, exist_ok=True)
+        (parent_art / "scratch").symlink_to(other_scratch, target_is_directory=True)
+        for target in (other_scratch / "x.txt", parent_art / "scratch/x.txt"):
+            with self.subTest(target=str(target)):
+                self.check_isolated("write_file", {"Path": str(target)}, "force_ask",
+                                    "named the file", "exact diff",
+                                    artifactDirectoryPath=str(parent_art))
+
+    def test_scratch_repo_cwd_keeps_guard_when_sibling_repo_discards_scratch(self):
+        s_dir = scratch / "orca-scratch-partial-fail"
+        repo_a, repo_b = s_dir / "repo-a", s_dir / "repo-b"
+        (repo_a / "src").mkdir(parents=True, exist_ok=True)
+        (repo_b / "src").mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "-q", str(repo_a)], env=env, check=True)
+        subprocess.run(["git", "init", "-q", str(repo_b)], env=env, check=True)
+        s_env = dict(env, ORCA_CHAT_SCRATCH_DIR=str(s_dir))
+        real_git = shutil.which("git", path=env["PATH"])
+        for label, action in (("exit128", "exit 128"), ("timeout", "exec sleep 3")):
+            with self.subTest(failure=label):
+                h_env = self.fake_git_env(
+                    f"git-partial-{label}",
+                    f'if [ "$2" = "{repo_a}" ]; then {action}; fi\nexec "{real_git}" "$@"',
+                    s_env,
+                )
+                self.check_isolated("write_file", {"Path": str(repo_a / "src/a.py")}, "deny",
+                                    "bounded writer", hook_env=h_env,
+                                    cwd=str(repo_a), workspacePaths=[str(repo_b)])
+
 
 unittest.main(verbosity=2)
 PY

@@ -198,6 +198,11 @@ class CodexPreToolUseCheck(unittest.TestCase):
                        hook_env=dict(env, ORCA_CHAT_SCRATCH_DIR=str(orca_link)), isolated_temp=True)
             self.patch(f"*** Add File: {orca_scratch}/repo_link.py\n+x",
                        "bounded writer", hook_env=valid_env, isolated_temp=True)
+            ext_to_scratch = scratch / "ext-to-orca-scratch"
+            if not ext_to_scratch.exists() and not ext_to_scratch.is_symlink():
+                ext_to_scratch.symlink_to(orca_scratch, target_is_directory=True)
+            self.patch(f"*** Delete File: {ext_to_scratch}",
+                       "named the file", "exact diff", hook_env=valid_env, isolated_temp=True)
 
     def test_delete_task_symlink(self):
         self.require_symlinks()
@@ -303,6 +308,46 @@ class CodexPreToolUseCheck(unittest.TestCase):
             self.assertEqual((out["permissionDecision"], "code.py" in out["permissionDecisionReason"]), ("deny", True))
         allowed = run_flaky("*** Add File: ../odd/tasks/new.md\n+x\n*** Update File: broken.py\n@@\n-a\n+b")
         self.assertEqual((allowed.returncode, allowed.stderr, allowed.stdout), (0, "", ""))
+
+    def test_external_hunk_survives_resolution_error(self):
+        runner = ("import pathlib, runpy, sys; from unittest.mock import patch\n"
+                  "s, f = sys.argv[1:]; sys.argv = [s, '--runtime', 'codex']; orig = pathlib.Path.resolve\n"
+                  "def flaky(p, *a, **kw):\n"
+                  "    if p.name == f: raise RuntimeError('boom')\n"
+                  "    return orig(p, *a, **kw)\n"
+                  "with patch.object(pathlib.Path, 'resolve', flaky): sys.exit(runpy.run_path(s, run_name='__main__')['main']())\n")
+        external = "/odd-flow-fixture-external/denied.txt"
+
+        def run_flaky(body):
+            p = {"hook_event_name": "PreToolUse", "tool_name": "apply_patch", "session_id": "parent",
+                 "cwd": str(workspace / "src"), "tool_input": {"command": f"*** Begin Patch\n{body}\n*** End Patch\n"}}
+            return subprocess.run([sys.executable, "-I", "-c", runner, str(root / "scripts/pre-tool-use.py"), "broken.py"],
+                                  input=json.dumps(p), cwd=scratch, env=env, capture_output=True, text=True, timeout=10)
+
+        for body in (f"*** Add File: {external}\n+x\n*** Update File: broken.py\n@@\n-a\n+b",
+                     f"*** Update File: broken.py\n@@\n-a\n+b\n*** Add File: {external}\n+x"):
+            res = run_flaky(body)
+            self.assertEqual((res.returncode, res.stderr), (0, ""))
+            out = json.loads(res.stdout)["hookSpecificOutput"]
+            self.assertEqual(out["permissionDecision"], "deny")
+            self.assertIn("named the file", out["permissionDecisionReason"])
+            self.assertIn("exact diff", out["permissionDecisionReason"])
+        mixed = run_flaky(f"*** Add File: {external}\n+x\n*** Update File: broken.py\n@@\n-a\n+b\n*** Add File: code.py\n+y")
+        self.assertEqual((mixed.returncode, mixed.stderr), (0, ""))
+        mixed_out = json.loads(mixed.stdout)["hookSpecificOutput"]
+        self.assertEqual(mixed_out["permissionDecision"], "deny")
+        self.assertIn("bounded writer", mixed_out["permissionDecisionReason"])
+
+    def test_scratch_at_or_above_repo_root_is_rejected(self):
+        self.patch("*** Add File: code.py\n+x", "code.py", "bounded writer",
+                   hook_env=dict(env, ORCA_CHAT_SCRATCH_DIR=str(workspace)), isolated_temp=True)
+        parent_repo_dir = scratch / "codex-scratch-parent"
+        (parent_repo_dir / "inner-repo/src").mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "-q", str(parent_repo_dir / "inner-repo")], env=env, check=True)
+        parent_env = dict(env, ORCA_CHAT_SCRATCH_DIR=str(parent_repo_dir))
+        self.patch(f"*** Add File: {parent_repo_dir}/notes.md\n+x",
+                   "named the file", "exact diff",
+                   cwd=parent_repo_dir / "inner-repo", hook_env=parent_env, isolated_temp=True)
 
 
 unittest.main(verbosity=2)

@@ -203,21 +203,28 @@ def keep_root_candidate(cand_resolved, status, toplevel, scratch_roots):
     return toplevel if toplevel is not None else cand_resolved
 
 
+def root_stat_key(root):
+    try:
+        st = os.stat(root)
+        return (st.st_dev, st.st_ino)
+    except OSError:
+        return root
+
+
 def dedupe_roots(roots):
-    deduped = []
+    seen_paths = set()
+    unique = []
     for root in roots:
-        duplicate = False
-        for existing in deduped:
-            if root == existing:
-                duplicate = True
-                break
-            try:
-                if root.samefile(existing):
-                    duplicate = True
-                    break
-            except OSError:
-                pass
-        if not duplicate:
+        if root not in seen_paths:
+            seen_paths.add(root)
+            unique.append(root)
+
+    seen_keys = set()
+    deduped = []
+    for root in unique:
+        key = root_stat_key(root)
+        if key not in seen_keys:
+            seen_keys.add(key)
             deduped.append(root)
     return deduped
 
@@ -225,10 +232,14 @@ def dedupe_roots(roots):
 def workspace_dir_paths(workspaces):
     """Return valid absolute existing directory Paths from workspacePaths, isolating errors."""
     dirs = []
+    seen = set()
     for entry in workspaces:
         try:
             if not isinstance(entry, str) or not entry or "\0" in entry:
                 continue
+            if entry in seen:
+                continue
+            seen.add(entry)
             if not os.path.isabs(entry):
                 continue
             cand = Path(entry)
@@ -239,29 +250,34 @@ def workspace_dir_paths(workspaces):
     return dirs
 
 
-def workspace_roots(cwd, workspace_paths=(), scratch_roots=()):
-    deadline = time.monotonic() + ROOT_DISCOVERY_BUDGET_SECONDS
+def filter_scratch_roots(scratch_roots, git_tops):
+    """Discard any scratch root that equals or contains a discovered Git top level."""
+    if not scratch_roots or not git_tops:
+        return list(scratch_roots)
+    return [
+        sr for sr in scratch_roots
+        if not any(workspace_spelling(top, sr).is_relative_to(sr) for top in git_tops)
+    ]
+
+
+def workspace_roots(cwd, workspace_paths=(), scratch_roots=(), *, deadline=None):
+    if deadline is None:
+        deadline = time.monotonic() + ROOT_DISCOVERY_BUDGET_SECONDS
     git_cache = {}
-    roots = []
-    git_roots = []
-    cwd_fallback = None
+    discovered_git_tops = []
+    cwd_entry = None
 
     if cwd is not None:
         try:
             cwd_resolved = cwd.resolve()
             cwd_status, cwd_top = git_toplevel(cwd, deadline=deadline, cache=git_cache)
-            kept = keep_root_candidate(cwd_resolved, cwd_status, cwd_top, scratch_roots)
-            if kept is not None:
-                if cwd_status == "repo":
-                    roots.append(kept)
-                    git_roots.append(kept)
-                elif any(workspace_spelling(cwd_resolved, sr).is_relative_to(sr) for sr in scratch_roots):
-                    roots.append(kept)
-                else:
-                    cwd_fallback = kept
+            cwd_entry = (cwd_resolved, cwd_status, cwd_top)
+            if cwd_status == "repo":
+                discovered_git_tops.append(cwd_top)
         except (OSError, ValueError, RuntimeError):
             pass
 
+    ws_entries = []
     has_workspace_dir = False
     if ANTIGRAVITY and workspace_paths:
         for cand in workspace_dir_paths(workspace_paths):
@@ -269,13 +285,35 @@ def workspace_roots(cwd, workspace_paths=(), scratch_roots=()):
             try:
                 cand_resolved = cand.resolve()
                 status, top = git_toplevel(cand, deadline=deadline, cache=git_cache)
-                kept = keep_root_candidate(cand_resolved, status, top, scratch_roots)
-                if kept is not None:
-                    roots.append(kept)
-                    if status == "repo":
-                        git_roots.append(kept)
+                ws_entries.append((cand_resolved, status, top))
+                if status == "repo":
+                    discovered_git_tops.append(top)
             except (OSError, ValueError, RuntimeError):
                 continue
+
+    filtered_scratch = filter_scratch_roots(scratch_roots, discovered_git_tops)
+    roots = []
+    git_roots = []
+    cwd_fallback = None
+
+    if cwd_entry is not None:
+        cwd_resolved, cwd_status, cwd_top = cwd_entry
+        kept = keep_root_candidate(cwd_resolved, cwd_status, cwd_top, filtered_scratch)
+        if kept is not None:
+            if cwd_status == "repo":
+                roots.append(kept)
+                git_roots.append(kept)
+            elif any(workspace_spelling(cwd_resolved, sr).is_relative_to(sr) for sr in scratch_roots):
+                roots.append(kept)
+            else:
+                cwd_fallback = kept
+
+    for cand_resolved, status, top in ws_entries:
+        kept = keep_root_candidate(cand_resolved, status, top, filtered_scratch)
+        if kept is not None:
+            roots.append(kept)
+            if status == "repo":
+                git_roots.append(kept)
 
     if not roots:
         project_dir = None if CODEX or ANTIGRAVITY else os.environ.get("CLAUDE_PROJECT_DIR")
@@ -284,7 +322,9 @@ def workspace_roots(cwd, workspace_paths=(), scratch_roots=()):
                 proj = Path(project_dir)
                 proj_resolved = proj.resolve()
                 proj_status, proj_top = git_toplevel(proj, deadline=deadline, cache=git_cache)
-                kept = keep_root_candidate(proj_resolved, proj_status, proj_top, scratch_roots)
+                if proj_status == "repo":
+                    filtered_scratch = filter_scratch_roots(filtered_scratch, [proj_top])
+                kept = keep_root_candidate(proj_resolved, proj_status, proj_top, filtered_scratch)
                 if kept is not None:
                     roots.append(kept)
                     if proj_status == "repo":
@@ -294,22 +334,42 @@ def workspace_roots(cwd, workspace_paths=(), scratch_roots=()):
         if not roots and cwd_fallback is not None and not (ANTIGRAVITY and has_workspace_dir):
             roots.append(cwd_fallback)
 
+    git_roots = dedupe_roots(git_roots)
+    git_root_set = set(git_roots)
+    git_root_keys = {root_stat_key(g) for g in git_roots}
+    roots = dedupe_roots(roots)
     roots = [
         r for r in roots
-        if r in git_roots or not any(workspace_spelling(r, g).is_relative_to(g) for g in git_roots)
+        if r in git_root_set or root_stat_key(r) in git_root_keys
+        or not any(workspace_spelling(r, g).is_relative_to(g) for g in git_roots)
     ]
-    return dedupe_roots(roots)
+    return roots, filtered_scratch
 
 
-def env_workspace_root(cwd):
+def env_workspace_root(cwd, *, deadline=None):
     """Return the Git top level from inherited GIT_* overrides when any is non-empty, else None."""
+    import subprocess
+
     if not any(os.environ.get(key) for key in GIT_ENV_OVERRIDES):
         return None
-    git = run_git(["rev-parse", "--show-toplevel"], cwd=cwd, env=None, timeout=2)
-    if git.returncode == 0:
-        toplevel = git.stdout.decode("utf-8").rstrip("\r\n")
-        if toplevel:
-            return Path(toplevel).resolve()
+    if deadline is None:
+        deadline = time.monotonic() + ROOT_DISCOVERY_BUDGET_SECONDS
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return None
+    try:
+        git = run_git(
+            ["rev-parse", "--show-toplevel"],
+            cwd=cwd,
+            env=None,
+            timeout=min(2.0, remaining),
+        )
+        if git.returncode == 0:
+            toplevel = git.stdout.decode("utf-8").rstrip("\r\n")
+            if toplevel:
+                return Path(toplevel).resolve()
+    except (OSError, ValueError, RuntimeError, UnicodeDecodeError, subprocess.TimeoutExpired):
+        return None
     return None
 
 
@@ -337,6 +397,21 @@ def path_decision(target, root, temp_roots):
     return "ask"
 
 
+def in_scratch_root(path, scratch_root):
+    """Match scratch lexically or by case-only prefix alias, never through symlinks."""
+    if path.is_relative_to(scratch_root):
+        return True
+    depth = len(scratch_root.parts)
+    if len(path.parts) >= depth:
+        prefix = Path(*path.parts[:depth])
+        if str(prefix).casefold() == str(scratch_root).casefold() and not prefix.is_symlink():
+            try:
+                return prefix.samefile(scratch_root)
+            except OSError:
+                pass
+    return False
+
+
 def target_decision(path, roots, temp_roots, scratch_roots=(), env_root=None):
     """Classify a resolved path against stripped roots (innermost first), adding any env_root denial."""
     if env_root is not None and path_decision(workspace_spelling(path, env_root), env_root, ()) == "deny":
@@ -349,7 +424,7 @@ def target_decision(path, roots, temp_roots, scratch_roots=(), env_root=None):
             return "deny"
     if any(path.is_relative_to(temp_root) for temp_root in temp_roots):
         return None
-    if any(path.is_relative_to(scratch_root) for scratch_root in scratch_roots):
+    if any(in_scratch_root(path, scratch_root) for scratch_root in scratch_roots):
         return None
     return "ask"
 
@@ -378,7 +453,7 @@ def edit_decision_for_candidates(candidates, roots, temp_roots, scratch_roots, e
             if not conflict_resolution_allowed(target_path, state=conflict_state):
                 return "deny", parent_edit_reason(target)
 
-    if had_error:
+    if had_error and ask_decision != "deny":
         return None, None
 
     for target, _target_path, decisions in evaluated:
@@ -595,9 +670,10 @@ def parent_edit_decision(payload, field):
         if not isinstance(target, str) or not target or "\0" in target:
             return None, None
         cwd = Path(payload.get("cwd") or os.getcwd())
+        deadline = time.monotonic() + ROOT_DISCOVERY_BUDGET_SECONDS
         scratch_roots = active_scratch_roots()
-        roots = workspace_roots(cwd, scratch_roots=scratch_roots)
-        env_root = env_workspace_root(cwd)
+        roots, scratch_roots = workspace_roots(cwd, scratch_roots=scratch_roots, deadline=deadline)
+        env_root = env_workspace_root(cwd, deadline=deadline)
         return edit_decision_for_candidates(
             [(target, cwd)], roots, system_temp_roots(), scratch_roots, env_root, ask_decision="ask",
         )
@@ -673,9 +749,10 @@ def codex_patch_denial(payload):
         cwd = Path(payload["cwd"])
         if not cwd.is_absolute() or not cwd.is_dir():
             return None
+        deadline = time.monotonic() + ROOT_DISCOVERY_BUDGET_SECONDS
         scratch_roots = active_scratch_roots()
-        roots = workspace_roots(cwd, scratch_roots=scratch_roots)
-        env_root = env_workspace_root(cwd)
+        roots, scratch_roots = workspace_roots(cwd, scratch_roots=scratch_roots, deadline=deadline)
+        env_root = env_workspace_root(cwd, deadline=deadline)
         _decision, reason = edit_decision_for_candidates(
             [(target, cwd) for target in targets],
             roots, system_temp_roots(), scratch_roots, env_root, ask_decision="deny",
@@ -801,8 +878,6 @@ def antigravity_edit_decision(payload, args, field):
         raw_workspaces = payload.get("workspacePaths")
         workspaces = raw_workspaces if isinstance(raw_workspaces, list) else []
         raw_cwd = payload.get("cwd")
-        if raw_cwd is not None and not isinstance(raw_cwd, str):
-            return None, None
         if isinstance(raw_cwd, str) and raw_cwd:
             if "\0" in raw_cwd:
                 return None, None
@@ -817,9 +892,10 @@ def antigravity_edit_decision(payload, args, field):
                 cwd = Path(os.getcwd())
                 bases = [cwd]
 
+        deadline = time.monotonic() + ROOT_DISCOVERY_BUDGET_SECONDS
         scratch_roots = active_scratch_roots(payload)
-        roots = workspace_roots(cwd, workspaces, scratch_roots)
-        env_root = env_workspace_root(cwd if cwd is not None else bases[0])
+        roots, scratch_roots = workspace_roots(cwd, workspaces, scratch_roots, deadline=deadline)
+        env_root = env_workspace_root(cwd if cwd is not None else bases[0], deadline=deadline)
         if os.path.isabs(target) or Path(target).is_absolute():
             candidates = [(target, bases[0])]
         else:
