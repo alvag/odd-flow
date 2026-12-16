@@ -66,6 +66,36 @@ def run_hook(command, payload, hook_env=env):
     return json.loads(result.stdout)
 
 
+scratch_under_system_temp = any(
+    scratch.is_relative_to(Path(path).resolve()) for path in ("/tmp", "/private/tmp") if Path(path).exists()
+)
+isolated_temp_fixture = """
+import runpy, sys
+from pathlib import Path
+
+script, temp_dir = sys.argv[1:]
+sys.argv = [script, "--runtime", "antigravity"]
+ns = runpy.run_path(script)
+ns["main"].__globals__["system_temp_roots"] = lambda: [Path(temp_dir).resolve()]
+sys.exit(ns["main"]())
+"""
+
+
+def run_pretooluse_isolated_temp(payload, hook_env=env):
+    if not scratch_under_system_temp:
+        entry, = hooks["PreToolUse"]
+        hook, = entry["hooks"]
+        return run_hook(hook["command"], payload, hook_env=hook_env)
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", isolated_temp_fixture,
+         str(root / "scripts/pre-tool-use.py"), str(temp)],
+        input=json.dumps(payload), cwd=root, env=hook_env,
+        capture_output=True, text=True, timeout=10,
+    )
+    assert (result.returncode, result.stderr) == (0, ""), result
+    return json.loads(result.stdout)
+
+
 class PreInvocationCheck(unittest.TestCase):
     OMIT = object()
 
@@ -473,6 +503,103 @@ class PreToolUseCheck(unittest.TestCase):
                 output, calls = run_fixture(tool, field, "code.py")
                 self.assertEqual(output["decision"], "deny", output)
                 self.assertIn(str(workspace / "src/code.py"), calls)
+
+    def check_isolated(self, name, args, decision="allow", *reason, hook_env=env, omit_cwd=False, **payload):
+        full_payload = {
+            "toolCall": {"id": "call-1", "name": name, "args": args},
+            "conversationId": "parent",
+            "workspacePaths": [str(workspace)],
+            "hookEventName": "PreToolUse",
+            **payload,
+        }
+        if not omit_cwd and "cwd" not in full_payload:
+            full_payload["cwd"] = str(workspace / "src")
+        output = run_pretooluse_isolated_temp(full_payload, hook_env=hook_env)
+        self.assertEqual(output["decision"], decision, output)
+        if decision == "allow":
+            self.assertNotIn("reason", output)
+        else:
+            self.assertTrue(output["reason"].startswith("odd-flow: "), output)
+            for part in reason:
+                self.assertIn(part, output["reason"])
+
+    def test_multiroot_with_orca_scratch_without_cwd(self):
+        orca_scratch = scratch / "orca-scratch-ag"
+        orca_scratch.mkdir(exist_ok=True)
+        repo2 = scratch / "repo2"
+        (repo2 / "src").mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "-q", str(repo2)], env=env, check=True)
+        scratch_env = dict(env, ORCA_CHAT_SCRATCH_DIR=str(orca_scratch))
+        ws_paths = [str(orca_scratch), str(workspace), str(repo2)]
+        self.check_isolated("write_file", {"Path": str(workspace / "src/x.py")}, "deny",
+                            "bounded writer", hook_env=scratch_env, omit_cwd=True, workspacePaths=ws_paths)
+        self.check_isolated("write_file", {"Path": str(workspace / "odd/tasks/t.md")}, "allow",
+                            hook_env=scratch_env, omit_cwd=True, workspacePaths=ws_paths)
+        self.check_isolated("write_file", {"Path": str(repo2 / "src/y.py")}, "deny",
+                            "bounded writer", hook_env=scratch_env, omit_cwd=True, workspacePaths=ws_paths)
+        self.check_isolated("write_file", {"Path": "src/x.py"}, "deny",
+                            "bounded writer", hook_env=scratch_env, omit_cwd=True, workspacePaths=ws_paths)
+        self.check_isolated("write_file", {"Path": str(orca_scratch / "notes.md")}, "allow",
+                            hook_env=scratch_env, omit_cwd=True, workspacePaths=ws_paths)
+
+    def test_orca_chat_scratch_dir(self):
+        orca_scratch = scratch / "orca-scratch-ag2"
+        (orca_scratch / "sub").mkdir(parents=True, exist_ok=True)
+        scratch_env = dict(env, ORCA_CHAT_SCRATCH_DIR=str(orca_scratch))
+        self.check_isolated("write_file", {"Path": str(orca_scratch / "notes.md")}, "allow",
+                            hook_env=scratch_env)
+        self.check_isolated("write_file", {"Path": str(orca_scratch / "sub/../notes.md")}, "force_ask",
+                            "named the file", "exact diff", hook_env=scratch_env)
+        self.check_isolated("write_file", {"Path": str(orca_scratch / "notes.md")}, "force_ask",
+                            "named the file", "exact diff",
+                            hook_env=dict(env, ORCA_CHAT_SCRATCH_DIR="orca-scratch-ag2"))
+        self.check_isolated("write_file", {"Path": str(orca_scratch / "notes.md")}, "force_ask",
+                            "named the file", "exact diff",
+                            hook_env=dict(env, ORCA_CHAT_SCRATCH_DIR=f"{orca_scratch}/../{orca_scratch.name}"))
+        self.check_isolated("write_file", {"Path": str(workspace / "src/x.py")}, "deny",
+                            "bounded writer", hook_env=dict(env, ORCA_CHAT_SCRATCH_DIR=str(scratch)))
+        cloned = orca_scratch / "cloned-repo"
+        (cloned / "src").mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "-q", str(cloned)], env=env, check=True)
+        self.check_isolated("write_file", {"Path": str(cloned / "src/a.py")}, "deny",
+                            "bounded writer", hook_env=scratch_env, cwd=str(cloned),
+                            workspacePaths=[str(cloned)])
+        if not symlink_skip:
+            orca_link = scratch / "orca-scratch-ag-link"
+            orca_link.symlink_to(orca_scratch, target_is_directory=True)
+            (orca_scratch / "repo_link.py").symlink_to(workspace / "src/code.py")
+            self.check_isolated("write_file", {"Path": str(orca_link / "notes.md")}, "force_ask",
+                                "named the file", "exact diff",
+                                hook_env=dict(env, ORCA_CHAT_SCRATCH_DIR=str(orca_link)))
+            self.check_isolated("write_file", {"Path": str(orca_scratch / "repo_link.py")}, "deny",
+                                "bounded writer", hook_env=scratch_env)
+
+    def test_nested_roots_and_bad_workspace_entries(self):
+        parent_dir = scratch / "parent-folder"
+        inner_repo = parent_dir / "inner-repo"
+        (inner_repo / "odd/tasks").mkdir(parents=True, exist_ok=True)
+        (inner_repo / "src").mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "-q", str(inner_repo)], env=env, check=True)
+        ws_paths = [str(parent_dir), str(inner_repo)]
+        self.check("write_file", {"Path": str(inner_repo / "odd/tasks/t.md")}, "allow",
+                   workspacePaths=ws_paths)
+        self.check("write_file", {"Path": str(inner_repo / "src/x.py")}, "deny",
+                   "bounded writer", workspacePaths=ws_paths)
+        self.check("write_file", {"Path": str(parent_dir / "outer.py")}, "deny",
+                   "bounded writer", workspacePaths=ws_paths)
+        self.check_isolated("write_file", {"Path": str(workspace / "src/x.py")}, "deny",
+                            "bounded writer", omit_cwd=True,
+                            workspacePaths=[123, "relative/path", str(scratch / "missing"), str(workspace)])
+        if os.name != "nt" and os.geteuid() != 0:
+            locked = scratch / "locked-root"
+            locked.mkdir(exist_ok=True)
+            locked.chmod(0o000)
+            try:
+                self.check_isolated("write_file", {"Path": str(workspace / "src/x.py")}, "deny",
+                                    "bounded writer", omit_cwd=True,
+                                    workspacePaths=[str(locked), str(workspace)])
+            finally:
+                locked.chmod(0o700)
 
 
 unittest.main(verbosity=2)

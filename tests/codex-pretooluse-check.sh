@@ -56,10 +56,38 @@ manifest = json.loads((root / ".codex-plugin/plugin.json").read_text())
 hooks = json.loads((root / manifest["hooks"]).read_text())["hooks"]
 
 
-def run_hook(command, payload):
-    argv = [arg.replace("${PLUGIN_ROOT}", env["PLUGIN_ROOT"]) for arg in shlex.split(command)]
-    return subprocess.run(argv, input=json.dumps(payload), cwd=scratch, env=env,
+def run_hook(command, payload, hook_env=env):
+    argv = [arg.replace("${PLUGIN_ROOT}", hook_env["PLUGIN_ROOT"]) for arg in shlex.split(command)]
+    return subprocess.run(argv, input=json.dumps(payload), cwd=scratch, env=hook_env,
                           capture_output=True, text=True, timeout=10)
+
+
+scratch_under_system_temp = any(
+    scratch.is_relative_to(Path(path).resolve()) for path in ("/tmp", "/private/tmp") if Path(path).exists()
+)
+isolated_temp_fixture = """
+import runpy, sys
+from pathlib import Path
+
+script, temp_dir = sys.argv[1:]
+sys.argv = [script, "--runtime", "codex"]
+ns = runpy.run_path(script)
+ns["main"].__globals__["system_temp_roots"] = lambda: [Path(temp_dir).resolve()]
+sys.exit(ns["main"]())
+"""
+
+
+def run_pretooluse_isolated_temp(payload, hook_env):
+    if not scratch_under_system_temp:
+        entry, = [item for item in hooks["PreToolUse"] if re.search(item["matcher"], payload["tool_name"])]
+        hook, = entry["hooks"]
+        return run_hook(hook["command"], payload, hook_env=hook_env)
+    return subprocess.run(
+        [sys.executable, "-I", "-c", isolated_temp_fixture,
+         str(root / "scripts/pre-tool-use.py"), str(temp)],
+        input=json.dumps(payload), cwd=scratch, env=hook_env,
+        capture_output=True, text=True, timeout=10,
+    )
 
 
 prompt, = hooks["UserPromptSubmit"][0]["hooks"]
@@ -83,13 +111,18 @@ class CodexPreToolUseCheck(unittest.TestCase):
             print(f"SKIP {self._testMethodName}: {symlink_skip}", flush=True)
             self.skipTest(symlink_skip)
 
-    def check(self, tool, args, *reason, session="parent", cwd=workspace / "src", **identity):
-        entry, = [item for item in hooks["PreToolUse"] if re.search(item["matcher"], tool)]
-        hook, = entry["hooks"]
-        result = run_hook(hook["command"], {
+    def check(self, tool, args, *reason, session="parent", cwd=workspace / "src",
+              hook_env=env, isolated_temp=False, **identity):
+        payload = {
             "hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": args,
             "session_id": session, "cwd": str(cwd), **identity,
-        })
+        }
+        if isolated_temp:
+            result = run_pretooluse_isolated_temp(payload, hook_env)
+        else:
+            entry, = [item for item in hooks["PreToolUse"] if re.search(item["matcher"], tool)]
+            hook, = entry["hooks"]
+            result = run_hook(hook["command"], payload, hook_env=hook_env)
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         if not reason:
             self.assertEqual(result.stdout, "")
@@ -125,6 +158,46 @@ class CodexPreToolUseCheck(unittest.TestCase):
         self.patch("*** Update File: code.py\n*** Move to: ../odd/tasks/new.md", "code.py")
         self.patch("*** Update File: ../odd/tasks/old.md\n*** Move to: code.py", "code.py")
         self.patch("*** Update File: ../odd/tasks/old.md\n*** Move to: ../odd/tasks/new.md")
+
+    def test_external_before_workspace_denies_with_workspace_reason(self):
+        external = "/odd-flow-fixture-external/denied.txt"
+        self.patch(
+            f"*** Add File: {external}\n+x\n*** Add File: code.py\n+y",
+            "code.py", "bounded writer",
+        )
+
+    def test_workspace_symlink_to_external_prefers_workspace_deny(self):
+        self.require_symlinks()
+        (workspace / "src/link_ext.txt").symlink_to("/odd-flow-fixture-external/denied.txt")
+        self.patch("*** Add File: link_ext.txt\n+x", "link_ext.txt", "bounded writer")
+
+    def test_orca_chat_scratch_dir(self):
+        orca_scratch = scratch / "orca-scratch"
+        (orca_scratch / "sub").mkdir(parents=True, exist_ok=True)
+        valid_env = dict(env, ORCA_CHAT_SCRATCH_DIR=str(orca_scratch))
+        self.patch(f"*** Add File: {orca_scratch}/notes.md\n+x",
+                   hook_env=valid_env, isolated_temp=True)
+        self.patch(f"*** Add File: {orca_scratch}/notes.md\n+x\n*** Add File: code.py\n+y",
+                   "code.py", "bounded writer", hook_env=valid_env, isolated_temp=True)
+        self.patch(f"*** Add File: {orca_scratch}/sub/../notes.md\n+x",
+                   "named the file", "exact diff", hook_env=valid_env, isolated_temp=True)
+        self.patch(f"*** Add File: {orca_scratch}/notes.md\n+x",
+                   "named the file", "exact diff",
+                   hook_env=dict(env, ORCA_CHAT_SCRATCH_DIR="orca-scratch"), isolated_temp=True)
+        self.patch(f"*** Add File: {orca_scratch}/notes.md\n+x",
+                   "named the file", "exact diff",
+                   hook_env=dict(env, ORCA_CHAT_SCRATCH_DIR=f"{orca_scratch}/../{orca_scratch.name}"),
+                   isolated_temp=True)
+        if not symlink_skip:
+            orca_link = scratch / "orca-scratch-link"
+            if not orca_link.exists():
+                orca_link.symlink_to(orca_scratch, target_is_directory=True)
+            (orca_scratch / "repo_link.py").symlink_to(workspace / "src/code.py")
+            self.patch(f"*** Add File: {orca_link}/notes.md\n+x",
+                       "named the file", "exact diff",
+                       hook_env=dict(env, ORCA_CHAT_SCRATCH_DIR=str(orca_link)), isolated_temp=True)
+            self.patch(f"*** Add File: {orca_scratch}/repo_link.py\n+x",
+                       "bounded writer", hook_env=valid_env, isolated_temp=True)
 
     def test_delete_task_symlink(self):
         self.require_symlinks()

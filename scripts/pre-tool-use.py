@@ -35,6 +35,7 @@ PATCH_WHITESPACE = " \t\n\r\v\f\x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u200
 GIT_ENV_OVERRIDES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")
 GIT_OPERATION_FILES = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD")
 GIT_OPERATION_DIRS = ("rebase-merge", "rebase-apply")
+ROOT_DISCOVERY_BUDGET_SECONDS = 4.0
 CONFLICT_CHECK_BUDGET_SECONDS = 3.0
 UNMERGED_RECORD_HEADER = re.compile(r"[0-7]+ [0-9a-fA-F]+ [123]\Z")
 
@@ -102,23 +103,178 @@ def run_git(args, *, cwd, env, timeout):
     )
 
 
-def workspace_root(cwd, workspace_paths=()):
+def orca_scratch_root():
+    """Return the validated ORCA chat scratch directory, or None when absent or invalid."""
+    raw = os.environ.get("ORCA_CHAT_SCRATCH_DIR")
+    if not isinstance(raw, str) or not raw or "\0" in raw:
+        return None
+    try:
+        if not os.path.isabs(raw):
+            return None
+        path = Path(raw)
+        if not path.is_absolute() or not path.name or ".." in path.parts:
+            return None
+        if path.is_symlink() or not path.is_dir():
+            return None
+        resolved_parent = path.parent.resolve()
+        candidate = resolved_parent / path.name
+        if candidate.is_symlink() or not candidate.is_dir():
+            return None
+        return candidate
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def active_scratch_roots(payload=None):
+    roots = []
+    orca = orca_scratch_root()
+    if orca is not None:
+        roots.append(orca)
+    if ANTIGRAVITY and isinstance(payload, dict):
+        ag = antigravity_scratch_root(payload)
+        if ag is not None and ag not in roots:
+            roots.append(ag)
+    return roots
+
+
+def git_toplevel(directory, *, deadline, cache):
+    """Return the resolved Git top level for directory within deadline, or None."""
     import subprocess
 
     try:
-        git = run_git(["rev-parse", "--show-toplevel"], cwd=cwd, env=stripped_git_env(), timeout=2)
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        git = None
-    if git is not None and git.returncode == 0:
+        if not directory.is_dir():
+            return None
+        key = directory.resolve()
+    except (OSError, ValueError, RuntimeError):
+        return None
+    if key in cache:
+        return cache[key]
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        cache[key] = None
+        return None
+    try:
+        git = run_git(
+            ["rev-parse", "--show-toplevel"],
+            cwd=directory,
+            env=stripped_git_env(),
+            timeout=min(2.0, remaining),
+        )
+        if git.returncode != 0:
+            cache[key] = None
+            return None
         toplevel = git.stdout.decode("utf-8").rstrip("\r\n")
-        if toplevel:
-            return Path(toplevel).resolve()
-    if workspace_paths:
-        resolved_cwd = cwd.resolve()
-        roots = [Path(path).resolve() for path in workspace_paths]
-        return next((root for root in roots if workspace_spelling(resolved_cwd, root).is_relative_to(root)), roots[0])
-    fallback = None if CODEX or ANTIGRAVITY else os.environ.get("CLAUDE_PROJECT_DIR")
-    return Path(fallback or cwd).resolve()
+        if not toplevel:
+            cache[key] = None
+            return None
+        result = Path(toplevel).resolve()
+    except (OSError, ValueError, RuntimeError, UnicodeDecodeError, subprocess.TimeoutExpired):
+        result = None
+    cache[key] = result
+    return result
+
+
+def keep_root_candidate(cand_resolved, toplevel, scratch_roots):
+    """Drop a scratch candidate unless its own Git top level sits inside that scratch root."""
+    for sr in scratch_roots:
+        try:
+            if workspace_spelling(cand_resolved, sr).is_relative_to(sr):
+                if toplevel is None:
+                    return None
+                spelled_top = workspace_spelling(toplevel, sr)
+                if spelled_top == sr or not spelled_top.is_relative_to(sr):
+                    return None
+        except OSError:
+            continue
+    return toplevel if toplevel is not None else cand_resolved
+
+
+def dedupe_roots(roots):
+    deduped = []
+    for root in roots:
+        duplicate = False
+        for existing in deduped:
+            if root == existing:
+                duplicate = True
+                break
+            try:
+                if root.samefile(existing):
+                    duplicate = True
+                    break
+            except OSError:
+                pass
+        if not duplicate:
+            deduped.append(root)
+    return deduped
+
+
+def workspace_dir_paths(workspaces):
+    """Return valid absolute existing directory Paths from workspacePaths, isolating errors."""
+    dirs = []
+    for entry in workspaces:
+        try:
+            if not isinstance(entry, str) or not entry or "\0" in entry:
+                continue
+            if not os.path.isabs(entry):
+                continue
+            cand = Path(entry)
+            if cand.is_absolute() and cand.is_dir():
+                dirs.append(cand)
+        except OSError:
+            continue
+    return dirs
+
+
+def workspace_roots(cwd, workspace_paths=(), scratch_roots=()):
+    deadline = time.monotonic() + ROOT_DISCOVERY_BUDGET_SECONDS
+    git_cache = {}
+    roots = []
+
+    if cwd is not None:
+        try:
+            cwd_resolved = cwd.resolve()
+            cwd_top = git_toplevel(cwd, deadline=deadline, cache=git_cache)
+            if cwd_top is not None:
+                kept = keep_root_candidate(cwd_resolved, cwd_top, scratch_roots)
+                if kept is not None:
+                    roots.append(kept)
+        except (OSError, ValueError, RuntimeError):
+            pass
+
+    has_workspace_dir = False
+    if ANTIGRAVITY and workspace_paths:
+        for cand in workspace_dir_paths(workspace_paths):
+            has_workspace_dir = True
+            try:
+                cand_resolved = cand.resolve()
+                top = git_toplevel(cand, deadline=deadline, cache=git_cache)
+                kept = keep_root_candidate(cand_resolved, top, scratch_roots)
+                if kept is not None:
+                    roots.append(kept)
+            except (OSError, ValueError, RuntimeError):
+                continue
+
+    if not roots:
+        project_dir = None if CODEX or ANTIGRAVITY else os.environ.get("CLAUDE_PROJECT_DIR")
+        if isinstance(project_dir, str) and project_dir and "\0" not in project_dir:
+            try:
+                proj = Path(project_dir)
+                proj_resolved = proj.resolve()
+                proj_top = git_toplevel(proj, deadline=deadline, cache=git_cache)
+                kept = keep_root_candidate(proj_resolved, proj_top, scratch_roots)
+                if kept is not None:
+                    roots.append(kept)
+            except (OSError, ValueError, RuntimeError):
+                pass
+        if not roots and cwd is not None and not (ANTIGRAVITY and has_workspace_dir):
+            try:
+                kept = keep_root_candidate(cwd.resolve(), None, scratch_roots)
+                if kept is not None:
+                    roots.append(kept)
+            except (OSError, ValueError, RuntimeError):
+                pass
+
+    return dedupe_roots(roots)
 
 
 def env_workspace_root(cwd):
@@ -141,7 +297,7 @@ def workspace_spelling(target, root):
         try:
             if prefix.samefile(root):
                 return root.joinpath(*target.parts[depth:])
-        except (FileNotFoundError, NotADirectoryError):
+        except OSError:
             pass
     return target
 
@@ -157,11 +313,49 @@ def path_decision(target, root, temp_roots):
     return "ask"
 
 
-def target_decision(path, root, temp_roots, env_root=None):
-    """Classify a resolved path against the stripped root, adding any env_root denial."""
-    if env_root is not None and path_decision(workspace_spelling(path, env_root), env_root, temp_roots) == "deny":
+def target_decision(path, roots, temp_roots, scratch_roots=(), env_root=None):
+    """Classify a resolved path against stripped roots (innermost first), adding any env_root denial."""
+    if env_root is not None and path_decision(workspace_spelling(path, env_root), env_root, ()) == "deny":
         return "deny"
-    return path_decision(workspace_spelling(path, root), root, temp_roots)
+    for root in sorted(roots, key=lambda item: len(item.parts), reverse=True):
+        spelled = workspace_spelling(path, root)
+        if spelled.is_relative_to(root):
+            if spelled.parent == root / "odd" / "tasks" and spelled.name.endswith(".md"):
+                return None
+            return "deny"
+    if any(path.is_relative_to(temp_root) for temp_root in temp_roots):
+        return None
+    if any(path.is_relative_to(scratch_root) for scratch_root in scratch_roots):
+        return None
+    return "ask"
+
+
+def edit_decision_for_candidates(candidates, roots, temp_roots, scratch_roots, env_root, *, ask_decision):
+    conflict_state = conflict_check_state()
+    evaluated = []
+    for target, base in candidates:
+        target_path = edit_target(base, target)
+        # resolve() follows links before '..' while tools can collapse '..' first, so '..' disables scratch exemption.
+        active_scratch = () if ".." in (base / target).parts else scratch_roots
+        paths = edit_paths(target_path)
+        decisions = [
+            target_decision(path, roots, temp_roots, active_scratch, env_root)
+            for path in paths
+        ]
+        evaluated.append((target, target_path, decisions))
+
+    for target, target_path, decisions in evaluated:
+        if "deny" in decisions:
+            if not conflict_resolution_allowed(target_path, state=conflict_state):
+                return "deny", parent_edit_reason(target)
+
+    for target, _target_path, decisions in evaluated:
+        if "deny" in decisions:
+            continue
+        if "ask" in decisions:
+            return ask_decision, external_edit_reason(target)
+
+    return None, None
 
 
 def system_temp_roots():
@@ -179,13 +373,6 @@ def external_edit_reason(target):
         f"Parent edit to {target!r} outside the workspace requires confirmation. "
         "The parent writes it only after the user named the file and confirmed the exact diff."
     )
-
-
-def edit_location(payload):
-    """Return the directory edit targets are relative to, and Antigravity's workspace folders."""
-    workspaces = payload.get("workspacePaths") if ANTIGRAVITY else None
-    workspaces = workspaces if isinstance(workspaces, list) else []
-    return Path(payload.get("cwd") or (workspaces[0] if workspaces else os.getcwd())), workspaces
 
 
 def edit_target(cwd, target):
@@ -208,7 +395,7 @@ def lexical_spelling(path, root):
         try:
             if ancestor.samefile(root):
                 return root / path.relative_to(ancestor)
-        except (FileNotFoundError, NotADirectoryError):
+        except OSError:
             break
     return path
 
@@ -376,20 +563,14 @@ def parent_edit_decision(payload, field):
         if not isinstance(target, str) or not target or "\0" in target:
             return None, None
         cwd = Path(payload.get("cwd") or os.getcwd())
-        target_path = edit_target(cwd, target)
-        resolved = target_path.resolve()
-        root = workspace_root(cwd)
+        scratch_roots = active_scratch_roots()
+        roots = workspace_roots(cwd, scratch_roots=scratch_roots)
         env_root = env_workspace_root(cwd)
-        decision = target_decision(resolved, root, system_temp_roots(), env_root)
+        return edit_decision_for_candidates(
+            [(target, cwd)], roots, system_temp_roots(), scratch_roots, env_root, ask_decision="ask",
+        )
     except Exception:
         return None, None
-    if decision == "deny":
-        if conflict_resolution_allowed(target_path):
-            return None, None
-        return decision, parent_edit_reason(target)
-    if decision == "ask":
-        return decision, external_edit_reason(target)
-    return None, None
 
 
 def patch_targets(command):
@@ -460,23 +641,16 @@ def codex_patch_denial(payload):
         cwd = Path(payload["cwd"])
         if not cwd.is_absolute() or not cwd.is_dir():
             return None
-        root = workspace_root(cwd)
+        scratch_roots = active_scratch_roots()
+        roots = workspace_roots(cwd, scratch_roots=scratch_roots)
         env_root = env_workspace_root(cwd)
-        temp_roots = system_temp_roots()
-        conflict_state = conflict_check_state()
-        for target in targets:
-            target_path = edit_target(cwd, target)
-            for path in edit_paths(target_path):
-                decision = target_decision(path, root, temp_roots, env_root)
-                if decision == "deny":
-                    if conflict_resolution_allowed(target_path, state=conflict_state):
-                        continue
-                    return parent_edit_reason(target)
-                if decision == "ask":
-                    return external_edit_reason(target)
+        _decision, reason = edit_decision_for_candidates(
+            [(target, cwd) for target in targets],
+            roots, system_temp_roots(), scratch_roots, env_root, ask_decision="deny",
+        )
+        return reason
     except Exception:
         return None
-    return None
 
 
 def codex_spawn_prompt(tool_input):
@@ -592,25 +766,37 @@ def antigravity_edit_decision(payload, args, field):
         target = args.get(field)
         if not isinstance(target, str) or not target or "\0" in target:
             return None, None
-        cwd, workspaces = edit_location(payload)
-        target_path = edit_target(cwd, target)
-        paths = edit_paths(target_path)
-        root = workspace_root(cwd, workspaces)
-        env_root = env_workspace_root(cwd)
-        temp_roots = system_temp_roots()
-        scratch_root = antigravity_scratch_root(payload)
-        # resolve() follows a link before '..' while the tool may collapse '..' first, so they can disagree.
-        if scratch_root is not None and ".." not in target_path.parts:
-            temp_roots.append(scratch_root)
-        decisions = [target_decision(path, root, temp_roots, env_root) for path in paths]
+        raw_workspaces = payload.get("workspacePaths")
+        workspaces = raw_workspaces if isinstance(raw_workspaces, list) else []
+        raw_cwd = payload.get("cwd")
+        if raw_cwd is not None and not isinstance(raw_cwd, str):
+            return None, None
+        if isinstance(raw_cwd, str) and raw_cwd:
+            if "\0" in raw_cwd:
+                return None, None
+            cwd = Path(raw_cwd)
+            bases = [cwd]
+        else:
+            workspace_dirs = workspace_dir_paths(workspaces)
+            if workspace_dirs:
+                cwd = None
+                bases = workspace_dirs
+            else:
+                cwd = Path(os.getcwd())
+                bases = [cwd]
+
+        scratch_roots = active_scratch_roots(payload)
+        roots = workspace_roots(cwd, workspaces, scratch_roots)
+        env_root = env_workspace_root(cwd if cwd is not None else bases[0])
+        if os.path.isabs(target) or Path(target).is_absolute():
+            candidates = [(target, bases[0])]
+        else:
+            candidates = [(target, base) for base in bases]
+        return edit_decision_for_candidates(
+            candidates, roots, system_temp_roots(), scratch_roots, env_root, ask_decision="force_ask",
+        )
     except Exception:
         return None, None
-    if "deny" in decisions:
-        if not conflict_resolution_allowed(target_path):
-            return "deny", parent_edit_reason(target)
-    if "ask" in decisions:
-        return "force_ask", external_edit_reason(target)
-    return None, None
 
 
 def antigravity_main():
