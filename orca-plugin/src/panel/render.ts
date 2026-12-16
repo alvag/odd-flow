@@ -159,15 +159,48 @@ function renderSessionState(state: Agent['state'], stateStartedAt: number | unde
 
 function renderRoleLine(role: string, routing: OddState['roles'][string]): string {
   const parts = [routing.agent, routing.model, routing.effort].filter(Boolean).join(' · ')
-  return `<div class="role-line">${escapeHtml(role)} → ${escapeHtml(parts)}</div>`
+  let fallbackHtml = ''
+  if (routing.fallback) {
+    if (routing.fallback.usable === false) {
+      fallbackHtml = `<span class="mu"> · fallback unusable: ${escapeHtml(routing.fallback.reason ?? '')}</span>`
+    } else {
+      const fbAgent = routing.fallback.agent ?? routing.agent
+      const fbParts = [fbAgent, routing.fallback.model, routing.fallback.effort].filter(Boolean).join(' · ')
+      fallbackHtml = `<span class="mu"> · fallback → ${escapeHtml(fbParts)}</span>`
+    }
+  }
+  return `<div class="role-line">${escapeHtml(role)} → ${escapeHtml(parts)}${fallbackHtml}</div>`
 }
 
-function renderRoles(profile: ProfileList['profiles'][number] | undefined, id: string, expanded?: ReadonlySet<string>): string {
-  if (!profile) return ''
-  const entries = Object.entries(profile.roles)
-  if (entries.length === 0) return ''
-  const primary = PRIMARY_ROLES.flatMap((name) => (profile.roles[name] ? [[name, profile.roles[name]] as const] : []))
-  const rest = entries.filter(([name]) => !PRIMARY_ROLES.includes(name as (typeof PRIMARY_ROLES)[number]))
+function renderRoles(
+  current: OddState | null,
+  profile: ProfileList['profiles'][number] | undefined,
+  id: string,
+  expanded?: ReadonlySet<string>
+): string {
+  if (!current) return ''
+  const primary = PRIMARY_ROLES.flatMap((name) => (current.roles[name] ? [[name, current.roles[name]] as const] : []))
+  const restBase = Object.entries(current.roles).filter(
+    ([name]) => !PRIMARY_ROLES.includes(name as (typeof PRIMARY_ROLES)[number])
+  )
+  const reviewOverrides = profile
+    ? Object.entries(profile.roles)
+        .filter(([name]) => name.startsWith('review-') && !Object.prototype.hasOwnProperty.call(current.roles, name))
+        .map(
+          ([name, entry]) =>
+            [
+              name,
+              {
+                agent: entry.agent ?? current.agent,
+                model: entry.model,
+                effort: entry.effort,
+                ...(entry.fallback ? { fallback: entry.fallback } : {})
+              }
+            ] as const
+        )
+    : []
+  const rest = [...restBase, ...reviewOverrides]
+  if (primary.length === 0 && rest.length === 0) return ''
   const primaryHtml = primary.map(([name, routing]) => renderRoleLine(name, routing)).join('')
   if (rest.length === 0) return `<div class="roles-list">${primaryHtml}</div>`
   const key = `roles:${id}`
@@ -177,11 +210,24 @@ function renderRoles(profile: ProfileList['profiles'][number] | undefined, id: s
   return `<div class="roles-list">${primaryHtml}<details data-fold="${escapeHtml(key)}"${openAttr}><summary class="fold">${escapeHtml(label)}</summary>${restHtml}</details></div>`
 }
 
+function profileSourceLabel(odd: OddState): string {
+  if (odd.profile === null || odd.source === 'none') return 'Built-in defaults'
+  if (odd.source.startsWith('session')) return 'Session choice'
+  if (odd.source.startsWith('env ')) return 'Environment override'
+  if (odd.source === 'file default') return 'Default profile'
+  return odd.source
+}
+
+function modeSourceLabel(modeSource: string): string {
+  if (modeSource.startsWith('session')) return 'Session choice'
+  if (modeSource.startsWith('env ')) return 'Environment override'
+  if (modeSource.startsWith('profile ')) return 'Profile setting'
+  if (modeSource === 'default') return 'Built-in defaults'
+  return modeSource
+}
+
 function sourceSummary(odd: OddState): string {
-  if (odd.source.startsWith('session') || odd.mode_source.startsWith('session')) {
-    return 'Session choice'
-  }
-  return 'Default profile'
+  return `Profile: ${profileSourceLabel(odd)} · Mode: ${modeSourceLabel(odd.mode_source)}`
 }
 
 function renderFeature(feature: FeatureDoc, id: string, expanded?: ReadonlySet<string>): string {
@@ -273,7 +319,7 @@ function renderSessionCard(
 
     controls = [
       `<label class="field-label">Profile<select class="select" data-action="use" data-row="${escapeHtml(id)}" title="Applies to the next worker launch"${selectDisabled}>${placeholder}${missingOption}${options}</select></label>`,
-      renderRoles(profile, id, ui.expanded),
+      renderRoles(current, profile, id, ui.expanded),
       '<div class="field-label">Mode</div>',
       `<div class="seg" role="group" aria-label="Mode" title="Reaches the agent on its next prompt">${modeButtons}</div>`,
       sourceLine,

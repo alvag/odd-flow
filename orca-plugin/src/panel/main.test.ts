@@ -384,12 +384,14 @@ test('A1: defers full redraw while a panel control has focus and applies on blur
   const state = () => {
     const s = baseState()
     s.agents[0].title = title
-    const profiles = typeof s.profiles === 'object' && s.profiles !== null ? s.profiles.profiles : []
-    profiles[0].roles = {
-      explore: { agent: 'codex', model: 'm1', effort: 'low' },
-      write: { agent: 'codex', model: 'm2', effort: 'medium' },
-      verify: { agent: 'claude', model: 'm3', effort: 'high' },
-      review: { agent: 'claude', model: 'm4', effort: 'high' }
+    const odd = s.agents[0].odd
+    if (odd && typeof odd === 'object') {
+      odd.roles = {
+        explore: { agent: 'codex', model: 'm1', effort: 'low' },
+        write: { agent: 'codex', model: 'm2', effort: 'medium' },
+        verify: { agent: 'claude', model: 'm3', effort: 'high' },
+        review: { agent: 'claude', model: 'm4', effort: 'high' }
+      }
     }
     return s
   }

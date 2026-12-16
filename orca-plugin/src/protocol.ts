@@ -4,7 +4,14 @@ export function isMode(mode: unknown): mode is Mode {
   return mode === 'organic' || mode === 'full-delegation'
 }
 
-type Role = Partial<Record<'agent' | 'model' | 'effort', string | null>>
+type RoleFallback = Partial<Record<'agent' | 'model' | 'effort', string | null>> & {
+  usable?: boolean
+  reason?: string
+}
+
+type Role = Partial<Record<'agent' | 'model' | 'effort', string | null>> & {
+  fallback?: RoleFallback
+}
 
 export type AgentKind = 'claude' | 'codex' | 'antigravity'
 export function isAgentKind(kind: unknown): kind is AgentKind {

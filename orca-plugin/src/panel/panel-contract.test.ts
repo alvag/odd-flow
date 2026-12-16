@@ -11,7 +11,18 @@ const t0 = now - 125_000
 function ui(o: Partial<RenderUi> = {}): RenderUi { return { pending: false, feedback: null, error: null, now, ...o } }
 
 function odd(extra: Record<string, unknown> = {}) {
-  return { profile: 'p' + P, source: 'file default', mode: 'organic', mode_source: 'profile x', session_key: 'K', agent: 'claude', orca_terminal: null, roles: {}, rules: 'r', ...extra } as never
+  return {
+    profile: 'p' + P,
+    source: 'file default',
+    mode: 'organic',
+    mode_source: 'profile x',
+    session_key: 'K',
+    agent: 'claude',
+    orca_terminal: null,
+    roles: { explore: { agent: 'a' + P, model: 'm' + P, effort: 'e' + P } },
+    rules: 'r',
+    ...extra
+  } as never
 }
 
 function evil(): State {
@@ -19,8 +30,7 @@ function evil(): State {
     script: { path: '/s/profile.py', source: 'setting' },
     profiles: { path: null, default: 'p' + P, profiles: [
       { name: 'p' + P, default: true, mode: 'organic', roles: {
-        explore: { agent: 'a' + P, model: 'm' + P, effort: 'e' + P },
-        ['r' + P]: { agent: 'codex', model: 'x', effort: 'y' } } as never }
+        ['review-r' + P]: { agent: 'codex', model: 'x', effort: 'y' } } as never }
     ] },
     workerCheckError: 'wce' + P,
     agents: [

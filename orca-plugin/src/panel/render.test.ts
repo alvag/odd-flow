@@ -59,7 +59,13 @@ function dashboardFixture(overrides: Partial<Dashboard> = {}, state: Agent['stat
           mode: 'organic',
           mode_source: 'profile team',
           rules: 'references/mode-organic.md',
-          roles: {},
+          roles: {
+            explore: { agent: 'codex', model: 'gpt-6-luna', effort: 'medium' },
+            write: { agent: 'codex', model: 'gpt-6.2-sol', effort: 'medium' },
+            verify: { agent: 'claude', model: 'claude-opus-5-5', effort: 'high' },
+            review: { agent: 'claude', model: 'claude-opus-5-5', effort: 'high' },
+            refute: { agent: 'claude', model: 'claude-opus-5-5', effort: 'high' }
+          },
           orca_terminal: null
         }
       }
@@ -112,7 +118,13 @@ test('renders focused agents, collapsed source line, empty state, and per-row/sc
           session_key: 'CODEX_THREAD_ID',
           agent: 'codex',
           orca_terminal: null,
-          roles: {},
+          roles: {
+            explore: { agent: 'codex', model: 'gpt-6-luna', effort: 'medium' },
+            write: { agent: 'codex', model: 'gpt-6.2-sol', effort: 'medium' },
+            verify: { agent: 'claude', model: 'claude-opus-5-5', effort: 'high' },
+            review: { agent: 'claude', model: 'claude-opus-5-5', effort: 'high' },
+            refute: { agent: 'claude', model: 'claude-opus-5-5', effort: 'high' }
+          },
           rules: 'references/mode-full-delegation.md'
         }
       },
@@ -143,7 +155,7 @@ test('renders focused agents, collapsed source line, empty state, and per-row/sc
   assert.match(htmlOne, /list failed: boom/)
   assert.match(htmlThree, /show failed: boom/)
   assert.match(htmlTwo, /No session ID reported\./)
-  assert.match(htmlOne, /Session choice/)
+  assert.match(htmlOne, /Profile: Session choice · Mode: Profile setting/)
   assert.match(htmlOne, /badge-accent[^>]*>working</)
   assert.match(htmlOne, /badge-neutral[^>]*>codex</)
 })
@@ -300,7 +312,7 @@ test('shows the session state badges (waiting/done -> waiting for you, blocked -
   assert.match(waitingHtml, /write → codex · gpt-6\.2-sol · medium/)
   assert.match(waitingHtml, /verify → claude · claude-opus-5-5 · high/)
   assert.match(waitingHtml, /2 more roles/)
-  assert.match(waitingHtml, /Default profile/)
+  assert.match(waitingHtml, /Profile: Default profile · Mode: Profile setting/)
   assert.match(waitingHtml, /class="seg-btn active"[^>]*data-mode="organic"/)
   assert.ok(!/class="seg-btn active"[^>]*data-mode="full-delegation"/.test(waitingHtml), 'full-delegation button must not be active')
   assert.match(waitingHtml, /<select[^>]*title="Applies to the next worker launch"/)
@@ -489,7 +501,13 @@ function multiSessionState(): State {
           mode: 'organic',
           mode_source: 'profile team',
           rules: 'references/mode-organic.md',
-          roles: {},
+          roles: {
+            explore: { agent: 'codex', model: 'gpt-6-luna', effort: 'medium' },
+            write: { agent: 'codex', model: 'gpt-6.2-sol', effort: 'medium' },
+            verify: { agent: 'claude', model: 'claude-opus-5-5', effort: 'high' },
+            review: { agent: 'claude', model: 'claude-opus-5-5', effort: 'high' },
+            refute: { agent: 'claude', model: 'claude-opus-5-5', effort: 'high' }
+          },
           orca_terminal: null
         }
       },
@@ -508,7 +526,13 @@ function multiSessionState(): State {
           mode: 'full-delegation',
           mode_source: 'profile team',
           rules: 'references/mode-full-delegation.md',
-          roles: {},
+          roles: {
+            explore: { agent: 'codex', model: 'gpt-6-luna', effort: 'medium' },
+            write: { agent: 'codex', model: 'gpt-6.2-sol', effort: 'medium' },
+            verify: { agent: 'claude', model: 'claude-opus-5-5', effort: 'high' },
+            review: { agent: 'claude', model: 'claude-opus-5-5', effort: 'high' },
+            refute: { agent: 'claude', model: 'claude-opus-5-5', effort: 'high' }
+          },
           orca_terminal: null
         }
       },
@@ -527,7 +551,13 @@ function multiSessionState(): State {
           mode: 'organic',
           mode_source: 'profile team',
           rules: 'references/mode-organic.md',
-          roles: {},
+          roles: {
+            explore: { agent: 'codex', model: 'gpt-6-luna', effort: 'medium' },
+            write: { agent: 'codex', model: 'gpt-6.2-sol', effort: 'medium' },
+            verify: { agent: 'claude', model: 'claude-opus-5-5', effort: 'high' },
+            review: { agent: 'claude', model: 'claude-opus-5-5', effort: 'high' },
+            refute: { agent: 'claude', model: 'claude-opus-5-5', effort: 'high' }
+          },
           orca_terminal: null
         }
       }
@@ -675,4 +705,202 @@ test('renders clickable focusTerminal buttons only for Needs you items with a te
     multiHtml,
     /<button type="button" class="callout-item callout-link" data-action="focusTerminal" data-terminal="term-w1"[^>]*aria-label="[^"]*worker terminal[^"]*"[^>]*title="[^"]+"[^>]*>Alpha: Waiting worker — codex · <span[^>]*>2m<\/span><\/button>/i
   )
+})
+
+test('maps every profile and mode source label accurately and preserves unknown raw strings', () => {
+  const cases = [
+    {
+      profile: 'team',
+      source: 'session (CODEX_THREAD_ID)',
+      mode_source: 'session (CODEX_THREAD_ID)',
+      expected: 'Profile: Session choice · Mode: Session choice'
+    },
+    {
+      profile: 'team',
+      source: 'env ODD_PROFILE',
+      mode_source: 'env ODD_ORCHESTRATOR_MODE',
+      expected: 'Profile: Environment override · Mode: Environment override'
+    },
+    {
+      profile: 'team',
+      source: 'file default',
+      mode_source: 'profile team',
+      expected: 'Profile: Default profile · Mode: Profile setting'
+    },
+    {
+      profile: null,
+      source: 'none',
+      mode_source: 'default',
+      expected: 'Profile: Built-in defaults · Mode: Built-in defaults'
+    },
+    {
+      profile: null,
+      source: 'file default',
+      mode_source: 'default',
+      expected: 'Profile: Built-in defaults · Mode: Built-in defaults'
+    },
+    {
+      profile: 'team',
+      source: 'env',
+      mode_source: 'env',
+      expected: 'Profile: env · Mode: env'
+    },
+    {
+      profile: 'team',
+      source: 'custom <src>',
+      mode_source: 'other <mode>',
+      expected: 'Profile: custom &lt;src&gt; · Mode: other &lt;mode&gt;'
+    }
+  ]
+
+  for (const c of cases) {
+    const state = dashboardFixture()
+    const odd = state.agents[0].odd
+    assert.ok(odd && typeof odd === 'object')
+    odd.profile = c.profile
+    odd.source = c.source
+    odd.mode_source = c.mode_source
+    const html = render(state, ui())
+    const escapedExpected = c.expected.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    assert.match(html, new RegExp(`<[^>]+>${escapedExpected}</`), `missing ${c.expected} in:\n${html}`)
+  }
+})
+
+test('renders resolved current.roles including omitted base roles when profile is null, plus review-* overrides and fallbacks', () => {
+  const nullProfile = dashboardFixture()
+  const nullOdd = nullProfile.agents[0].odd
+  assert.ok(nullOdd && typeof nullOdd === 'object')
+  nullOdd.profile = null
+  nullOdd.source = 'none'
+  nullOdd.mode_source = 'default'
+  nullOdd.agent = 'claude'
+  nullOdd.roles = {
+    explore: { agent: 'claude', model: null, effort: null },
+    write: { agent: 'claude', model: null, effort: null },
+    verify: { agent: 'claude', model: null, effort: null },
+    review: { agent: 'claude', model: null, effort: null },
+    refute: { agent: 'claude', model: null, effort: null }
+  }
+  const nullHtml = render(nullProfile, ui())
+  assert.match(nullHtml, /<div class="role-line">explore → claude<\/div>/)
+  assert.match(nullHtml, /<div class="role-line">write → claude<\/div>/)
+  assert.match(nullHtml, /<div class="role-line">verify → claude<\/div>/)
+  assert.match(nullHtml, /2 more roles/)
+  assert.match(nullHtml, /<div class="role-line">review → claude<\/div>/)
+  assert.match(nullHtml, /<div class="role-line">refute → claude<\/div>/)
+  assert.match(nullHtml, /Profile: Built-in defaults · Mode: Built-in defaults/)
+
+  const state = dashboardFixture()
+  const odd = state.agents[0].odd
+  assert.ok(odd && typeof odd === 'object')
+  odd.agent = 'claude'
+  odd.roles = {
+    explore: { agent: 'claude', model: null, effort: null },
+    write: {
+      agent: 'codex',
+      model: 'gpt-6.2-sol',
+      effort: 'medium',
+      fallback: { agent: null, model: 'gpt-6.3-astra', effort: 'high', usable: true } as never
+    },
+    verify: {
+      agent: 'claude',
+      model: 'claude-opus-5-5',
+      effort: 'high',
+      fallback: { agent: 'codex', model: 'gpt-6.2-sol', effort: 'medium', usable: false, reason: 'matches writer (codex / gpt-6.2-sol); independent role cannot use it' } as never
+    },
+    review: { agent: 'codex', model: 'gpt-6.3-astra', effort: 'high' },
+    refute: { agent: 'claude', model: 'claude-opus-5-5', effort: 'high' },
+    advise: { agent: 'claude', model: 'claude-fable-5-2', effort: 'high' }
+  }
+  const profiles = typeof state.profiles === 'object' && state.profiles !== null ? state.profiles.profiles : []
+  profiles[0].roles = {
+    write: { agent: 'ignored-raw', model: 'ignored-model', effort: 'low' },
+    'review-risk': {
+      agent: null,
+      model: 'o3',
+      effort: 'high',
+      fallback: { agent: null, model: 'gpt-6-luna', effort: null } as never
+    },
+    'review-readability': {
+      agent: 'codex',
+      model: null,
+      effort: null,
+      fallback: { agent: 'antigravity', model: 'gemini-4-hydrogen', effort: 'low' } as never
+    }
+  }
+
+  const html = render(state, ui())
+  assert.match(html, /<div class="role-line">explore → claude<\/div>/)
+  assert.match(
+    html,
+    /<div class="role-line">write → codex · gpt-6\.2-sol · medium<span class="mu"> · fallback → codex · gpt-6\.3-astra · high<\/span><\/div>/
+  )
+  assert.match(
+    html,
+    /<div class="role-line">verify → claude · claude-opus-5-5 · high<span class="mu"> · fallback unusable: matches writer \(codex \/ gpt-6\.2-sol\); independent role cannot use it<\/span><\/div>/
+  )
+  assert.ok(!/ignored-raw/.test(html), 'primary roles must come from current.roles, not raw profile.roles')
+  assert.match(html, /5 more roles/)
+  assert.match(html, /<div class="role-line">advise → claude · claude-fable-5-2 · high<\/div>/)
+  assert.match(
+    html,
+    /<div class="role-line">review-risk → claude · o3 · high<span class="mu"> · fallback → claude · gpt-6-luna<\/span><\/div>/
+  )
+  assert.match(
+    html,
+    /<div class="role-line">review-readability → codex<span class="mu"> · fallback → antigravity · gemini-4-hydrogen · low<\/span><\/div>/
+  )
+  const fold = html.match(/<details data-fold="roles:coordinator:codex:session">([\s\S]*?)<\/details>/)?.[1]
+  assert.ok(fold, 'expected session roles fold')
+  const foldLines = [
+    '<div class="role-line">review → codex · gpt-6.3-astra · high</div>',
+    '<div class="role-line">refute → claude · claude-opus-5-5 · high</div>',
+    '<div class="role-line">advise → claude · claude-fable-5-2 · high</div>',
+    '<div class="role-line">review-risk → claude · o3 · high<span class="mu"> · fallback → claude · gpt-6-luna</span></div>',
+    '<div class="role-line">review-readability → codex<span class="mu"> · fallback → antigravity · gemini-4-hydrogen · low</span></div>'
+  ]
+  const indices = foldLines.map((line) => fold.indexOf(line))
+  assert.ok(indices.every((idx) => idx !== -1), `expected all base and override roles inside roles fold:\n${fold}`)
+  for (let i = 1; i < indices.length; i++) {
+    assert.ok(indices[i - 1] < indices[i], `expected ${foldLines[i - 1]} before ${foldLines[i]} inside roles fold`)
+  }
+})
+
+test('escapes hostile values in role routes, fallbacks, and unknown sources', () => {
+  const xss = '<script>"\'&'
+  const escaped = '&lt;script&gt;&quot;&#39;&amp;'
+  const state = dashboardFixture()
+  const odd = state.agents[0].odd
+  assert.ok(odd && typeof odd === 'object')
+  odd.source = 'src' + xss
+  odd.mode_source = 'msrc' + xss
+  odd.roles = {
+    explore: {
+      agent: 'ag' + xss,
+      model: 'mod' + xss,
+      effort: 'eff' + xss,
+      fallback: { agent: 'fbag' + xss, model: 'fbmod' + xss, effort: 'fbeff' + xss, usable: true } as never
+    },
+    verify: {
+      agent: 'claude',
+      model: 'm',
+      effort: 'e',
+      fallback: { agent: 'codex', model: 'm2', effort: null, usable: false, reason: 'bad' + xss } as never
+    }
+  }
+  const profiles = typeof state.profiles === 'object' && state.profiles !== null ? state.profiles.profiles : []
+  profiles[0].roles = {
+    ['review-' + xss]: {
+      agent: 'revag' + xss,
+      model: 'revmod' + xss,
+      effort: 'reveff' + xss
+    }
+  }
+  const html = render(state, ui())
+  assert.ok(!html.includes('<script>'), 'raw script tag must not appear')
+  assert.ok(html.includes(`Profile: src${escaped} · Mode: msrc${escaped}`))
+  assert.ok(html.includes(`explore → ag${escaped} · mod${escaped} · eff${escaped}`))
+  assert.ok(html.includes(`fallback → fbag${escaped} · fbmod${escaped} · fbeff${escaped}`))
+  assert.ok(html.includes(`fallback unusable: bad${escaped}`))
+  assert.ok(html.includes(`review-${escaped} → revag${escaped} · revmod${escaped} · reveff${escaped}`))
 })
