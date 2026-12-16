@@ -129,12 +129,17 @@ type CalloutItem = Attention & { sessionKey: string; sessionTitle: string }
 function renderAttention(items: CalloutItem[], now: number, multiSession: boolean, error?: string): string {
   if (items.length === 0 && !error) return ''
   const lines = items
-    .map(({ sessionKey: key, sessionTitle: title, label, since }) => {
+    .map(({ sessionKey: key, sessionTitle: title, label, since, terminalId }) => {
       const time = since !== null ? ` · ${renderLiveTime(since, now)}` : ''
-      if (multiSession) {
-        return `<button type="button" class="callout-item callout-link" data-action="selectSession" data-session="${escapeHtml(key)}">${escapeHtml(title)}: ${escapeHtml(label)}${time}</button>`
+      const text = multiSession ? `${escapeHtml(title)}: ${escapeHtml(label)}${time}` : `${escapeHtml(label)}${time}`
+      if (terminalId) {
+        const displayLabel = multiSession ? `${title}: ${label}` : label
+        return `<button type="button" class="callout-item callout-link" data-action="focusTerminal" data-terminal="${escapeHtml(terminalId)}" aria-label="${escapeHtml(`Open worker terminal: ${displayLabel}`)}" title="Open worker terminal">${text}</button>`
       }
-      return `<div class="callout-item">${escapeHtml(label)}${time}</div>`
+      if (multiSession) {
+        return `<button type="button" class="callout-item callout-link" data-action="selectSession" data-session="${escapeHtml(key)}">${text}</button>`
+      }
+      return `<div class="callout-item">${text}</div>`
     })
     .join('')
   const errorHtml = error ? `<div class="error-text" data-tone="danger">${escapeHtml(error)}</div>` : ''

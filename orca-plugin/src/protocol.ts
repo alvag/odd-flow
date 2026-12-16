@@ -59,7 +59,7 @@ export type WorkerRow = {
   startedAt: number | null
   endedAt: number | null
 }
-export type Attention = { label: string; since: number | null }
+export type Attention = { label: string; since: number | null; terminalId?: string }
 export type Dashboard = {
   key: string
   attention: Attention[]
@@ -91,6 +91,7 @@ declare module 'orca' {
     use: { input: SessionTarget & { profile: string }; output: MutationResult }
     sessionMode: { input: SessionTarget & { mode: Mode }; output: MutationResult }
     clear: { input: SessionTarget; output: MutationResult }
+    focusTerminal: { input: { terminalId: string }; output: { error?: string } }
   }
   interface PluginPanelEvents {
     state: State

@@ -4864,3 +4864,99 @@ test('gives a blocked top-level chat coordinator a dashboard with its blocked st
     await worker.deactivate()
   }
 })
+
+test('focusTerminal switches only to a listed waiting or blocked worker terminal and re-checks freshly', async () => {
+  const cliCalls: (readonly string[])[] = []
+  let workerState: Agent['state'] = 'waiting'
+  let listWorkers = true
+  let workerCheckFails = false
+  let switchError = false
+
+  const worker = await fixture({ profileScript: currentScript }, [], {
+    runExecutable: async (executable, argv, cliEnv, _signal, timeout) => {
+      assert.equal(executable, fakeOrca)
+      cliCalls.push([...argv])
+      if (argv[0] === 'orchestration' && argv[1] === 'worker-list') {
+        if (workerCheckFails) throw new Error('worker-list offline')
+        return cliOk({
+          workers: [
+            { dispatchId: 'd-worker', taskId: 't-worker', terminal: 'term-worker', state: 'running' },
+            { dispatchId: 'd-main', taskId: 't-main', terminal: 'term-coord', state: 'running' }
+          ]
+        })
+      }
+      if (argv[0] === 'orchestration' && argv[1] === 'worker-show') {
+        const dispatchId = argv[argv.indexOf('--dispatch') + 1]
+        return cliOk({ dispatchId, taskId: dispatchId === 'd-main' ? 't-main' : 't-worker', runId: 'r-focus' })
+      }
+      if (argv[0] === 'orchestration' && argv[1] === 'task-list') {
+        return cliOk({
+          runId: 'r-focus',
+          tasks: [
+            {
+              id: 't-main', task_title: 'Main', status: 'dispatched', created_at: '2026-12-10T10:00:00Z',
+              completed_at: null, created_by_terminal_handle: null, run_id: 'r-focus', result: null,
+              spec: '# odd-flow: main\nCoord'
+            },
+            {
+              id: 't-worker', task_title: 'Worker', status: 'dispatched', created_at: '2026-12-10T10:00:00Z',
+              completed_at: null, created_by_terminal_handle: 'term-coord', run_id: 'r-focus', result: null,
+              spec: '# Role: write\nWork'
+            }
+          ]
+        })
+      }
+      if (argv[0] === 'terminal' && argv[1] === 'switch') {
+        assert.deepEqual(cliEnv, { ODD_FLOW_HOME: '/keep' })
+        assert.equal(timeout, 5000)
+        if (switchError) return { stdout: JSON.stringify({ ok: false, error: { message: 'Terminal vanished' } }), stderr: '' }
+        return cliOk({ switched: true })
+      }
+      return cliOk({ runs: [] })
+    }
+  }, {
+    'agents.list': () => ({
+      agents: [
+        { ...agent('claude', 'coord-sid'), terminalId: 'term-coord', state: 'blocked' },
+        ...(listWorkers ? [{ ...agent('codex', 'worker-sid'), terminalId: 'term-worker', state: workerState }] : [])
+      ]
+    })
+  })
+
+  const requestFocus = (terminalId: string) =>
+    (worker.request as (name: string, input: unknown) => Promise<{ error?: string }>)('focusTerminal', { terminalId })
+
+  try {
+    assert.deepEqual(await requestFocus('term-worker'), {})
+    assert.deepEqual(
+      cliCalls.filter((argv) => argv[0] === 'terminal'),
+      [['terminal', 'switch', '--terminal', 'term-worker', '--json']]
+    )
+
+    switchError = true
+    assert.deepEqual(await requestFocus('term-worker'), { error: 'Could not switch terminal: Terminal vanished' })
+    switchError = false
+
+    cliCalls.length = 0
+    for (const [label, setup, id] of [
+      ['unlisted terminal', () => { listWorkers = false }, 'term-worker'],
+      ['working worker', () => { listWorkers = true; workerState = 'working' }, 'term-worker'],
+      ['coordinator terminal', () => { workerState = 'blocked' }, 'term-coord'],
+      ['leading dash id', () => {}, '-help'],
+      ['unavailable worker check', () => { workerCheckFails = true }, 'term-worker']
+    ] as const) {
+      setup()
+      const res = await requestFocus(id)
+      assert.ok(res.error, `${label} should be rejected with an error`)
+      assert.deepEqual(
+        cliCalls.filter((argv) => argv[0] === 'terminal'),
+        [],
+        `${label} must not run terminal switch`
+      )
+    }
+
+    assert.equal(worker.logs.some((line) => line.includes('term-worker') || line.includes('term-coord')), false)
+  } finally {
+    await worker.deactivate()
+  }
+})

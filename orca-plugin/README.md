@@ -337,7 +337,13 @@ items across all sessions so blocked agents in other tabs remain visible.
 
 Each coordinator's dashboard starts with **Needs you** when the session is
 blocked or an active worker is waiting, blocked, has a pending question, or
-has escalated. If loading Orca runs, tasks, or workers fails for the shown
+has escalated. Clicking a **Needs you** item for a waiting or blocked terminal
+worker switches Orca to that worker's terminal with `orca terminal switch`.
+Before running the command, the plugin re-checks on every click against a
+strict allow-list: only a valid terminal ID currently reported in the focused
+workspace as a worker in `waiting` or `blocked` state is accepted, and an
+unavailable worker check refuses without switching. Chat workers and flag-only
+items stay non-clickable. If loading Orca runs, tasks, or workers fails for the shown
 session, **Needs you** shows an error line warning that attention items may be
 incomplete. An idle or turn-finished session instead shows **waiting for you** on its session
 card. The card also shows the effective profile, role routing, and mode, with

@@ -55,7 +55,7 @@ function beforeSession(createdAt: number | null, boundary: number | undefined): 
 const taskStatuses = ['pending', 'in_progress', 'done', 'blocked', 'dropped'] as const
 const STALE_WORK_MS = 12 * 60 * 60 * 1000
 const activeDispatchStates = new Set(['ready', 'dispatched', 'running'])
-type DashboardWorker = WorkerRow & { attentionSince?: number }
+type DashboardWorker = WorkerRow & { attentionSince?: number; terminalId?: string }
 
 export function isActiveDispatch(state: string): boolean {
   return activeDispatchStates.has(state)
@@ -277,7 +277,8 @@ export function workerRows(input: {
       needsYou,
       startedAt,
       endedAt: active ? null : parseOrcaTime(task.completed_at),
-      ...(waiting?.stateStartedAt != null ? { attentionSince: waiting.stateStartedAt } : {})
+      ...(waiting?.stateStartedAt != null ? { attentionSince: waiting.stateStartedAt } : {}),
+      ...(waiting?.terminalId ? { terminalId: waiting.terminalId } : {})
     })
   }
   return { workers, workspaceCandidates }
@@ -292,7 +293,8 @@ export function attentionItems(coordinator: Agent, workers: DashboardWorker[]): 
     if (!worker.active || !worker.needsYou) continue
     attention.push({
       label: worker.agent ? `${worker.title} — ${worker.agent}` : worker.title,
-      since: worker.attentionSince ?? worker.startedAt
+      since: worker.attentionSince ?? worker.startedAt,
+      ...(worker.terminalId ? { terminalId: worker.terminalId } : {})
     })
   }
   return attention

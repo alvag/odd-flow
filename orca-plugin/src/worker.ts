@@ -1441,6 +1441,51 @@ export function createWorker({
       }
     }
 
+    function cliFailureMessage(error: unknown): string {
+      if (error && typeof error === 'object' && 'stdout' in error && typeof error.stdout === 'string') {
+        try {
+          const parsed = JSON.parse(error.stdout)
+          if (parsed?.ok === false && typeof parsed?.error?.message === 'string' && parsed.error.message.trim()) {
+            return parsed.error.message.trim()
+          }
+        } catch {
+          // Fall through to stderr/message.
+        }
+      }
+      return message(error)
+    }
+
+    async function focusTerminal(input: unknown, signal: AbortSignal): Promise<{ error?: string }> {
+      if (!input || typeof input !== 'object') return { error: 'Invalid terminal focus request.' }
+      const { terminalId } = input as Record<string, unknown>
+      if (!isValidOrcaId(terminalId)) return { error: 'A valid terminal ID is required.' }
+      try {
+        const { agents } = await getAgents(signal)
+        const matches = agents.flatMap((row, index) => (row.terminalId === terminalId ? [{ row, index }] : []))
+        if (!matches.length) {
+          return { error: 'This terminal is not reported in the focused workspace.' }
+        }
+        const dispatches = await getDispatches(signal)
+        if (typeof dispatches === 'string') {
+          return { error: dispatches }
+        }
+        const workerFlags = await classifyAgents(agents, dispatches.dispatches, signal)
+        if (!matches.some(({ row, index }) => workerFlags[index] && isNeedsHumanState(row.state))) {
+          return { error: 'Only waiting or blocked worker terminals can be focused.' }
+        }
+        const cliEnv = isolatedEnv()
+        const executable = await resolveOrca(cliEnv)
+        if (!executable) return { error: 'Orca executable not found.' }
+        const { stdout } = await runExecutable(
+          executable, ['terminal', 'switch', '--terminal', terminalId, '--json'], cliEnv, signal, TIMEOUT_MS
+        )
+        pluginResult(stdout)
+        return {}
+      } catch (cause) {
+        return { error: `Could not switch terminal: ${cliFailureMessage(cause)}` }
+      }
+    }
+
     orca.panels.handle('state', (_input, { signal }) => {
       panelLoaded = true
       return state(signal)
@@ -1448,6 +1493,7 @@ export function createWorker({
     orca.panels.handle('use', (input, { signal }) => mutate('use', input, signal))
     orca.panels.handle('sessionMode', (input, { signal }) => mutate('session-mode', input, signal))
     orca.panels.handle('clear', (input, { signal }) => mutate('clear', input, signal))
+    orca.panels.handle('focusTerminal', (input, { signal }) => focusTerminal(input, signal))
     orca.commands.register('odd-flow.openProfiles', (_args, { signal }) =>
       loggedCommand('odd-flow.openProfiles', signal, (trace) => openPanel(signal, trace)))
     orca.commands.register('odd-flow.toggleMode', (_args, { signal }) =>

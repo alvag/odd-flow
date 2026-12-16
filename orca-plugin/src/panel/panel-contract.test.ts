@@ -31,7 +31,7 @@ function evil(): State {
     dashboards: {
       ['t' + P]: {
         key: 't' + P,
-        attention: [{ label: 'att' + P, since: t0 }],
+        attention: [{ label: 'att' + P, since: t0, terminalId: 'term' + P }],
         feature: { title: 'ft' + P, path: 'odd/tasks/' + P + '.md', branch: 'br' + P, tasks: [
           { id: 'T1' + P, specs: '', work: 'w' + P, route: '', status: 'pending', evidence: '' },
           { id: 'T2', specs: '', work: 'done' + P, route: '', status: 'done', evidence: '' }
@@ -60,6 +60,7 @@ test('contract: escapes every State string', () => {
   assert.ok(b2.includes('why' + E), 'b2 missing why')
   assert.ok(b3.includes('odderr' + E), 'b3 missing odderr')
   assert.ok(b1.includes('data-row="t' + E + ':claude:s' + E + '"'), 'data-row attr')
+  assert.ok(b1.includes('data-terminal="term' + E + '"'), 'data-terminal attr')
   assert.ok(b1.includes('<option value="p' + E + '" selected>'), 'option attr')
   assert.ok(c.includes('err' + E), 'c missing err')
   assert.ok(d.includes('se' + E) && d.includes('pe' + E), 'd missing se or pe')

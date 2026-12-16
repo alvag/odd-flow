@@ -127,12 +127,27 @@ export function mountPanel(
     }
   }
 
+  function rowIdFor(row: State['agents'][number], index: number): string {
+    return `${row.terminalId ?? index}:${row.agent}:${row.sessionId}`
+  }
+
+  function currentRowId(): string | null {
+    const sessions = getSessions(currentState)
+    if (!sessions.length || !currentState) return null
+    const chosenKey =
+      pinnedSession && sessions.some(({ key }) => key === pinnedSession)
+        ? pinnedSession
+        : pickFollowSession(sessions, lastWorkingAt)
+    const chosen = sessions.find(({ key }) => key === chosenKey) ?? sessions[0]
+    const index = currentState.agents.indexOf(chosen.row)
+    return index >= 0 ? rowIdFor(chosen.row, index) : null
+  }
+
   function targetForRow(rowId: string): Target | null {
     if (!currentState || !('path' in currentState.script)) return null
     for (let index = 0; index < currentState.agents.length; index++) {
       const row = currentState.agents[index]
-      const id = `${row.terminalId ?? index}:${row.agent}:${row.sessionId}`
-      if (id !== rowId) continue
+      if (rowIdFor(row, index) !== rowId) continue
       if (isAgentKind(row.agent) && row.sessionId?.trim()) {
         return { agent: row.agent, sessionId: row.sessionId }
       }
@@ -173,11 +188,7 @@ export function mountPanel(
     return run
   }
 
-  function apply(
-    row: string,
-    success: string,
-    request: (signal: AbortSignal) => Promise<MutationResult>
-  ): Promise<void> {
+  function runAction(task: (signal: AbortSignal) => Promise<void>): Promise<void> {
     if (disposed || activeRequest || activeMutation) return inFlight
     const controller = new AbortController()
     activeMutation = controller
@@ -187,20 +198,7 @@ export function mountPanel(
 
     const run = (async () => {
       try {
-        const answer = await request(controller.signal)
-        if (controller.signal.aborted || disposed) return
-        if (answer.state) {
-          showState(answer.state)
-          feedback = { row, text: success, failed: false }
-        } else if (answer.workerCheckUnavailable) {
-          if (currentState) showState({ ...currentState, workerCheckError: answer.error })
-        } else {
-          feedback = { row, text: answer.error, failed: true }
-        }
-      } catch (error) {
-        if (!controller.signal.aborted && !disposed) {
-          feedback = { row, text: error instanceof Error ? error.message : String(error), failed: true }
-        }
+        await task(controller.signal)
       } finally {
         if (activeMutation === controller) {
           activeMutation = undefined
@@ -212,6 +210,31 @@ export function mountPanel(
 
     inFlight = run
     return run
+  }
+
+  function apply(
+    row: string,
+    success: string,
+    request: (signal: AbortSignal) => Promise<MutationResult>
+  ): Promise<void> {
+    return runAction(async (signal) => {
+      try {
+        const answer = await request(signal)
+        if (signal.aborted || disposed) return
+        if (answer.state) {
+          showState(answer.state)
+          feedback = { row, text: success, failed: false }
+        } else if (answer.workerCheckUnavailable) {
+          if (currentState) showState({ ...currentState, workerCheckError: answer.error })
+        } else {
+          feedback = { row, text: answer.error, failed: true }
+        }
+      } catch (error) {
+        if (!signal.aborted && !disposed) {
+          feedback = { row, text: error instanceof Error ? error.message : String(error), failed: true }
+        }
+      }
+    })
   }
 
   const onClick = (event: Event) => {
@@ -242,6 +265,25 @@ export function mountPanel(
         pinnedSession = key
         draw(true)
       }
+      return
+    }
+    if (action === 'focusTerminal') {
+      const terminalId = actionEl.dataset.terminal
+      if (!terminalId) return
+      void runAction(async (signal) => {
+        const row = currentRowId()
+        try {
+          const answer = await host.plugin.request('focusTerminal', { terminalId }, { signal })
+          if (signal.aborted || disposed) return
+          if (answer.error && row) {
+            feedback = { row, text: answer.error, failed: true }
+          }
+        } catch (error) {
+          if (!signal.aborted && !disposed && row) {
+            feedback = { row, text: error instanceof Error ? error.message : String(error), failed: true }
+          }
+        }
+      })
       return
     }
     const rowId = actionEl.dataset.row

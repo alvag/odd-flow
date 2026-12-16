@@ -376,7 +376,7 @@ test('lists a waiting worker but not working or done workers in Needs you', () =
   state.dashboards!.coordinator.attention = attentionItems(state.agents[0], workers)
 
   const html = render(state, ui())
-  assert.match(html, /Needs you<\/div><div class="callout-item">Worker waiting · <span[^>]*>5s<\/span><\/div><\/div>/)
+  assert.match(html, /Needs you<\/div><button type="button" class="callout-item callout-link" data-action="focusTerminal" data-terminal="waiting"[^>]*>Worker waiting · <span[^>]*>5s<\/span><\/button><\/div>/)
   assert.ok(!/Worker working/.test(html), 'working worker must not be listed')
   assert.ok(!/Worker done/.test(html), 'done worker must not be listed')
 })
@@ -396,7 +396,7 @@ test('renders Needs you for a waiting worker without Current work, Workers, or G
   const state = dashboardFixture()
   state.dashboards!.coordinator.attention = attentionItems(state.agents[0], workers)
   const html = render(state, ui())
-  assert.match(html, /Needs you<\/div><div class="callout-item">Worker waiting · <span[^>]*>5s<\/span><\/div><\/div>/)
+  assert.match(html, /Needs you<\/div><button type="button" class="callout-item callout-link" data-action="focusTerminal" data-terminal="w1"[^>]*>Worker waiting · <span[^>]*>5s<\/span><\/button><\/div>/)
   assert.ok(!/<h4>Feature tasks<\/h4>/.test(html), 'empty space must be left when there is no feature document')
   assert.ok(!/Current work/.test(html), 'panel must not render a Current work section')
   assert.ok(!/Workers/.test(html), 'panel must not render a Workers section')
@@ -641,4 +641,38 @@ test('renders Needs you and Feature tasks for a chat row from state.dashboards[k
   assert.match(html, /<h4>Feature tasks<\/h4>/)
   assert.match(html, /Chat feature/)
   assert.match(html, /odd\/tasks\/chat\.md · feat\/chat/)
+})
+
+test('renders clickable focusTerminal buttons only for Needs you items with a terminalId', () => {
+  const single = render(
+    dashboardFixture({
+      attention: [
+        { label: 'This session is blocked', since: started },
+        { label: 'Terminal worker — codex', since: started, terminalId: 'term<"1">' } as never,
+        { label: 'Chat worker — claude', since: started }
+      ]
+    }, 'blocked'),
+    ui()
+  )
+  assert.match(
+    single,
+    /<button type="button" class="callout-item callout-link" data-action="focusTerminal" data-terminal="term&lt;&quot;1&quot;&gt;"[^>]*aria-label="[^"]*worker terminal[^"]*"[^>]*title="[^"]+"[^>]*>Terminal worker — codex · <span[^>]*>2m<\/span><\/button>/i
+  )
+  assert.match(single, /<div class="callout-item">This session is blocked · <span[^>]*>2m<\/span><\/div>/)
+  assert.match(single, /<div class="callout-item">Chat worker — claude · <span[^>]*>2m<\/span><\/div>/)
+
+  const multi = multiSessionState()
+  multi.dashboards!.t1.attention = [
+    { label: 'Session one blocked', since: started },
+    { label: 'Waiting worker — codex', since: started, terminalId: 'term-w1' } as never
+  ]
+  const multiHtml = render(multi, ui())
+  assert.match(
+    multiHtml,
+    /<button type="button" class="callout-item callout-link" data-action="selectSession" data-session="t1">Alpha: Session one blocked · <span[^>]*>2m<\/span><\/button>/
+  )
+  assert.match(
+    multiHtml,
+    /<button type="button" class="callout-item callout-link" data-action="focusTerminal" data-terminal="term-w1"[^>]*aria-label="[^"]*worker terminal[^"]*"[^>]*title="[^"]+"[^>]*>Alpha: Waiting worker — codex · <span[^>]*>2m<\/span><\/button>/i
+  )
 })
