@@ -1356,4 +1356,199 @@ EOF
   expect changed_q_glob
 fi
 
+# Parent-owned odd/tasks/ changes outside the surface are ignored by changed and pin;
+# explicitly listed odd/tasks/ paths and sibling prefixes like odd/tasks_other/ keep normal rules.
+R15="$T/repo15"
+mkdir -p "$R15/src" "$R15/odd/tasks" "$R15/odd/tasks_other"
+git -C "$R15" init -q
+printf 'v1\n' >"$R15/src/allowed.py"
+printf 'task-a-v1\n' >"$R15/odd/tasks/a.md"
+printf 'task-x-v1\n' >"$R15/odd/tasks/x.md"
+printf 'other-v1\n' >"$R15/odd/tasks_other/x.md"
+run_git_id "$R15" add -A
+run_git_id "$R15" commit -m init -q
+BASE15=$(git -C "$R15" rev-parse HEAD)
+
+cat >"$T/r15_spec.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `src/allowed.py`
+EOF
+cat >"$T/r15_listed_spec.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `src/allowed.py`
+- `odd/tasks/x.md`
+EOF
+
+B15=$(cd "$R15" && python3 -I "$CLI" baseline 2>"$T/err")
+printf 'v2\n' >"$R15/src/allowed.py"
+printf 'task-a-v2\n' >"$R15/odd/tasks/a.md"
+printf 'task-b-new\n' >"$R15/odd/tasks/b.md"
+
+(cd "$R15" && python3 -I "$CLI" changed "$B15" "$native_t/r15_spec.md") >"$T/out" 2>"$T/err"
+code_c15=$?
+P15=$(cd "$R15" && python3 -I "$CLI" pin "$B15" "$native_t/r15_spec.md" 2>"$T/err_p15")
+code_p15=$?
+label='unlisted odd/tasks/ parent edits are ignored by changed and excluded from pin candidate'
+odd_tasks_exempt_ok() {
+  [[ "$code_c15" == 0 && "$code_p15" == 0 && -n "$P15" ]] &&
+    [[ "$(tr -d '\r' <"$T/out")" == "src/allowed.py" ]] &&
+    grep -Fq 'odd-flow: note: ignored parent-owned odd/tasks/ changes outside the allowed edit surfaces:' "$T/err" &&
+    grep -Fxq 'odd/tasks/a.md' "$T/err" &&
+    grep -Fxq 'odd/tasks/b.md' "$T/err" &&
+    ! grep -Fq 'odd-flow: outside the allowed edit surfaces:' "$T/err" &&
+    grep -Fq 'odd-flow: note: ignored parent-owned odd/tasks/ changes outside the allowed edit surfaces:' "$T/err_p15" &&
+    grep -Fxq 'odd/tasks/a.md' "$T/err_p15" &&
+    grep -Fxq 'odd/tasks/b.md' "$T/err_p15" &&
+    [[ "$(git -C "$R15" diff --name-only --no-renames "$BASE15" "$P15")" == "src/allowed.py" ]] &&
+    [[ "$(git -C "$R15" show "$P15:odd/tasks/a.md" | tr -d '\r')" == "task-a-v1" ]] &&
+    ! git -C "$R15" ls-tree -r --name-only "$P15" | grep -Fqx 'odd/tasks/b.md'
+}
+expect odd_tasks_exempt_ok
+
+git -C "$R15" checkout -- odd/tasks/a.md
+rm -f "$R15/odd/tasks/b.md"
+printf 'task-x-v2\n' >"$R15/odd/tasks/x.md"
+(cd "$R15" && python3 -I "$CLI" changed "$B15" "$native_t/r15_listed_spec.md") >"$T/out" 2>"$T/err"
+code_c15_l=$?
+P15_L=$(cd "$R15" && python3 -I "$CLI" pin "$B15" "$native_t/r15_listed_spec.md" 2>"$T/err_p15_l")
+code_p15_l=$?
+label='listed odd/tasks/x.md edit is printed by changed and included in pin candidate'
+odd_tasks_listed_ok() {
+  [[ "$code_c15_l" == 0 && "$code_p15_l" == 0 && -n "$P15_L" && ! -s "$T/err" && ! -s "$T/err_p15_l" ]] &&
+    [[ "$(tr -d '\r' <"$T/out")" == $'odd/tasks/x.md\nsrc/allowed.py' ]] &&
+    [[ "$(git -C "$R15" diff --name-only --no-renames "$BASE15" "$P15_L" | LC_ALL=C sort)" == $'odd/tasks/x.md\nsrc/allowed.py' ]]
+}
+expect odd_tasks_listed_ok
+git -C "$R15" checkout -- odd/tasks/x.md
+
+printf 'other-v2\n' >"$R15/odd/tasks_other/x.md"
+(cd "$R15" && python3 -I "$CLI" changed "$B15" "$native_t/r15_spec.md") >"$T/out" 2>"$T/err"
+code=$?
+label='unlisted odd/tasks_other/x.md still fails changed as out of surface'
+odd_tasks_other_reject() {
+  [[ "$code" == 1 ]] &&
+    grep -Fq 'odd-flow: outside the allowed edit surfaces:' "$T/err" &&
+    grep -Fxq 'odd/tasks_other/x.md' "$T/err"
+}
+expect odd_tasks_other_reject
+
+# Parent git add -A inside _snapshot_tree must not trigger submodule core.fsmonitor hooks.
+R16="$T/repo16"
+mkdir -p "$R16"
+git -C "$R16" init -q
+printf 'root\n' >"$R16/main.py"
+run_git_id "$R16" -c protocol.file.allow=always submodule add -q "$SUB_SRC" libs/sub
+run_git_id "$R16" commit -m "add sub" -q
+cat >"$T/r16_fsmon.sh" <<EOF
+#!/bin/sh
+printf 'ran\n' >>"$native_t/r16_fsmon.log"
+exit 1
+EOF
+chmod +x "$T/r16_fsmon.sh"
+git -C "$R16/libs/sub" config core.fsmonitor "$native_t/r16_fsmon.sh"
+printf 'sub-dirty\n' >>"$R16/libs/sub/a.txt"
+cat >"$T/r16_spec.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `main.py`
+EOF
+rm -f "$T/r16_fsmon.log"
+B16=$(cd "$R16" && python3 -I "$CLI" baseline 2>"$T/err_b16")
+code_b16=$?
+printf 'root-v2\n' >"$R16/main.py"
+(cd "$R16" && python3 -I "$CLI" changed "$B16" "$native_t/r16_spec.md") >"$T/out" 2>"$T/err_c16"
+code_c16=$?
+P16=$(cd "$R16" && python3 -I "$CLI" pin "$B16" "$native_t/r16_spec.md" 2>"$T/err_p16")
+code_p16=$?
+label='baseline, changed, and pin do not trigger submodule core.fsmonitor'
+sub_fsmonitor_silent() {
+  [[ "$code_b16" == 0 && "$code_c16" == 0 && "$code_p16" == 0 && -n "$P16" && ! -s "$T/r16_fsmon.log" ]]
+}
+expect sub_fsmonitor_silent
+
+# Non-unmerged write-tree failure on the copied index reports Git stderr without claiming unmerged.
+R17="$T/repo17"
+mkdir -p "$R17"
+git -C "$R17" init -q
+printf 'a\n' >"$R17/a.txt"
+run_git_id "$R17" add a.txt
+run_git_id "$R17" commit -m init -q
+FAKE_OID=$(git -C "$R17" rev-parse HEAD | sed 's/./0/g; s/0$/1/')
+git -C "$R17" update-index --add --info-only --cacheinfo "100644,$FAKE_OID,ghost.txt"
+(cd "$R17" && python3 -I "$CLI" baseline) >"$T/out" 2>"$T/err"
+code=$?
+label='baseline reports Git stderr on non-unmerged write-tree failure without claiming unmerged'
+write_tree_fail_ok() {
+  [[ "$code" == 2 && ! -s "$T/out" ]] &&
+    grep -Eq '^odd-flow: ' "$T/err" &&
+    grep -Fq 'ghost.txt' "$T/err" &&
+    ! grep -Fqi 'unmerged' "$T/err"
+}
+expect write_tree_fail_ok
+
+# Submodule under odd/tasks/ keeps normal out-of-surface and redirect guards.
+R18="$T/repo18"
+mkdir -p "$R18/src"
+git -C "$R18" init -q
+printf 'v1\n' >"$R18/src/allowed.py"
+run_git_id "$R18" -c protocol.file.allow=always submodule add -q "$SUB_SRC" odd/tasks/lib
+run_git_id "$R18" add -A && run_git_id "$R18" commit -m init -q
+B18=$(cd "$R18" && python3 -I "$CLI" baseline 2>"$T/err")
+printf 'sub-v2\n' >"$R18/odd/tasks/lib/a.txt"
+(cd "$R18" && python3 -I "$CLI" changed "$B18" "$native_t/r15_spec.md") >"$T/out" 2>"$T/err"
+code_c18=$?
+(cd "$R18" && python3 -I "$CLI" pin "$B18" "$native_t/r15_spec.md") >"$T/out_p18" 2>"$T/err_p18"
+code_p18=$?
+label='unlisted odd/tasks/lib submodule inner edit fails changed and pin as out of surface'
+odd_tasks_sub_inner_reject() {
+  [[ "$code_c18" == 1 && "$code_p18" == 1 && ! -s "$T/out_p18" && "$(tr -d '\r' <"$T/out")" == "odd/tasks/lib/a.txt" ]] &&
+    grep -Fq 'odd-flow: outside the allowed edit surfaces:' "$T/err" && grep -Fxq 'odd/tasks/lib/a.txt' "$T/err" &&
+    ! grep -Fq 'odd-flow: note: ignored parent-owned odd/tasks/' "$T/err" &&
+    grep -Fq 'odd-flow: outside the allowed edit surfaces:' "$T/err_p18" && grep -Fxq 'odd/tasks/lib/a.txt' "$T/err_p18"
+}
+expect odd_tasks_sub_inner_reject
+
+git -C "$R18/odd/tasks/lib" checkout -- a.txt
+git clone -q "$SUB_SRC" "$T/ext18"
+printf 'gitdir: %s\n' "$native_t/ext18/.git" >"$R18/odd/tasks/lib/.git"
+(cd "$R18" && python3 -I "$CLI" changed "$B18" "$native_t/r15_spec.md") >"$T/out" 2>"$T/err"
+code_c18_r=$?
+(cd "$R18" && python3 -I "$CLI" pin "$B18" "$native_t/r15_spec.md") >"$T/out_p18_r" 2>"$T/err_p18_r"
+code_p18_r=$?
+label='redirected odd/tasks/lib submodule fails changed and pin as out of surface'
+odd_tasks_sub_redirect_reject() {
+  [[ "$code_c18_r" == 1 && "$code_p18_r" == 1 && ! -s "$T/out_p18_r" && "$(tr -d '\r' <"$T/out")" == "odd/tasks/lib" ]] &&
+    grep -Fq 'odd-flow: outside the allowed edit surfaces:' "$T/err" && grep -Fxq 'odd/tasks/lib' "$T/err" &&
+    ! grep -Fq 'odd-flow: note: ignored parent-owned odd/tasks/' "$T/err" &&
+    grep -Fq 'odd-flow: outside the allowed edit surfaces:' "$T/err_p18_r" && grep -Fxq 'odd/tasks/lib' "$T/err_p18_r"
+}
+expect odd_tasks_sub_redirect_reject
+
+# Replacing an unlisted base file odd/tasks/a with a directory holding an allowed child fails.
+R19="$T/repo19"
+mkdir -p "$R19/odd/tasks"
+git -C "$R19" init -q
+printf 'file-v1\n' >"$R19/odd/tasks/a"
+run_git_id "$R19" add -A && run_git_id "$R19" commit -m init -q
+printf '# Role: write\n\n## Allowed edit surfaces\n- `odd/tasks/a/b`\n' >"$T/r19_spec.md"
+B19=$(cd "$R19" && python3 -I "$CLI" baseline 2>"$T/err")
+rm -f "$R19/odd/tasks/a" && mkdir -p "$R19/odd/tasks/a" && printf 'dir-b\n' >"$R19/odd/tasks/a/b"
+(cd "$R19" && python3 -I "$CLI" changed "$B19" "$native_t/r19_spec.md") >"$T/out" 2>"$T/err"
+code_c19=$?
+(cd "$R19" && python3 -I "$CLI" pin "$B19" "$native_t/r19_spec.md") >"$T/out_p19" 2>"$T/err_p19"
+code_p19=$?
+label='replacing unlisted odd/tasks/a file with odd/tasks/a/b directory fails changed and pin'
+odd_tasks_df_reject() {
+  [[ "$code_c19" == 1 && "$code_p19" == 1 && ! -s "$T/out_p19" ]] &&
+    grep -Fq 'odd-flow: outside the allowed edit surfaces:' "$T/err" && grep -Fxq 'odd/tasks/a' "$T/err" &&
+    ! grep -Fq 'odd-flow: note: ignored parent-owned odd/tasks/' "$T/err" &&
+    grep -Fq 'odd-flow: outside the allowed edit surfaces:' "$T/err_p19" && grep -Fxq 'odd/tasks/a' "$T/err_p19"
+}
+expect odd_tasks_df_reject
+
 [ "$fail" -eq 0 ]
