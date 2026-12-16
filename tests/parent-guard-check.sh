@@ -73,6 +73,21 @@ def check(label, actual, expected=None, reason=()):
         print(f"PASS {label}")
 
 
+WORKER_LINE = "You are a dispatched worker. Follow your spec's role rules, not the coordinator rules from session start."
+
+
+def check_worker_line(label, actual):
+    global failed
+    try:
+        assert actual.returncode == 0 and not actual.stderr
+        assert json.loads(actual.stdout)["hookSpecificOutput"]["additionalContext"] == WORKER_LINE
+    except (AssertionError, ValueError, KeyError):
+        failed += 1
+        print(f"FAIL {label}: expected the worker line, got {actual!r}")
+    else:
+        print(f"PASS {label}")
+
+
 def hook(script, payload, **overrides):
     settings = {key: value for key, value in (env | overrides).items() if value is not None}
     return subprocess.run(
@@ -110,7 +125,8 @@ for session, first in (
     ("started", "You are a worker started by Orca, the multi-agent IDE you are running in. Get your task from Orca by running `orca orchestration brief --dispatch ctx_0123456789abcdef`, then follow it."),
     ("../worker", "\n  # rOlE: WrItE\nTask"),
 ):
-    check(f"S3/S4 first prompt for {session} stays silent in organic mode", prompt(session, first))
+    check_worker_line(f"S3/S4 first prompt for {session} gives the worker line in organic mode",
+                      prompt(session, first))
     check(f"S4 recognized worker is exempt: {session}", edit("code", session=session, **full))
 check("S4 a role on a later line does not mark a session", prompt("not-role", "Hello\n# Role: write"))
 check("S4 non-worker remains guarded", edit("code", session="not-role", **full), "deny")
@@ -131,7 +147,11 @@ for session, value, decision in (
     ("main-line-typed", "# odd-flow: main\nImplement it.", "deny"),
     ("main-typed", "Implement it.", "deny"),
 ):
-    check(f"S4 first prompt for {session} stays silent in organic mode", prompt(session, value))
+    if decision is None:
+        check_worker_line(f"S4 first prompt for {session} gives the worker line in organic mode",
+                          prompt(session, value))
+    else:
+        check(f"S4 first prompt for {session} stays silent in organic mode", prompt(session, value))
     check(f"S4 guard decision for {session}", edit("code", session=session, **full), decision)
 check("S5 marked write worker Bash command is allowed without action guard",
       hook("pre-tool-use.py", {
@@ -212,7 +232,10 @@ def marker_check(session, tail, expected=None, *, posix_mode=None, **overrides):
         result = prompt(session, value, **overrides)
     else:
         result = fixture_prompt(posix_fixture, session, value, env | overrides, oct(posix_mode), "current")
-    check(f"S8 {session} prompt stays silent", result)
+    if expected is None:
+        check_worker_line(f"S8 {session} prompt gives the worker line", result)
+    else:
+        check(f"S8 {session} prompt stays silent", result)
     check(f"S8 {session} guard decision", edit("code", session=session, **full), expected)
 
 
@@ -236,7 +259,7 @@ record = issue(token)
 dispatch_prefix = "You are working inside Orca, a multi-agent IDE.\n# Role: write\n\n"
 dispatch = f"{dispatch_prefix}odd-flow-worker: write {token}"
 for session in ("tokened-dispatch", "reused-tokened-dispatch"):
-    check(f"S8 {session} prompt stays silent", prompt(session, dispatch))
+    check_worker_line(f"S8 {session} prompt gives the worker line", prompt(session, dispatch))
     check(f"S8 {session} is an exempt worker", edit("code", session=session, **full))
     if record.exists():
         failed += 1
@@ -256,7 +279,7 @@ check("S17 copied marker leaves the new session guarded",
 
 token = f"{0x300:032x}"
 record = issue(token)
-check("S8 tokened dispatch with a main line prompt stays silent",
+check_worker_line("S8 tokened dispatch with a main line prompt gives the worker line",
       prompt("tokened-main-line", f"{preamble}# odd-flow: main\nodd-flow-worker: write {token}"))
 check("S8 a valid token wins over the main line",
       edit("code", session="tokened-main-line", **full))
@@ -383,7 +406,7 @@ else:
     failed += 1
     print(f"FAIL a tokened write spec passes surface.py check: {surface!r}")
 brief = built.read_text(encoding="utf-8") if built.is_file() else ""
-check("tokened spec wrapped by T3 prompt stays silent", prompt(
+check_worker_line("tokened spec wrapped by T3 prompt gives the worker line", prompt(
     "t3-built-spec",
     '<t3_code_instructions>\nUse the T3 tools.\n</t3_code_instructions>\n<user_request>\n'
     '[T3 Code: the agent in T3 thread "x" sent this message, not the user.]\n\n'
@@ -544,7 +567,7 @@ else:
     failed += 1
     print(f"FAIL S7 internal resolution error witness: expected {[expected_resolve_target]!r}, got {witness_lines!r}")
 
-check("S5 write worker first prompt stays silent in organic mode",
+check_worker_line("S5 write worker first prompt gives the worker line in organic mode",
       prompt("worker-state-check", "# Role: write\nTask"))
 check("S5 write worker is exempt", edit("code", session="worker-state-check", **full))
 actual_data_dirs = {entry.name for entry in data.iterdir()}

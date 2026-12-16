@@ -31,8 +31,8 @@ env = {
 }
 
 
-def set_session_mode():
-    profile_env = dict(env, CODEX_THREAD_ID=session)
+def set_session_mode(thread=session):
+    profile_env = dict(env, CODEX_THREAD_ID=thread)
     del profile_env["CLAUDE_CODE_SESSION_ID"]
     subprocess.run(
         [sys.executable, "-I", str(profile), "session-mode", "full-delegation"],
@@ -95,8 +95,10 @@ class CodexPluginCheck(unittest.TestCase):
             self.assertTrue((root / "scripts" / script).is_file())
 
     def test_session_start_binds_codex_profile(self):
-        set_session_mode()
-        context = self.hook_context("session-start.py", "SessionStart", source="startup")
+        # A separate session: the prompt check marks the shared one as a worker.
+        set_session_mode("codex-plugin-parent")
+        context = self.hook_context("session-start.py", "SessionStart", source="startup",
+                                    session_id="codex-plugin-parent")
         self.assertIn("SessionStart source: startup", context)
         self.assertIn("session key: CODEX_THREAD_ID; agent: codex", context)
         self.assertNotIn("CLAUDE_CODE_SESSION_ID", context)
