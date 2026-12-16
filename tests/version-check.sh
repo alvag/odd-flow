@@ -92,10 +92,11 @@ profile_script = "skills/odd-flow/scripts/profile.py"
 
 
 def semver(value):
-    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:[-+].*)?", value)
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(-[^+]*)?(?:\+.*)?", value)
     if not match:
         sys.exit(f"cannot compare odd-flow version {value!r} as SemVer")
-    return tuple(map(int, match.groups()))
+    # A pre-release sorts before its release.
+    return (*map(int, match.groups()[:3]), match.group(4) is None)
 
 
 try:

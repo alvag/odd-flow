@@ -17,6 +17,7 @@ trap 'rm -rf -- "$scratch"' EXIT
 "$python" -I - "$root" "$scratch" <<'PY'
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -126,11 +127,19 @@ set_odd_flow_version(f"{major}.{minor + 1}.0")
 check("odd-flow bump without a profiles format change", version_check, "skip", history_skip)
 for path, data in originals.items():
     path.write_bytes(data)
-if minor:
-    set_odd_flow_version(f"{major}.{minor - 1}.0")
-    check("odd-flow older than the profiles format pin", version_check, "fail", "older than the pinned")
-    for path, data in originals.items():
-        path.write_bytes(data)
+pinned = re.search(r'PROFILES_FORMAT_PIN = \("(\d+)\.(\d+)\.(\d+)"', (tests / version_check).read_text(encoding="utf-8"))
+pin = list(map(int, pinned.groups()))
+for older in ([pin[0], pin[1], pin[2] - 1], [pin[0], pin[1] - 1, 0], [pin[0] - 1, 0, 0]):
+    if min(older) >= 0:
+        break
+set_odd_flow_version(".".join(map(str, older)))
+check("odd-flow older than the profiles format pin", version_check, "fail", "older than the pinned")
+for path, data in originals.items():
+    path.write_bytes(data)
+set_odd_flow_version(".".join(map(str, pin)) + "-rc.1")
+check("odd-flow pre-release of the pinned version", version_check, "fail", "older than the pinned")
+for path, data in originals.items():
+    path.write_bytes(data)
 
 check("version check outside Git", version_check, "skip", history_skip)
 if git_exe is None:
