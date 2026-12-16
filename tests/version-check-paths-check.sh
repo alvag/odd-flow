@@ -87,7 +87,52 @@ edit_and_check(readme, catalog_link, "(orca-plugin/README.md#install-from-the-gi
 edit_and_check(compatibility, "| tests only |", f"| {marker} |", "obsolete docs marker", marker)
 
 git_exe = shutil.which("git")
-check("version check outside Git", version_check, "skip", "no git history" if git_exe else "git not on PATH")
+history_skip = "no git history" if git_exe else "git not on PATH"
+profile_script = repo / "skills/odd-flow/scripts/profile.py"
+odd_flow_files = [repo / name for name in (
+    ".claude-plugin/plugin.json", ".claude-plugin/marketplace.json", ".codex-plugin/plugin.json",
+    ".antigravity-plugin/plugin.json", "CHANGELOG.md", "docs/compatibility.md")]
+odd_flow_version = json.loads((repo / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))["version"]
+
+
+def set_odd_flow_version(new):
+    for path in odd_flow_files[:4]:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        entry = next(p for p in data["plugins"] if p["name"] == "odd-flow") if "plugins" in data else data
+        entry["version"] = new
+        path.write_text(json.dumps(data), encoding="utf-8")
+    changelog, table = odd_flow_files[4:]
+    changelog.write_text(changelog.read_text(encoding="utf-8") + f"\n## [{new}]\n", encoding="utf-8")
+    table.write_text(table.read_text(encoding="utf-8").replace(
+        f"**Current checkout** {odd_flow_version} |", f"**Current checkout** {new} |"), encoding="utf-8")
+
+
+def with_profiles_change(case, before, after):
+    original = profile_script.read_bytes()
+    assert before.encode("utf-8") in original, before
+    profile_script.write_bytes(original.replace(before.encode("utf-8"), after.encode("utf-8"), 1))
+    check(case, version_check, "fail", "profiles file format changed since odd-flow", "bump the odd-flow version")
+    profile_script.write_bytes(original)
+
+
+with_profiles_change("profiles field added without a bump",
+                     'ROLE_ENTRY_FIELDS = ENTRY_FIELDS + ("fallback",)',
+                     'ROLE_ENTRY_FIELDS = ENTRY_FIELDS + ("fallback", "priority")')
+with_profiles_change("profiles validation tightened without a bump",
+                     "    if not fb:\n", "    if not fb or len(fb) > 2:\n")
+originals = {path: path.read_bytes() for path in odd_flow_files}
+major, minor, _ = map(int, odd_flow_version.split(".")[:3])
+set_odd_flow_version(f"{major}.{minor + 1}.0")
+check("odd-flow bump without a profiles format change", version_check, "skip", history_skip)
+for path, data in originals.items():
+    path.write_bytes(data)
+if minor:
+    set_odd_flow_version(f"{major}.{minor - 1}.0")
+    check("odd-flow older than the profiles format pin", version_check, "fail", "older than the pinned")
+    for path, data in originals.items():
+        path.write_bytes(data)
+
+check("version check outside Git", version_check, "skip", history_skip)
 if git_exe is None:
     print("SKIP version history path checks (git not on PATH)")
     sys.exit(failed)

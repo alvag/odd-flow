@@ -19,8 +19,12 @@ fi
 
 code=0
 result=$("$python" -I - "$root" 2>&1 <<'PY'
+import ast
+import hashlib
 import json
 from pathlib import Path
+import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -80,6 +84,44 @@ rows = [
 if len(rows) != 1 or rows[0][:2] != [f"**Current checkout** {odd_flow}", orca_plugin]:
     sys.exit(f"{compatibility}: expected one current checkout row with odd-flow {odd_flow} "
              f"and ODD Flow Orca plugin {orca_plugin}")
+
+# A stale install at the same version keeps rejecting a newer profiles file, so a format
+# change must ship under a new odd-flow version. Update this pin only together with that bump.
+PROFILES_FORMAT_PIN = ("0.7.0", "07956b2bc9bb7143f7b5c3f31eebead274bf5c783092efe43b6375166723df9f")
+profile_script = "skills/odd-flow/scripts/profile.py"
+
+
+def semver(value):
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:[-+].*)?", value)
+    if not match:
+        sys.exit(f"cannot compare odd-flow version {value!r} as SemVer")
+    return tuple(map(int, match.groups()))
+
+
+try:
+    source = (root / profile_script).read_text(encoding="utf-8")
+    namespace = runpy.run_path(str(root / profile_script))
+    constants = {name: list(namespace[name]) for name in
+                 ("ROLES", "ENTRY_FIELDS", "ROLE_ENTRY_FIELDS", "WORKFLOW_FIELDS", "MODES")}
+    lines = source.splitlines()
+    validators = {
+        node.name: "\n".join(line.rstrip() for line in lines[node.lineno - 1:node.end_lineno])
+        for node in ast.parse(source).body
+        if isinstance(node, ast.FunctionDef) and node.name in ("validate_doc", "validate_fallback")
+    }
+except (OSError, ImportError, ValueError, SyntaxError, KeyError, TypeError) as exc:
+    sys.exit(f"{profile_script}: cannot read the profiles file format ({type(exc).__name__})")
+if len(validators) != 2:
+    sys.exit(f"{profile_script}: cannot find validate_doc and validate_fallback")
+fingerprint = hashlib.sha256(json.dumps(
+    {"constants": constants, "validators": validators}, sort_keys=True).encode("utf-8")).hexdigest()
+pinned_version, pinned_fingerprint = PROFILES_FORMAT_PIN
+if fingerprint != pinned_fingerprint:
+    sys.exit(f"{profile_script}: profiles file format changed since odd-flow {pinned_version}; "
+             f"bump the odd-flow version, then set PROFILES_FORMAT_PIN in tests/version-check.sh "
+             f"to that version and {fingerprint}")
+if semver(odd_flow) < semver(pinned_version):
+    sys.exit(f"PROFILES_FORMAT_PIN: odd-flow {odd_flow} is older than the pinned {pinned_version}")
 
 catalog_path = "orca-catalog.json"
 try:
