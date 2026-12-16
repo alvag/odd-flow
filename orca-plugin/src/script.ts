@@ -1,4 +1,4 @@
-import { lstat, readFile, readdir, stat } from 'node:fs/promises'
+import { lstat, readFile, readdir, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import type { Script } from './protocol'
 
@@ -56,7 +56,11 @@ export async function isFile(path: string): Promise<boolean> {
   return (await stat(path).catch(() => null))?.isFile() ?? false
 }
 
-export async function resolveScript(home: string, configured: unknown): Promise<Script> {
+export async function resolveScript(
+  home: string,
+  configured: unknown,
+  env: Record<string, string | undefined> = process.env
+): Promise<Script> {
   if (configured !== undefined && typeof configured !== 'string') {
     return { error: 'The profileScript setting must be a string.' }
   }
@@ -68,11 +72,18 @@ export async function resolveScript(home: string, configured: unknown): Promise<
   }
 
   const candidates: { script: Script & { path: string }; version: Version | null; mtimeMs: number }[] = []
-  for (const [cache, source] of [
-    ['.claude/plugins/cache/odd-flow/odd-flow', 'Claude cache'],
-    ['.codex/plugins/cache/odd-flow/odd-flow', 'Codex cache']
-  ]) {
-    const root = join(home, cache)
+  for (const [envDir, defaultDir, source] of [
+    [env.CLAUDE_CONFIG_DIR, join(home, '.claude'), 'Claude cache'],
+    [env.CODEX_HOME, join(home, '.codex'), 'Codex cache']
+  ] as const) {
+    let configDir = envDir || defaultDir
+    // Resolve symlinks before path.join collapses any '..' segment lexically.
+    if (envDir && envDir.split(/[\\/]/).includes('..')) {
+      const resolved = await realpath(envDir).catch(() => null)
+      if (!resolved) continue
+      configDir = resolved
+    }
+    const root = join(configDir, 'plugins/cache/odd-flow/odd-flow')
     const latest = await newestVersion(root)
     if (!latest) continue
     const path = join(root, latest, SCRIPT)

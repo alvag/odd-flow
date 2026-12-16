@@ -299,9 +299,13 @@ Both settings are optional.
 - **`profileScript`**: Leave blank to find `skills/odd-flow/scripts/profile.py`
   in this order:
   1. The newest semantic-version directory in the Claude Code cache
-     (`~/.claude/plugins/cache/odd-flow/odd-flow`).
+     (`CLAUDE_CONFIG_DIR/plugins/cache/odd-flow/odd-flow`, or
+     `~/.claude/plugins/cache/odd-flow/odd-flow` when `CLAUDE_CONFIG_DIR` is
+     unset or empty).
   2. The newest semantic-version directory in the Codex cache
-     (`~/.codex/plugins/cache/odd-flow/odd-flow`).
+     (`CODEX_HOME/plugins/cache/odd-flow/odd-flow`, or
+     `~/.codex/plugins/cache/odd-flow/odd-flow` when `CODEX_HOME` is unset or
+     empty).
   3. The Antigravity installation (`~/.gemini/config/plugins/odd-flow`).
 
   The plugin picks the newest version across these locations. Within each
@@ -510,7 +514,11 @@ panel lists the coordinator's workers under **Needs you**.
 - For a worker-check error, inspect the panel error or status tooltip.
   The worker looks for `orca` at an absolute file path in `ORCA_CLI_COMMAND`,
   on `PATH`, then at
-  `/Applications/Orca.app/Contents/Resources/bin/orca`. It runs the read-only
+  `/Applications/Orca.app/Contents/Resources/bin/orca` (on Windows,
+  `ORCA_CLI_COMMAND` and `PATH` entries must be fully qualified with a drive
+  letter and separator or UNC prefix, `.cmd`/`.bat` paths in `ORCA_CLI_COMMAND`
+  resolve to a sibling `orca.exe`, and candidates whose real path ends in
+  `.cmd` or `.bat` are skipped). It runs the read-only
   `orca orchestration worker-list --environment local --json` (and, on cache
   miss for relevant dispatches, `worker-show --environment local --dispatch <id> --json`
   and `task-list --environment local --run <runId> --json --full`). Missing,

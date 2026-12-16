@@ -1,6 +1,6 @@
-import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join, sep } from 'node:path'
+import { dirname, join, sep, win32 } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
@@ -9,6 +9,7 @@ import { assert, hostError, mockHost, mountWorker, type MockHostOptions } from '
 import type { OrcaWorkerApi } from 'orca/worker'
 import * as main from './worker'
 import type { Agent, State } from './protocol'
+import { isFile } from './script'
 
 const keys = {
   CLAUDE_CODE_SESSION_ID: 'parent-claude',
@@ -472,6 +473,137 @@ test('resolves an absolute configured file, then orca.exe on PATH, then the bund
   }
 })
 
+test('on win32 rejects drive-relative paths in ORCA_CLI_COMMAND and PATH and accepts UNC prefixes', async () => {
+  const files = new Set([
+    'D:\\repo\\orca.exe',
+    'C:\\repo\\orca.exe',
+    'C:\\real\\orca.exe',
+    '\\\\server\\share\\orca.exe',
+    '\\\\server\\share\\bin\\orca.exe',
+    '//server/share/orca.exe',
+    'C:\\bundled\\orca.exe'
+  ])
+  const realPaths = new Map<string, string>([...files].map((p) => [p, p]))
+  const options = {
+    platform: 'win32' as const,
+    isFile: async (path: string) => files.has(path),
+    realpath: async (path: string) => {
+      const target = realPaths.get(path)
+      if (!target) throw new Error(`ENOENT: ${path}`)
+      return target
+    }
+  }
+  const bundled = 'C:\\bundled\\orca.exe'
+
+  assert.equal(
+    await main.resolveOrcaExecutable({ ORCA_CLI_COMMAND: '\\repo\\orca.exe', Path: '\\repo;C:\\real' }, bundled, options),
+    'C:\\real\\orca.exe'
+  )
+  assert.equal(
+    await main.resolveOrcaExecutable({ ORCA_CLI_COMMAND: 'C:repo\\orca.exe', Path: 'C:repo;C:\\real' }, bundled, options),
+    'C:\\real\\orca.exe'
+  )
+  assert.equal(
+    await main.resolveOrcaExecutable({ Path: '\\repo;C:repo;/repo' }, bundled, options),
+    bundled
+  )
+  assert.equal(
+    await main.resolveOrcaExecutable({ ORCA_CLI_COMMAND: '\\\\server\\share\\orca.exe', Path: 'C:\\real' }, bundled, options),
+    '\\\\server\\share\\orca.exe'
+  )
+  assert.equal(
+    await main.resolveOrcaExecutable({ ORCA_CLI_COMMAND: '//server/share/orca.exe', Path: 'C:\\real' }, bundled, options),
+    '//server/share/orca.exe'
+  )
+  assert.equal(
+    await main.resolveOrcaExecutable({ Path: '\\repo;\\\\server\\share;C:\\real' }, bundled, options),
+    '\\\\server\\share\\orca.exe'
+  )
+  assert.equal(
+    await main.resolveOrcaExecutable({ Path: '//server/share/bin;C:\\real' }, bundled, options),
+    '\\\\server\\share\\bin\\orca.exe'
+  )
+})
+
+test('on win32 never returns a drive-relative ORCA_CLI_COMMAND or PATH candidate, even when it exists', async () => {
+  const seen: string[] = []
+  const options = {
+    platform: 'win32' as const,
+    isFile: async (path: string) => { seen.push(path); return true },
+    realpath: async (path: string) => path
+  }
+  assert.equal(
+    await main.resolveOrcaExecutable({ ORCA_CLI_COMMAND: '\\repo\\orca.exe', Path: '\\repo;C:repo;C:\\real' }, 'C:\\b\\orca.exe', options),
+    'C:\\real\\orca.exe'
+  )
+  assert.deepEqual(seen, ['C:\\real\\orca.exe'])
+})
+
+test('on win32 rejects symlinked orca.exe targeting .cmd or .bat while keeping configured .cmd sibling lookup', async (t) => {
+  const dir = await temp(t)
+  const shimDir = join(dir, 'shim')
+  const batDir = join(dir, 'bat')
+  const cmdSiblingDir = join(dir, 'cmd-sibling')
+  const cmdSymlinkSiblingDir = join(dir, 'cmd-symlink-sibling')
+  const realDir = join(dir, 'real')
+  await mkdir(shimDir)
+  await mkdir(batDir)
+  await mkdir(cmdSiblingDir)
+  await mkdir(cmdSymlinkSiblingDir)
+  await mkdir(realDir)
+
+  const cmdTarget = await scriptAt(join(shimDir, 'orca.cmd'))
+  const batTarget = await scriptAt(join(batDir, 'orca.BAT'))
+  await scriptAt(join(cmdSiblingDir, 'orca.cmd'))
+  await scriptAt(join(cmdSiblingDir, 'orca.exe'))
+  const symlinkSiblingTarget = await scriptAt(join(cmdSymlinkSiblingDir, 'orca.cmd'))
+  await scriptAt(join(realDir, 'orca.exe'))
+
+  try {
+    await symlink(cmdTarget, join(shimDir, 'orca.exe'))
+    await symlink(batTarget, join(batDir, 'orca.exe'))
+    await symlink(symlinkSiblingTarget, join(cmdSymlinkSiblingDir, 'orca.exe'))
+  } catch (error) {
+    if (error && typeof error === 'object' && 'code' in error && (error.code === 'EPERM' || error.code === 'EACCES')) {
+      t.skip(`OS refused symlink creation (${error.code})`)
+      return
+    }
+    throw error
+  }
+
+  const winRoot = 'C:\\winroot'
+  const toLocal = (winPath: string) => {
+    if (/^C:\\winroot(?:$|[\\/])/i.test(winPath)) {
+      const rest = winPath.slice(winRoot.length).replace(/^[\\/]+/, '')
+      return rest ? join(dir, ...rest.split(/[\\/]/)) : dir
+    }
+    return winPath
+  }
+  const options = {
+    platform: 'win32' as const,
+    isFile: (path: string) => isFile(toLocal(path)),
+    realpath: (path: string) => realpath(toLocal(path))
+  }
+  const bundled = 'C:\\winroot\\missing.exe'
+
+  assert.equal(
+    await main.resolveOrcaExecutable({ ORCA_CLI_COMMAND: 'C:\\winroot\\shim\\orca.exe', Path: 'C:\\winroot\\real' }, bundled, options),
+    'C:\\winroot\\real\\orca.exe'
+  )
+  assert.equal(
+    await main.resolveOrcaExecutable({ Path: 'C:\\winroot\\shim;C:\\winroot\\bat;C:\\winroot\\real' }, bundled, options),
+    'C:\\winroot\\real\\orca.exe'
+  )
+  assert.equal(
+    await main.resolveOrcaExecutable({ ORCA_CLI_COMMAND: 'C:\\winroot\\cmd-sibling\\orca.cmd', Path: 'C:\\winroot\\real' }, bundled, options),
+    'C:\\winroot\\cmd-sibling\\orca.exe'
+  )
+  assert.equal(
+    await main.resolveOrcaExecutable({ ORCA_CLI_COMMAND: 'C:\\winroot\\cmd-symlink-sibling\\orca.cmd', Path: 'C:\\winroot\\real' }, bundled, options),
+    'C:\\winroot\\real\\orca.exe'
+  )
+})
+
 test('executes the Orca file directly and passes the dispatch list argv unchanged', async (t) => {
   const home = await temp(t)
   const executable = join(home, 'orca literal; $(printf marker).exe')
@@ -649,6 +781,31 @@ test('treats Antigravity without a valid manifest version as the last choice', a
     assert.deepEqual(await resolved(home), { path: paths.claude, source: 'Claude cache' })
     await rm(join(home, '.claude'), { recursive: true })
     assert.deepEqual(await resolved(home), { path: paths.gemini, source: 'Gemini config' })
+  }
+})
+
+test('passes worker env to resolveScript for CLAUDE_CONFIG_DIR and CODEX_HOME', async (t) => {
+  const home = await temp(t)
+  const cfg = join(home, 'custom-claude')
+  const codexHome = join(home, 'custom-codex')
+  const claudeScript = await scriptAt(join(cfg, 'plugins/cache/odd-flow/odd-flow/0.5.0', SCRIPT_SUFFIX))
+  await scriptAt(join(home, '.claude/plugins/cache/odd-flow/odd-flow/0.9.0', SCRIPT_SUFFIX))
+
+  const claudeWorker = await fixture({ profileScript: '' }, [], { home, env: { ...env, CLAUDE_CONFIG_DIR: cfg } })
+  try {
+    assert.deepEqual((await claudeWorker.request('state')).script, { path: claudeScript, source: 'Claude cache' })
+  } finally {
+    await claudeWorker.deactivate()
+  }
+
+  await rm(join(home, '.claude'), { recursive: true, force: true })
+  const codexScript = await scriptAt(join(codexHome, 'plugins/cache/odd-flow/odd-flow/0.6.0', SCRIPT_SUFFIX))
+  await scriptAt(join(home, '.codex/plugins/cache/odd-flow/odd-flow/0.9.0', SCRIPT_SUFFIX))
+  const codexWorker = await fixture({ profileScript: '' }, [], { home, env: { ...env, CLAUDE_CONFIG_DIR: '', CODEX_HOME: codexHome } })
+  try {
+    assert.deepEqual((await codexWorker.request('state')).script, { path: codexScript, source: 'Codex cache' })
+  } finally {
+    await codexWorker.deactivate()
   }
 })
 
