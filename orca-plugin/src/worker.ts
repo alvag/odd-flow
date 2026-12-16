@@ -68,8 +68,8 @@ type CachedDispatch = {
   attention: string[] | undefined
 }
 type ResolvedTask = { status: 'resolved'; isMain: boolean; title: string }
-type TaskClassification = ResolvedTask | { status: 'missing' }
 type LookupFailure = { status: 'permanent_failed' } | { status: 'transient_failed'; attempts: number; nextRetryAt: number }
+type TaskClassification = ResolvedTask | LookupFailure
 type DispatchRunRecord = { status: 'resolved'; runId: string } | LookupFailure
 type StatusSnapshot = { snapshot: State; activeDispatches?: StatusDispatch[] }
 type MutationOutcome = MutationResult | { openPanel: true }
@@ -697,14 +697,21 @@ export function createWorker({
           return
         }
         runLookupCache.delete(runId)
+        const seenIds = new Set<string>()
         for (const row of page.rows) {
           if (typeof row?.id !== 'string' || !row.id.trim()) continue
-          taskCache.set(row.id.trim(), typeof row.spec === 'string'
-            ? { status: 'resolved', isMain: isMainSessionSpec(row.spec), title: taskTitle(row, row.spec) }
-            : { status: 'missing' })
+          const id = row.id.trim()
+          seenIds.add(id)
+          if (typeof row.spec === 'string') {
+            taskCache.set(id, { status: 'resolved', isMain: isMainSessionSpec(row.spec), title: taskTitle(row, row.spec) })
+          } else if (taskCache.get(id)?.status !== 'resolved' && (!taskCache.has(id) || initialTaskIds.has(id))) {
+            recordTransientFailure(taskCache, id)
+          }
         }
         for (const requestedId of initialTaskIds) {
-          if (!taskCache.has(requestedId)) taskCache.set(requestedId, { status: 'missing' })
+          if (!seenIds.has(requestedId) && taskCache.get(requestedId)?.status !== 'resolved') {
+            recordTransientFailure(taskCache, requestedId)
+          }
         }
       })
     }
@@ -738,7 +745,7 @@ export function createWorker({
       const now = Date.now()
       const needShow = new Set<string>()
       for (const dispatch of relevant) {
-        if (!dispatch.taskId || taskCache.has(dispatch.taskId) || !isValidOrcaId(dispatch.dispatchId)) continue
+        if (!dispatch.taskId || !canAttemptLookup(taskCache.get(dispatch.taskId), now) || !isValidOrcaId(dispatch.dispatchId)) continue
         if (inFlightShows.has(dispatch.dispatchId) || canAttemptLookup(dispatchRunCache.get(dispatch.dispatchId), now)) {
           needShow.add(dispatch.dispatchId)
         }
@@ -760,7 +767,7 @@ export function createWorker({
       const afterShowNow = Date.now()
       const needTasksByRun = new Map<string, Set<string>>()
       for (const dispatch of relevant) {
-        if (!dispatch.taskId || taskCache.has(dispatch.taskId)) continue
+        if (!dispatch.taskId || !canAttemptLookup(taskCache.get(dispatch.taskId), afterShowNow)) continue
         const runEntry = dispatchRunCache.get(dispatch.dispatchId)
         if (runEntry?.status !== 'resolved') continue
         const { runId } = runEntry
@@ -838,12 +845,23 @@ export function createWorker({
           cursors.add(cursor)
           args = [...RUN_LIST, '--cursor', cursor]
         }
+        const activeKnownRuns = new Set<string>()
+        for (const dispatch of cachedDispatches.values()) {
+          if (dispatch.state == null || !isActiveDispatch(dispatch.state)) continue
+          const entry = dispatchRunCache.get(dispatch.dispatchId)
+          if (entry?.status === 'resolved') activeKnownRuns.add(entry.runId)
+        }
         const selected = new Set<string>()
         const owned = [...new Map(listed.filter(({ coordinator_handle }) =>
           coordinator_handle != null && coordinatorIds.has(coordinator_handle)).map((row) => [row.id, row])).values()]
           .sort((a, b) => (parseOrcaTime(b.created_at) ?? -Infinity) - (parseOrcaTime(a.created_at) ?? -Infinity))
         for (const coordinator of coordinatorIds) {
           for (const row of owned.filter((run) => run.coordinator_handle === coordinator).slice(0, DASHBOARD_RUN_LIMIT)) {
+            selected.add(row.id)
+          }
+        }
+        for (const row of owned) {
+          if (runCache.get(row.id)?.dispatches.some(({ state }) => isActiveDispatch(state)) || activeKnownRuns.has(row.id)) {
             selected.add(row.id)
           }
         }

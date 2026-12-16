@@ -416,9 +416,10 @@ chat stays hidden if its lookup fails, its dispatch is no longer active while
 Windows terminals for agents other than Codex, the panel
 reads `task.spec` directly and can still show a `# odd-flow: main` terminal
 session even though the odd-flow prompt hook sees only a pointer prompt and
-treats the session as a worker. Lookups are cached in memory (with permanent
-negatives never retried and transient errors retried up to a small cap with
-backoff). If the `worker-list` check fails, the panel shows the error and
+treats the session as a worker. Lookups are cached in memory (resolved
+classifications and permanent negative errors such as missing runs or
+dispatches are never retried, while missing or non-string-spec tasks and
+transient lookup errors are retried up to a small cap with backoff). If the `worker-list` check fails, the panel shows the error and
 leaves only the title lines; the worker blocks profile reads and binding
 changes rather than guessing.
 
@@ -550,9 +551,13 @@ typechecking.
 
 The worker invokes Orca and Python directly with argument arrays, without
 a shell. The dispatch page cache, per-dispatch `runId` cache (`worker-show`),
-and permanent per-task classification cache (`task-list --full`) live in the
-worker process; concurrent lookups are deduplicated, and transient lookup
-failures use bounded backoff retries. A cold scan reads
+and per-task classification cache (`task-list --full`, permanent once resolved)
+live in the worker process; concurrent lookups are deduplicated, permanent
+negative lookup errors (`run_not_found`, `dispatch_not_found`, or a missing
+`runId`) are not retried, and transient lookup failures plus missing or
+non-string-spec tasks use bounded backoff retries. Older dashboard runs beyond
+the recent-run cap are also refreshed while cached as unsettled or when a
+resolved active dispatch points to them. A cold scan reads
 all pages; later scans start at the newest page and stop after processing a
 page with a known dispatch ID. Each page has up to five seconds, with a
 60-second cap per scan. Failed scans do not advance the cache; restarting

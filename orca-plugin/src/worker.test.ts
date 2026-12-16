@@ -3270,11 +3270,10 @@ test('fails closed on permanent and transient lookup failures, respects backoff 
   let now = 1_000_000
   t.mock.method(Date, 'now', () => now)
 
-  // Permanent negatives: run_not_found/dispatch_not_found on worker-show, missing runId, task absent from valid task-list, run_not_found on task-list.
+  // Permanent negatives: run_not_found/dispatch_not_found on worker-show, missing runId, run_not_found on task-list.
   const permAgents: (Agent & { stateStartedAt: number })[] = [
     { terminalId: 't-show-not-found', title: 'A', agent: 'claude', sessionId: 's-1', state: 'waiting', stateStartedAt: 0 },
     { terminalId: 't-missing-run', title: 'B', agent: 'claude', sessionId: 's-2', state: 'waiting', stateStartedAt: 0 },
-    { terminalId: 't-absent-task', title: 'C', agent: 'claude', sessionId: 's-3', state: 'waiting', stateStartedAt: 0 },
     { terminalId: 't-list-not-found', title: 'D', agent: 'claude', sessionId: 's-4', state: 'waiting', stateStartedAt: 0 },
     { terminalId: 't-dispatch-not-found', title: 'E', agent: 'claude', sessionId: 's-5', state: 'waiting', stateStartedAt: 0 }
   ]
@@ -3284,7 +3283,6 @@ test('fails closed on permanent and transient lookup failures, respects backoff 
       showError: Object.assign(new Error('not found'), { stdout: JSON.stringify({ ok: false, error: { code: 'run_not_found' } }) })
     },
     { dispatchId: 'd-no-run', taskId: 'task-2', terminal: 't-missing-run', showError: cliOk({ dispatchId: 'd-no-run', runId: null }) },
-    { dispatchId: 'd-absent', taskId: 'task-absent', runId: 'r-valid', terminal: 't-absent-task' },
     {
       dispatchId: 'd-list-nf', taskId: 'task-4', runId: 'r-nf', terminal: 't-list-not-found',
       taskListError: Object.assign(new Error('not found'), { stdout: JSON.stringify({ ok: false, error: { code: 'run_not_found' } }) })
@@ -3300,7 +3298,7 @@ test('fails closed on permanent and transient lookup failures, respects backoff 
   })
   try {
     const first = await permFixture.worker.request('state')
-    assert.deepEqual(first.agents.map((row) => row.isWorker), [true, true, true, true, true])
+    assert.deepEqual(first.agents.map((row) => row.isWorker), [true, true, true, true])
     for (const row of permAgents) {
       assert.match((await permFixture.worker.request('clear', { agent: 'claude', sessionId: row.sessionId! })).error ?? '', /worker/i)
     }
@@ -3694,11 +3692,12 @@ test('hides a chat whose active dispatch lookup fails while keeping a resolved c
   }
 })
 
-test('caches task-list rows with missing or non-string spec as unresolved without retrying', async (t) => {
+test('retries absent tasks and non-string-spec rows with bounded backoff while failing closed', async (t) => {
   let now = 1_000_000
   t.mock.method(Date, 'now', () => now)
 
   const agents: (Agent & { stateStartedAt: number })[] = [
+    { terminalId: 't-absent', title: 'Absent', agent: 'claude', sessionId: 's-absent', state: 'waiting', stateStartedAt: 0 },
     { terminalId: 't-omitted', title: 'Omitted', agent: 'claude', sessionId: 's-omitted', state: 'waiting', stateStartedAt: 0 },
     { terminalId: 't-null', title: 'Null', agent: 'claude', sessionId: 's-null', state: 'waiting', stateStartedAt: 0 },
     { terminalId: 't-num', title: 'Num', agent: 'claude', sessionId: 's-num', state: 'waiting', stateStartedAt: 0 },
@@ -3706,6 +3705,7 @@ test('caches task-list rows with missing or non-string spec as unresolved withou
     { terminalId: null, title: null, agent: 'codex', sessionId: 's-chat-null', state: 'waiting', stateStartedAt: 0, task: { title: 'Chat null' } }
   ]
   const dispatches: FakeDispatchRecord[] = [
+    { dispatchId: 'd-absent', taskId: 'task-absent', runId: 'r-spec', terminal: 't-absent', state: 'running' },
     { dispatchId: 'd-omitted', taskId: 'task-omitted', runId: 'r-spec', terminal: 't-omitted', state: 'running' },
     { dispatchId: 'd-null', taskId: 'task-null', runId: 'r-spec', terminal: 't-null', state: 'running' },
     { dispatchId: 'd-num', taskId: 'task-num', runId: 'r-spec', terminal: 't-num', state: 'running' },
@@ -3726,9 +3726,11 @@ test('caches task-list rows with missing or non-string spec as unresolved withou
     run: async (argv, childEnv) => { pythonCommands.push(argv[2]); return fakeRun(argv, childEnv) }
   })
   try {
+    // Attempt 1 at t=1_000_000
     const state = await fixture.worker.request('state')
-    assert.deepEqual(state.agents.map((row) => row.isWorker), [true, true, true, true, true])
-    assert.deepEqual(state.agents.map((row) => row.odd), [null, null, null, null, null])
+    assert.deepEqual(state.agents.map((row) => row.isWorker), [true, true, true, true, true, true])
+    assert.deepEqual(state.agents.map((row) => row.odd), [null, null, null, null, null, null])
+    assert.equal(calls.filter((argv) => argv[1] === 'task-list').length, 1)
 
     pythonCommands.length = 0
     for (const row of agents) {
@@ -3739,8 +3741,37 @@ test('caches task-list rows with missing or non-string spec as unresolved withou
     }
     assert.deepEqual(pythonCommands, [])
 
+    // Within 30s backoff: no task-list retry.
     calls.length = 0
-    now += 120_000
+    now += 15_000
+    await fixture.tick()
+    assert.deepEqual(calls, [workerListArgv])
+
+    // Attempt 2 at +30s: still unresolved, still fails closed.
+    calls.length = 0
+    now += 15_000
+    await fixture.tick()
+    assert.equal(calls.filter((argv) => argv[1] === 'task-list').length, 1)
+    assert.equal(calls.filter((argv) => argv[1] === 'worker-show').length, 0)
+
+    // Within 60s backoff after attempt 2: no task-list retry.
+    calls.length = 0
+    now += 30_000
+    await fixture.tick()
+    assert.deepEqual(calls, [workerListArgv])
+
+    // Attempt 3 at +60s: still unresolved -> reaches max 3 attempts.
+    calls.length = 0
+    now += 30_000
+    await fixture.tick()
+    assert.equal(calls.filter((argv) => argv[1] === 'task-list').length, 1)
+
+    const stillWorker = await fixture.worker.request('state')
+    assert.deepEqual(stillWorker.agents.map((row) => row.isWorker), [true, true, true, true, true, true])
+
+    // Never retries task-list after the third attempt.
+    calls.length = 0
+    now += 600_000
     await fixture.tick()
     assert.deepEqual(calls, [workerListArgv])
   } finally {
@@ -4122,5 +4153,235 @@ test('keeps reused terminals hidden in both dispatch orders', async () => {
     assert.deepEqual(pythonCommands, [])
   } finally {
     await fixture.worker.deactivate()
+  }
+})
+
+test('flips a missing or non-string-spec task to a main session after backoff without restarting the worker', async (t) => {
+  let now = 2_000_000
+  t.mock.method(Date, 'now', () => now)
+
+  const agents: (Agent & { stateStartedAt: number })[] = [
+    { terminalId: 'term-absent', title: 'Absent main', agent: 'claude', sessionId: 'sid-absent', state: 'waiting', stateStartedAt: 0 },
+    { terminalId: 'term-null-spec', title: 'Null spec main', agent: 'codex', sessionId: 'sid-null-spec', state: 'waiting', stateStartedAt: 0 }
+  ]
+  const dispatches: FakeDispatchRecord[] = [
+    { dispatchId: 'd-absent', taskId: 'task-absent', runId: 'r-recover', terminal: 'term-absent', state: 'running' },
+    { dispatchId: 'd-null-spec', taskId: 'task-null-spec', runId: 'r-recover', terminal: 'term-null-spec', state: 'running' }
+  ]
+  let tasks: FakeTaskRecord[] = [
+    { id: 'task-null-spec', runId: 'r-recover', task_title: 'Null spec main', spec: null }
+  ]
+  const calls: string[][] = []
+  const fixture = await controlsFixture(() => agents, {
+    runExecutable: createDispatchClassifierCli(() => dispatches, () => tasks, calls)
+  })
+  try {
+    const initial = await fixture.worker.request('state')
+    assert.deepEqual(initial.agents.map((row) => row.isWorker), [true, true])
+
+    tasks = [
+      { id: 'task-absent', runId: 'r-recover', task_title: 'Absent main', spec: '# odd-flow: main\nMain 1' },
+      { id: 'task-null-spec', runId: 'r-recover', task_title: 'Null spec main', spec: '# odd-flow: main\nMain 2' }
+    ]
+
+    // Within 30s backoff they stay classified as workers.
+    now += 15_000
+    const beforeBackoff = await fixture.worker.request('state')
+    assert.deepEqual(beforeBackoff.agents.map((row) => row.isWorker), [true, true])
+
+    // After 30s backoff task-list refreshes and flips both rows to sessions.
+    now += 15_000
+    const recovered = await fixture.worker.request('state')
+    assert.deepEqual(recovered.agents.map((row) => row.isWorker), [undefined, undefined])
+    assert.deepEqual(recovered.agents.map((row) => row.odd), [show, show])
+    assert.ok((await fixture.worker.request('clear', { agent: 'claude', sessionId: 'sid-absent' })).state)
+    assert.ok((await fixture.worker.request('clear', { agent: 'codex', sessionId: 'sid-null-spec' })).state)
+
+    // Once resolved, later refreshes do not re-query task-list for those tasks.
+    calls.length = 0
+    now += 120_000
+    await fixture.tick()
+    assert.deepEqual(calls, [workerListArgv])
+  } finally {
+    await fixture.worker.deactivate()
+  }
+})
+
+test('refreshes an older cached active run beyond the cap until settled, then stops refreshing it', async (t) => {
+  const root = await temp(t)
+  const ownedDoc = await scriptAt(join(root, 'odd/tasks/owned.md'))
+  await writeFile(ownedDoc, '# Owned\n\nBranch: `feature/dashboard`\n\n## Tasks\n| ID | Work | Status |\n| --- | --- | --- |\n| T1 | Old work | done |\n')
+  const branchDoc = await scriptAt(join(root, 'odd/tasks/branch.md'))
+  await writeFile(branchDoc, '# Branch\n\nBranch: `feature/dashboard`\n\n## Tasks\n| ID | Work | Status |\n| --- | --- | --- |\n| T1 | Branch work | pending |\n')
+
+  const nowMs = Date.now()
+  const oldTime = new Date(nowMs - 13 * 60 * 60 * 1000).toISOString()
+  const recentBase = nowMs - 2 * 60 * 60 * 1000
+  const runs = Array.from({ length: 10 }, (_, index) => ({
+    id: `run_${index}`,
+    objective: `Run ${index}`,
+    coordinator_handle: 'codex',
+    created_at: index === 0 ? oldTime : new Date(recentBase + index * 60_000).toISOString()
+  }))
+
+  let includeExtraRuns = false
+  let olderSettled = false
+  const calls: string[][] = []
+  const worker = await fixture({ profileScript: currentScript }, [agent('codex')], {
+    runExecutable: async (executable, argv) => {
+      calls.push([...argv])
+      if (executable === 'git') return { stdout: 'feature/dashboard\n', stderr: '' }
+      if (argv[1] === 'worker-list' && !argv.includes('--run')) return cliOk({ workers: [] })
+      if (argv[1] === 'run-list') {
+        const extra = includeExtraRuns
+          ? [
+              { id: 'run_10', objective: 'New 10', coordinator_handle: 'codex', created_at: new Date(recentBase + 20 * 60_000).toISOString() },
+              { id: 'run_11', objective: 'New 11', coordinator_handle: 'codex', created_at: new Date(recentBase + 21 * 60_000).toISOString() }
+            ]
+          : []
+        return cliOk({ runs: [...extra, ...runs], nextCursor: null })
+      }
+      const run = argv[argv.indexOf('--run') + 1]
+      if (argv[1] === 'task-list') {
+        const isOld = run === 'run_0'
+        return cliOk({
+          runId: run,
+          tasks: [{
+            id: `task_${run}`, parent_id: null, created_by_terminal_handle: 'codex',
+            task_title: `Task ${run}`, display_name: `Task ${run}`,
+            spec: isOld ? 'Spec: odd/tasks/owned.md' : taskSpecMarker,
+            status: 'completed', created_at: oldTime, completed_at: oldTime, run_id: run, result: null
+          }]
+        })
+      }
+      const oldActive = run === 'run_0' && !olderSettled
+      return cliOk({
+        workers: [{
+          dispatchId: `ctx_${run}`, taskId: `task_${run}`,
+          state: oldActive ? 'running' : 'succeeded',
+          liveness: 'unverifiable',
+          terminal: `t_${run}`, terminalState: 'retained', workspace: `ws::${root}`, host: 'local',
+          attention: [oldActive ? 'input' : 'unverifiable']
+        }],
+        scope: { run, source: 'flag' }
+      })
+    }
+  }, {
+    'agents.list': { agents: [agent('codex')] },
+    'workspace.readContext': { workspaceId: 'focus', branch: 'feature/dashboard', displayName: 'Dashboard', terminals: [{ id: 'codex' }] },
+    'workspace.list': {
+      workspaces: [{ id: 'focus', kind: 'worktree', name: 'Dashboard', path: root, branch: 'feature/dashboard', hostId: 'local' }],
+      truncated: false
+    }
+  })
+  try {
+    const first = await worker.request('state')
+    assert.deepEqual(first.dashboards?.codex.attention.map(({ label }) => label), ['Task run_0'])
+    assert.equal(first.dashboards?.codex.feature?.path, 'odd/tasks/owned.md')
+
+    // Push run_0 past the 10-run cap and settle its dispatch.
+    includeExtraRuns = true
+    olderSettled = true
+    calls.length = 0
+    const second = await worker.request('state')
+    assert.deepEqual(second.dashboards?.codex.attention, [])
+    assert.equal(second.dashboards?.codex.feature?.path, 'odd/tasks/branch.md')
+    assert.ok(calls.some((argv) => argv[1] === 'task-list' && argv.includes('run_0')))
+
+    // Once settled, run_0 stays capped and is not refreshed again.
+    calls.length = 0
+    const third = await worker.request('state')
+    assert.deepEqual(third.dashboards?.codex.attention, [])
+    assert.equal(calls.some((argv) => argv.includes('run_0')), false)
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('cold-loads an older active run beyond the cap when known from the global worker-list', async (t) => {
+  const root = await temp(t)
+  const started = new Date().toISOString()
+  const runs = Array.from({ length: 12 }, (_, index) => ({
+    id: `run_${index}`,
+    objective: `Run ${index}`,
+    coordinator_handle: 'codex',
+    created_at: new Date(Date.parse(started) + index * 60_000).toISOString()
+  }))
+  const olderWorker: Agent & { stateStartedAt: number } = {
+    terminalId: 't_old',
+    title: 'Older worker',
+    agent: 'claude',
+    sessionId: 'sid-old',
+    state: 'waiting',
+    stateStartedAt: Date.parse(started)
+  }
+  const calls: string[][] = []
+  const worker = await fixture({ profileScript: currentScript }, [agent('codex'), olderWorker], {
+    runExecutable: async (executable, argv) => {
+      calls.push([...argv])
+      if (executable === 'git') return { stdout: 'feature/dashboard\n', stderr: '' }
+      if (argv[1] === 'worker-list' && !argv.includes('--run')) {
+        return cliOk({
+          workers: [{
+            dispatchId: 'ctx_old',
+            taskId: 'task_old',
+            terminal: 't_old',
+            state: 'running',
+            agent: 'claude/sonnet',
+            attention: ['input']
+          }],
+          nextCursor: null
+        })
+      }
+      if (argv[1] === 'worker-show') {
+        return cliOk({ dispatchId: 'ctx_old', taskId: 'task_old', runId: 'run_0' })
+      }
+      if (argv[1] === 'run-list') {
+        return cliOk({ runs, nextCursor: null })
+      }
+      const run = argv[argv.indexOf('--run') + 1]
+      if (argv[1] === 'task-list') {
+        return cliOk({
+          runId: run,
+          tasks: run === 'run_0'
+            ? [{
+                id: 'task_old', parent_id: null, created_by_terminal_handle: 'codex',
+                task_title: 'Older active task', display_name: 'Older active task', spec: '# Role: write\nDo work',
+                status: 'dispatched', created_at: started, completed_at: null, run_id: 'run_0', result: null
+              }]
+            : [{
+                id: `task_${run}`, parent_id: null, created_by_terminal_handle: 'codex',
+                task_title: `Task ${run}`, display_name: `Task ${run}`, spec: taskSpecMarker,
+                status: 'completed', created_at: started, completed_at: started, run_id: run, result: null
+              }]
+        })
+      }
+      return cliOk({
+        workers: run === 'run_0'
+          ? [{
+              dispatchId: 'ctx_old', taskId: 'task_old', state: 'running', liveness: 'unverifiable',
+              terminal: 't_old', terminalState: 'retained', workspace: `ws::${root}`, host: 'local',
+              agent: 'claude/sonnet', attention: ['input']
+            }]
+          : [],
+        scope: { run, source: 'flag' }
+      })
+    }
+  }, {
+    'agents.list': { agents: [agent('codex'), olderWorker] },
+    'workspace.readContext': { workspaceId: 'focus', branch: 'feature/dashboard', displayName: 'Dashboard', terminals: [{ id: 'codex' }] },
+    'workspace.list': {
+      workspaces: [{ id: 'focus', kind: 'worktree', name: 'Dashboard', path: root, branch: 'feature/dashboard', hostId: 'local' }],
+      truncated: false
+    }
+  })
+  try {
+    const state = await worker.request('state')
+    assert.deepEqual(state.dashboards?.codex.errors, {})
+    assert.deepEqual(state.dashboards?.codex.attention.map(({ label }) => label), ['Older active task — claude/sonnet'])
+    // Older settled run beyond the cap (run_1) is not refreshed.
+    assert.equal(calls.some((argv) => argv.includes('run_1')), false)
+  } finally {
+    await worker.deactivate()
   }
 })
