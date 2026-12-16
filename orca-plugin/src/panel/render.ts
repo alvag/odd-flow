@@ -1,5 +1,6 @@
 import { attentionItems } from '../dashboard'
 import {
+  dashboardKey,
   isAgentKind,
   MODES,
   type Agent,
@@ -334,7 +335,7 @@ export function render(state: State | null, ui: RenderUi): string {
 
   const multiSession = sessions.length > 1
   const allAttention: CalloutItem[] = sessions.flatMap(({ row, key, title }) => {
-    const dashboard = row.terminalId ? state.dashboards?.[row.terminalId] : undefined
+    const dashboard = state.dashboards?.[dashboardKey(row)]
     const items = dashboard?.attention ?? attentionItems(row, [])
     return items.map((item) => ({ ...item, sessionKey: key, sessionTitle: title }))
   })
@@ -356,7 +357,7 @@ export function render(state: State | null, ui: RenderUi): string {
       ? ui.selectedSession
       : pickFollowSession(sessions)
   const chosen = sessions.find(({ key }) => key === chosenKey) ?? sessions[0]
-  const dashboard = chosen.row.terminalId ? state.dashboards?.[chosen.row.terminalId] : undefined
+  const dashboard = state.dashboards?.[dashboardKey(chosen.row)]
   const target =
     isAgentKind(chosen.row.agent) && chosen.row.sessionId?.trim() && 'path' in state.script
       ? { agent: chosen.row.agent, sessionId: chosen.row.sessionId }

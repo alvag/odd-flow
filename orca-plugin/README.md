@@ -395,8 +395,17 @@ for a `# odd-flow: main` first non-empty line, matching `scripts/prompt-submit.p
 (case-sensitive, surrounding whitespace allowed, CRLF/LF and leading blank
 lines allowed, UTF-8 BOM rejected). Dispatched terminal and chat sessions whose
 spec starts with `# odd-flow: main` are treated as sessions—showing profile
-and mode controls, status bar state, and **ODD Flow: Toggle mode** (chat rows
-still omit dashboards when `terminalId` is null). Ordinary Orca workers and
+and mode controls, status bar state, **ODD Flow: Toggle mode**, and
+dashboards. When a dispatched chat coordinator resolves to a unique active
+`# odd-flow: main` chat dispatch in the focused workspace, its dashboard
+tracks workers created by that dispatch's `structworker_*` handle and its
+cited or branch-matched feature tasks (without listing its own dispatch under
+**Needs you**). Top-level chat coordinators (without a task) and chat
+coordinators whose dispatch join is unresolved or ambiguous show only their
+own blocked state under **Needs you**, branch-matched **Feature tasks**
+(skipping documents owned by other open coordinators), and a short note that
+Orca does not record which runs the chat session owns while workers that need
+you still raise desktop alerts. Ordinary Orca workers and
 role workers without `# odd-flow: main` stay hidden and immutable. Terminal
 dispatches require every dispatch on that terminal to start with
 `# odd-flow: main`, failing closed across all dispatches on that terminal for

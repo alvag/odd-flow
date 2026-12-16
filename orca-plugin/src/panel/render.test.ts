@@ -66,7 +66,7 @@ function dashboardFixture(overrides: Partial<Dashboard> = {}, state: Agent['stat
     ],
     dashboards: {
       coordinator: {
-        terminalId: 'coordinator',
+        key: 'coordinator',
         attention: [],
         feature: null,
         errors: {},
@@ -534,19 +534,19 @@ function multiSessionState(): State {
     ],
     dashboards: {
       t1: {
-        terminalId: 't1',
+        key: 't1',
         attention: [{ label: 'Session one blocked', since: started }],
         feature: { title: 'Feature Alpha', path: 'odd/tasks/a.md', branch: 'feat/a', tasks: [] },
         errors: {}
       },
       t2: {
-        terminalId: 't2',
+        key: 't2',
         attention: [{ label: 'Worker Beta needs you', since: started + 10_000 }],
         feature: { title: 'Feature Beta', path: 'odd/tasks/b.md', branch: 'feat/b', tasks: [] },
         errors: {}
       },
       t3: {
-        terminalId: 't3',
+        key: 't3',
         attention: [],
         feature: { title: 'Feature Gamma', path: 'odd/tasks/g.md', branch: 'feat/g', tasks: [] },
         errors: {}
@@ -599,4 +599,46 @@ test('S15: renders only the chosen session content while keeping attention for a
   assert.match(html, /class="callout"/)
   assert.match(html, /Alpha: Session one blocked/)
   assert.match(html, /Beta: Worker Beta needs you/)
+})
+
+test('renders Needs you and Feature tasks for a chat row from state.dashboards[key]', () => {
+  const base = dashboardFixture()
+  const odd = base.agents[0].odd
+  assert.ok(odd && typeof odd === 'object')
+  const html = render(
+    {
+      script: base.script,
+      profiles: base.profiles,
+      agents: [
+        {
+          terminalId: null,
+          title: null,
+          agent: 'claude',
+          state: 'working',
+          sessionId: 'chat-sid',
+          task: { title: 'odd-flow: main' },
+          odd
+        }
+      ],
+      dashboards: {
+        'chat:claude:chat-sid': {
+          key: 'chat:claude:chat-sid',
+          attention: [{ label: 'Review diff — codex', since: started }],
+          feature: {
+            title: 'Chat feature',
+            path: 'odd/tasks/chat.md',
+            branch: 'feat/chat',
+            tasks: [{ id: '1', status: 'in_progress', work: 'Implement chat dashboard' }]
+          },
+          errors: {}
+        }
+      }
+    },
+    ui()
+  )
+  assert.match(html, /class="callout"/)
+  assert.match(html, /Review diff — codex/)
+  assert.match(html, /<h4>Feature tasks<\/h4>/)
+  assert.match(html, /Chat feature/)
+  assert.match(html, /odd\/tasks\/chat\.md · feat\/chat/)
 })

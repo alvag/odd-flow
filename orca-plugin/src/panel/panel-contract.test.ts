@@ -30,7 +30,7 @@ function evil(): State {
     ],
     dashboards: {
       ['t' + P]: {
-        terminalId: 't' + P,
+        key: 't' + P,
         attention: [{ label: 'att' + P, since: t0 }],
         feature: { title: 'ft' + P, path: 'odd/tasks/' + P + '.md', branch: 'br' + P, tasks: [
           { id: 'T1' + P, specs: '', work: 'w' + P, route: '', status: 'pending', evidence: '' },

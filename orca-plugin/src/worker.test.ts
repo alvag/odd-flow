@@ -1923,7 +1923,7 @@ test('attaches a dashboard per coordinator', async (t) => {
     assert.deepEqual(Object.keys(state.dashboards ?? {}).sort(), ['claude', 'codex'])
     assert.equal(state.agents[0].stateStartedAt, timestamp)
     const dashboard = state.dashboards?.codex
-    assert.equal(dashboard?.terminalId, 'codex')
+    assert.equal(dashboard?.key, 'codex')
     assert.equal(dashboard?.feature?.path, 'odd/tasks/dashboard.md')
     assert.deepEqual(dashboard?.feature?.tasks, [{ id: 'T2', work: 'Gather sources', status: 'in_progress' }])
     assert.deepEqual(dashboard?.attention, [
@@ -4593,5 +4593,274 @@ test('skips an active # odd-flow: main chat dispatch with escalation from worker
     assert.equal(fixture.worker.host.callsOf('notifications.show').length, 0)
   } finally {
     await fixture.worker.deactivate()
+  }
+})
+
+test('gives a dispatched chat coordinator a dashboard with its workers, cited feature doc, and no self-dispatch', async (t) => {
+  const root = await temp(t)
+  const doc = await scriptAt(join(root, 'odd/tasks/chat-coord.md'))
+  await writeFile(doc, '# Chat coordinator\n\nBranch: `other-branch`\n\n## Tasks\n| ID | Work | Status |\n| --- | --- | --- |\n| 1 | Ship feature | in_progress |\n')
+  const started = '2026-12-10T10:00:00Z'
+  const startedAt = Date.parse(started)
+  const chatCoordinator: Agent & { stateStartedAt: number } = {
+    terminalId: null,
+    title: null,
+    agent: 'claude',
+    sessionId: 'chat-coord-sid',
+    state: 'working',
+    stateStartedAt: startedAt,
+    task: { title: 'odd-flow: main' }
+  }
+  const worker = await fixture({ profileScript: currentScript }, [chatCoordinator], {
+    runExecutable: async (executable, argv) => {
+      if (executable === 'git') return { stdout: 'main\n', stderr: '' }
+      if (argv[1] === 'worker-list' && !argv.includes('--run')) {
+        return cliOk({
+          workers: [
+            {
+              dispatchId: 'd-self',
+              taskId: 't-self',
+              state: 'running',
+              terminal: 'structworker_main',
+              agent: 'claude/opus',
+              workspace: `ws::${root}`,
+              attention: ['input']
+            },
+            {
+              dispatchId: 'd-worker',
+              taskId: 't-worker',
+              state: 'running',
+              terminal: 'structworker_worker',
+              agent: 'codex/gpt',
+              workspace: `ws::${root}`,
+              attention: ['escalation']
+            }
+          ]
+        })
+      }
+      if (argv[1] === 'worker-show') {
+        const dispatchId = argv[argv.indexOf('--dispatch') + 1]
+        return cliOk({ dispatchId, taskId: dispatchId === 'd-self' ? 't-self' : 't-worker', runId: 'r-parent' })
+      }
+      if (argv[1] === 'run-list') {
+        return cliOk({ runs: [{ id: 'r-parent', objective: 'Parent', coordinator_handle: null, created_at: started }] })
+      }
+      const run = argv[argv.indexOf('--run') + 1]
+      if (argv[1] === 'task-list') {
+        assert.equal(run, 'r-parent')
+        return cliOk({
+          runId: 'r-parent',
+          tasks: [
+            {
+              id: 't-self',
+              task_title: 'odd-flow: main',
+              status: 'dispatched',
+              created_at: started,
+              completed_at: null,
+              created_by_terminal_handle: 'term-parent',
+              run_id: 'r-parent',
+              result: null,
+              spec: '# odd-flow: main\nCoordinate work'
+            },
+            {
+              id: 't-worker',
+              task_title: 'Implement chat dashboard',
+              status: 'dispatched',
+              created_at: started,
+              completed_at: null,
+              created_by_terminal_handle: 'structworker_main',
+              run_id: 'r-parent',
+              result: null,
+              spec: 'Spec: odd/tasks/chat-coord.md\nImplement'
+            }
+          ]
+        })
+      }
+      return cliOk({
+        scope: { run, source: 'flag' },
+        workers: [
+          {
+            dispatchId: 'd-self',
+            taskId: 't-self',
+            state: 'running',
+            terminal: 'structworker_main',
+            agent: 'claude/opus',
+            workspace: `ws::${root}`,
+            attention: ['input']
+          },
+          {
+            dispatchId: 'd-worker',
+            taskId: 't-worker',
+            state: 'running',
+            terminal: 'structworker_worker',
+            agent: 'codex/gpt',
+            workspace: `ws::${root}`,
+            attention: ['escalation']
+          }
+        ]
+      })
+    }
+  }, {
+    'agents.list': { agents: [chatCoordinator] },
+    'workspace.readContext': { workspaceId: 'focus', branch: 'main', displayName: 'Main', terminals: [] },
+    'workspace.list': {
+      workspaces: [{ id: 'focus', kind: 'worktree', name: 'Main', path: root, branch: 'main', hostId: 'local' }],
+      truncated: false
+    }
+  })
+  try {
+    const state = await worker.request('state')
+    const dashboard = state.dashboards?.['chat:claude:chat-coord-sid'] as (Record<string, unknown> | undefined)
+    assert.ok(dashboard, 'chat coordinator should have a dashboard under chat:claude:chat-coord-sid')
+    assert.equal(dashboard.key, 'chat:claude:chat-coord-sid')
+    assert.deepEqual(dashboard.attention, [
+      { label: 'Implement chat dashboard — codex/gpt', since: startedAt }
+    ])
+    assert.equal((dashboard.feature as { path?: string } | null)?.path, 'odd/tasks/chat-coord.md')
+    assert.deepEqual(dashboard.errors, {})
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('leaves a dispatched chat coordinator unresolved with no worker rows and the note when two same-title main dispatches match', async (t) => {
+  const root = await temp(t)
+  const doc = await scriptAt(join(root, 'odd/tasks/branch.md'))
+  await writeFile(doc, '# Branch doc\n\nBranch: `main`\n\n## Tasks\n| ID | Work | Status |\n| --- | --- | --- |\n| 1 | Work | pending |\n')
+  const started = '2026-12-10T10:00:00Z'
+  const chatCoordinator: Agent & { stateStartedAt: number } = {
+    terminalId: null,
+    title: null,
+    agent: 'claude',
+    sessionId: 'chat-ambig-sid',
+    state: 'working',
+    stateStartedAt: Date.parse(started),
+    task: { title: 'odd-flow: main' }
+  }
+  const worker = await fixture({ profileScript: currentScript }, [chatCoordinator], {
+    runExecutable: async (executable, argv) => {
+      if (executable === 'git') return { stdout: 'main\n', stderr: '' }
+      if (argv[1] === 'worker-list' && !argv.includes('--run')) {
+        return cliOk({
+          workers: [
+            {
+              dispatchId: 'd-one',
+              taskId: 't-one',
+              state: 'running',
+              terminal: 'structworker_one',
+              agent: 'claude/opus',
+              workspace: `ws::${root}`
+            },
+            {
+              dispatchId: 'd-two',
+              taskId: 't-two',
+              state: 'running',
+              terminal: 'structworker_two',
+              agent: 'claude/opus',
+              workspace: `ws::${root}`
+            }
+          ]
+        })
+      }
+      if (argv[1] === 'worker-show') {
+        const dispatchId = argv[argv.indexOf('--dispatch') + 1]
+        return cliOk({ dispatchId, taskId: dispatchId === 'd-one' ? 't-one' : 't-two', runId: 'r-ambig' })
+      }
+      if (argv[1] === 'run-list') {
+        return cliOk({ runs: [{ id: 'r-ambig', objective: 'Ambig', coordinator_handle: null, created_at: started }] })
+      }
+      if (argv[1] === 'task-list') {
+        return cliOk({
+          runId: 'r-ambig',
+          tasks: [
+            {
+              id: 't-one',
+              task_title: 'odd-flow: main',
+              status: 'dispatched',
+              created_at: started,
+              completed_at: null,
+              created_by_terminal_handle: null,
+              run_id: 'r-ambig',
+              result: null,
+              spec: '# odd-flow: main\nFirst'
+            },
+            {
+              id: 't-two',
+              task_title: 'odd-flow: main',
+              status: 'dispatched',
+              created_at: started,
+              completed_at: null,
+              created_by_terminal_handle: null,
+              run_id: 'r-ambig',
+              result: null,
+              spec: '# odd-flow: main\nSecond'
+            }
+          ]
+        })
+      }
+      return cliOk({ workers: [], scope: { run: 'r-ambig', source: 'flag' } })
+    }
+  }, {
+    'agents.list': { agents: [chatCoordinator] },
+    'workspace.readContext': { workspaceId: 'focus', branch: 'main', displayName: 'Main', terminals: [] },
+    'workspace.list': {
+      workspaces: [{ id: 'focus', kind: 'worktree', name: 'Main', path: root, branch: 'main', hostId: 'local' }],
+      truncated: false
+    }
+  })
+  try {
+    const state = await worker.request('state')
+    const dashboard = state.dashboards?.['chat:claude:chat-ambig-sid'] as (Record<string, unknown> | undefined)
+    assert.ok(dashboard, 'ambiguous chat coordinator should still get a fallback dashboard')
+    assert.equal(dashboard.key, 'chat:claude:chat-ambig-sid')
+    assert.deepEqual(dashboard.attention, [])
+    assert.equal((dashboard.feature as { path?: string } | null)?.path, 'odd/tasks/branch.md')
+    assert.deepEqual(dashboard.errors, {
+      workers: 'Orca does not record which runs this chat session owns, so Needs you lists only this session; workers that need you still raise desktop alerts.'
+    })
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('gives a blocked top-level chat coordinator a dashboard with its blocked state, branch feature doc, and the note', async (t) => {
+  const root = await temp(t)
+  const doc = await scriptAt(join(root, 'odd/tasks/top-level.md'))
+  await writeFile(doc, '# Top-level doc\n\nBranch: `main`\n\n## Tasks\n| ID | Work | Status |\n| --- | --- | --- |\n| 1 | Work | in_progress |\n')
+  const blockedAt = Date.parse('2026-12-10T10:05:00Z')
+  const topChat: Agent & { stateStartedAt: number } = {
+    terminalId: null,
+    title: 'Top-level chat',
+    agent: 'claude',
+    sessionId: 'chat-top-sid',
+    state: 'blocked',
+    stateStartedAt: blockedAt
+  }
+  const worker = await fixture({ profileScript: currentScript }, [topChat], {
+    runExecutable: async (executable, argv) => {
+      if (executable === 'git') return { stdout: 'main\n', stderr: '' }
+      if (argv[1] === 'run-list') return cliOk({ runs: [] })
+      return dispatches()
+    }
+  }, {
+    'agents.list': { agents: [topChat] },
+    'workspace.readContext': { workspaceId: 'focus', branch: 'main', displayName: 'Main', terminals: [] },
+    'workspace.list': {
+      workspaces: [{ id: 'focus', kind: 'worktree', name: 'Main', path: root, branch: 'main', hostId: 'local' }],
+      truncated: false
+    }
+  })
+  try {
+    const state = await worker.request('state')
+    const dashboard = state.dashboards?.['chat:claude:chat-top-sid'] as (Record<string, unknown> | undefined)
+    assert.ok(dashboard, 'top-level chat coordinator should have a dashboard')
+    assert.equal(dashboard.key, 'chat:claude:chat-top-sid')
+    assert.deepEqual(dashboard.attention, [{ label: 'This session is blocked', since: blockedAt }])
+    assert.equal((dashboard.feature as { path?: string } | null)?.path, 'odd/tasks/top-level.md')
+    assert.deepEqual(dashboard.errors, {
+      workers: 'Orca does not record which runs this chat session owns, so Needs you lists only this session; workers that need you still raise desktop alerts.'
+    })
+  } finally {
+    await worker.deactivate()
   }
 })

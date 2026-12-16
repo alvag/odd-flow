@@ -61,10 +61,14 @@ export type WorkerRow = {
 }
 export type Attention = { label: string; since: number | null }
 export type Dashboard = {
-  terminalId: string
+  key: string
   attention: Attention[]
   feature: FeatureDoc | null
   errors: Partial<Record<'feature' | 'workspace' | 'workers', string>>
+}
+
+export function dashboardKey(row: Pick<Agent, 'terminalId' | 'agent' | 'sessionId'>): string {
+  return row.terminalId || `chat:${row.agent}:${row.sessionId}`
 }
 
 export type State = {
