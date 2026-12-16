@@ -43,12 +43,19 @@ out=$(echo '{"session_id":"c2","source":"startup"}' | CLAUDE_CODE_SESSION_ID=s1 
 check "codex ignores inherited Claude session" '[[ "$out" == *"profile: org (file default); session key: CODEX_THREAD_ID; agent: codex"* ]]'
 out=$(echo '{"session_id":"c2","prompt":"# Role: verify"}' | CLAUDE_CODE_SESSION_ID=s1 PLUGIN_ROOT="$root" PLUGIN_DATA="$tmp/pd" CLAUDE_PLUGIN_DATA="$tmp/cpd" hook_context codex prompt-submit.py)
 check "codex marker under PLUGIN_DATA" '[ "$(cat "$tmp/pd/prompt-sessions/$(sha c2)")" = worker ] && [ ! -e "$tmp/cpd" ]'
-check "codex organic prints empty context" '[ -z "$out" ]'
+worker_line="You are a dispatched worker. Follow your spec's role rules, not the coordinator rules from session start."
+worker_reminder="You are a dispatched worker. Re-read your spec and follow its role rules."
+check "codex organic worker gets role context" '[ "$out" = "$worker_line" ]'
+for mode in organic full-delegation; do
+  for source in resume compact; do
+    out=$(printf '{"session_id":"c2","source":"%s"}\n' "$source" | ODD_ORCHESTRATOR_MODE=$mode PLUGIN_ROOT="$root" PLUGIN_DATA="$tmp/pd" hook_context codex session-start.py)
+    check "codex $mode $source of a marked worker gives only the worker reminder" '[ "$out" = "$worker_reminder" ]'
+  done
+done
 out=$(echo '{"session_id":"s3","source":"startup"}' | PLUGIN_ROOT=/nonexistent CODEX_THREAD_ID=c9 hook_context claude session-start.py)
 check "claude mode keeps CLAUDE key" '[[ "$out" == *"session key: CLAUDE_CODE_SESSION_ID; agent: claude"* ]]'
 out=$(echo '{"session_id":"s3","prompt":"# Role: write"}' | ODD_ORCHESTRATOR_MODE=full-delegation PLUGIN_DATA="$tmp/pd2" CLAUDE_PLUGIN_DATA="$tmp/cpd2" hook_context claude prompt-submit.py)
 check "claude marker under CLAUDE_PLUGIN_DATA" '[ "$(cat "$tmp/cpd2/prompt-sessions/$(sha s3)")" = worker ] && [ ! -e "$tmp/pd2" ]'
-worker_line="You are a dispatched worker. Follow your spec's role rules, not the coordinator rules from session start."
 check "claude full delegation worker gets role context" '[ "$out" = "$worker_line" ]'
 
 switch_hook() {

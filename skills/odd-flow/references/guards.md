@@ -14,7 +14,7 @@ Records live under `$ODD_FLOW_STATE_DIR/worker-tokens/` (default `~/.odd-flow/wo
 
 An Orca preamble does not mark a worker when the first non-empty line after the first `=== TASK ===` line is exactly `# odd-flow: main` (surrounding whitespace ignored, case-sensitive); that is how a dispatcher starts a main session. A valid token or first-line `# Role:` header still marks a worker, and Windows pointer prompts carry no task text, so they stay workers.
 
-From that prompt on, full-delegation workers get a reminder to follow their spec's role rules; parent and unmarked sessions keep the coordinator reminder. Organic sessions get only the one-time mode-change notice. In Antigravity, `PreInvocation` reads `conversationId` and `lastUserInput`, stores the marker under `PLUGIN_DATA`, and injects context only on `invocationNum == 0` (default `0`).
+From that prompt on, in both modes, a worker gets a reminder on each prompt to follow its spec's role rules, and SessionStart (resume, clear, compaction) gives it only a short worker reminder instead of the core block and profile. Parent and unmarked sessions get only the one-time mode-change notice. In Antigravity, `PreInvocation` reads `conversationId` and `lastUserInput`, stores the marker under `PLUGIN_DATA`, and injects context only on `invocationNum == 0` (default `0`).
 
 ## Parent edit guard
 
