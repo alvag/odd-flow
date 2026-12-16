@@ -434,7 +434,10 @@ session even though the odd-flow prompt hook sees only a pointer prompt and
 treats the session as a worker. Lookups are cached in memory (resolved
 classifications and permanent negative errors such as missing runs or
 dispatches are never retried, while missing or non-string-spec tasks and
-transient lookup errors are retried up to a small cap with backoff). If the `worker-list` check fails, the panel shows the error and
+transient lookup errors are retried up to a small cap with backoff). Orca CLI
+output is read with a 32 MiB buffer; a `task-list` lookup that overflows it or
+exhausts its retries logs a static diagnostic line without Run IDs or spec
+text. If the `worker-list` check fails, the panel shows the error and
 leaves only the title lines; the worker blocks profile reads and binding
 changes rather than guessing.
 
