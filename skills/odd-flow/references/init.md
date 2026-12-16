@@ -4,8 +4,8 @@ Fallback for runtimes without the plugin's SessionStart hook; never install wher
 
 | Runtime | File |
 |---|---|
-| Claude Code | `~/.claude/CLAUDE.md` |
-| Codex | `~/.codex/AGENTS.md` |
+| Claude Code | `$CLAUDE_CONFIG_DIR/CLAUDE.md` (default `~/.claude/CLAUDE.md`) |
+| Codex | `$CODEX_HOME/AGENTS.md` (default `~/.codex/AGENTS.md`) |
 | Antigravity | `~/.gemini/GEMINI.md` (shared with Gemini CLI; unconfirmed that `agy` reads it) |
 
 The runtime is detected from the session variables; pass `--runtime` or `--target` to override.

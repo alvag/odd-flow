@@ -335,5 +335,138 @@ else
     ko "block-only" "the target mode changed"
 fi
 
+# Config-dir env overrides (CLAUDE_CONFIG_DIR and CODEX_HOME) and fallback when unset or empty.
+env_home="$T/env-home"
+mkdir -p "$env_home"
+custom_claude="$T/custom-claude"
+out=$(isolated HOME="$env_home" USERPROFILE="$env_home" CLAUDE_CONFIG_DIR="$custom_claude" python3 -I "$I" plan --runtime claude --mode organic); ec=$?
+[[ $ec == 0 ]] && target_is "$custom_claude/CLAUDE.md" "$out" && ok "CLAUDE_CONFIG_DIR sets Claude target in plan" || ko "CLAUDE_CONFIG_DIR plan" "$out"
+out=$(isolated HOME="$env_home" USERPROFILE="$env_home" CLAUDE_CONFIG_DIR="$custom_claude" python3 -I "$I" apply --runtime claude --mode organic); ec=$?
+[[ $ec == 0 && -f "$custom_claude/CLAUDE.md" && ! -e "$env_home/.claude/CLAUDE.md" ]] && ok "CLAUDE_CONFIG_DIR writes Claude target without touching ~/.claude" || ko "CLAUDE_CONFIG_DIR apply" "$out"
+out=$(isolated HOME="$env_home" USERPROFILE="$env_home" CLAUDE_CONFIG_DIR="" python3 -I "$I" plan --runtime claude --mode organic); ec=$?
+[[ $ec == 0 ]] && target_is "$env_home/.claude/CLAUDE.md" "$out" && [[ "$(printf '%s\n' "$out" | bash_apply_line)" != *"--target"* ]] && ok "empty CLAUDE_CONFIG_DIR falls back to ~/.claude/CLAUDE.md" || ko "empty CLAUDE_CONFIG_DIR" "$out"
+
+custom_codex="$T/custom-codex"
+out=$(isolated HOME="$env_home" USERPROFILE="$env_home" CODEX_HOME="$custom_codex" python3 -I "$I" plan --runtime codex --mode organic); ec=$?
+[[ $ec == 0 ]] && target_is "$custom_codex/AGENTS.md" "$out" && ok "CODEX_HOME sets Codex target in plan" || ko "CODEX_HOME plan" "$out"
+out=$(isolated HOME="$env_home" USERPROFILE="$env_home" CODEX_HOME="$custom_codex" python3 -I "$I" apply --runtime codex --mode organic); ec=$?
+[[ $ec == 0 && -f "$custom_codex/AGENTS.md" && ! -e "$env_home/.codex/AGENTS.md" ]] && ok "CODEX_HOME writes Codex target without touching ~/.codex" || ko "CODEX_HOME apply" "$out"
+out=$(isolated HOME="$env_home" USERPROFILE="$env_home" CODEX_HOME="" python3 -I "$I" plan --runtime codex --mode organic); ec=$?
+[[ $ec == 0 ]] && target_is "$env_home/.codex/AGENTS.md" "$out" && [[ "$(printf '%s\n' "$out" | bash_apply_line)" != *"--target"* ]] && ok "empty CODEX_HOME falls back to ~/.codex/AGENTS.md" || ko "empty CODEX_HOME" "$out"
+
+mkdir -p "$T/env-plan-a" "$T/env-apply-b"
+env_plan_a=$(cd "$T/env-plan-a" && pwd -P)
+env_apply_b=$(cd "$T/env-apply-b" && pwd -P)
+for env_case in "CODEX_HOME:codex:rel-codex:AGENTS.md" "CLAUDE_CONFIG_DIR:claude:rel-claude:CLAUDE.md"; do
+    IFS=: read -r var_name rt rel_dir file_name <<< "$env_case"
+    rel_plan=$(cd "$env_plan_a" && isolated HOME="$env_home" USERPROFILE="$env_home" env "$var_name=$rel_dir" python3 -I "$I" plan --runtime "$rt" --mode organic); ec=$?
+    rel_apply=$(printf '%s\n' "$rel_plan" | bash_apply_line)
+    if [[ $ec == 0 ]] && target_is "$env_plan_a/$rel_dir/$file_name" "$rel_plan" && [[ "$rel_apply" == *"--target "* ]] &&
+        (cd "$env_apply_b" && isolated HOME="$env_home" USERPROFILE="$env_home" env "$var_name=$rel_dir" bash -c "$rel_apply" >/dev/null) &&
+        cmp -s "$env_plan_a/$rel_dir/$file_name" "$T/organic" &&
+        [[ ! -e "$env_apply_b/$rel_dir" ]]; then
+        ok "relative $var_name pins absolute target across directories"
+    else
+        ko "relative $var_name pins absolute target across directories" "ec=$ec plan=$rel_plan apply=$rel_apply"
+    fi
+done
+
+mkdir -p "$T/sym-env/work" "$T/sym-env/private/sub"
+python3 -I -c 'import os, sys
+try:
+    os.symlink(sys.argv[1], sys.argv[2], target_is_directory=True)
+except OSError as exc:
+    if getattr(exc, "winerror", None) == 1314:
+        sys.exit(77)
+    raise' "$T/sym-env/private/sub" "$T/sym-env/work/link"; sym_ec=$?
+if [[ $sym_ec == 77 ]]; then
+    echo "SKIP env symlink+parent target: symlinks require elevated privilege on Windows"
+elif [[ $sym_ec == 0 ]]; then
+    sym_plan=$(isolated HOME="$env_home" USERPROFILE="$env_home" CODEX_HOME="$T/sym-env/work/link/.." python3 -I "$I" plan --runtime codex --mode organic); ec=$?
+    sym_apply=$(printf '%s\n' "$sym_plan" | bash_apply_line)
+    if [[ $ec == 0 ]] && [[ "$sym_apply" == *"--target "* ]] &&
+        isolated HOME="$env_home" USERPROFILE="$env_home" bash -c "$sym_apply" >/dev/null &&
+        cmp -s "$T/sym-env/private/AGENTS.md" "$T/organic" &&
+        [[ ! -e "$T/sym-env/work/AGENTS.md" ]]; then
+        ok "CODEX_HOME symlink+parent pins physical target in apply"
+    else
+        ko "CODEX_HOME symlink+parent pins physical target in apply" "ec=$ec plan=$sym_plan apply=$sym_apply"
+    fi
+else
+    ko "CODEX_HOME symlink+parent pins physical target in apply" "could not create symlink"
+fi
+
+mkdir -p "$T/env-cwd"
+out=$(cd "$T/env-cwd" && isolated HOME="$env_home" USERPROFILE="$env_home" CLAUDE_CONFIG_DIR="rel-claude" python3 -I "$I" apply --runtime claude --mode organic); ec=$?
+[[ $ec == 0 && -f "$T/env-cwd/rel-claude/CLAUDE.md" ]] && ok "relative CLAUDE_CONFIG_DIR resolves relative to cwd" || ko "relative CLAUDE_CONFIG_DIR" "$out"
+out=$(cd "$T/env-cwd" && isolated HOME="$env_home" USERPROFILE="$env_home" CLAUDE_CONFIG_DIR="~/tilde-claude" python3 -I "$I" apply --runtime claude --mode organic); ec=$?
+[[ $ec == 0 && -f "$T/env-cwd/~/tilde-claude/CLAUDE.md" && ! -e "$env_home/tilde-claude/CLAUDE.md" ]] && ok "CLAUDE_CONFIG_DIR does not expand tilde" || ko "tilde CLAUDE_CONFIG_DIR" "$out"
+out=$(isolated HOME="$env_home" USERPROFILE="$env_home" CLAUDE_CONFIG_DIR="$custom_claude" python3 -I "$I" plan --runtime claude --mode organic --target "$T/override.md"); ec=$?
+[[ $ec == 0 ]] && target_is "$T/override.md" "$out" && ok "--target overrides CLAUDE_CONFIG_DIR" || ko "target override env" "$out"
+
+# Line ending preservation: CRLF and LF across plan, apply, and remove.
+crlf_round="$T/crlf-round.md"
+python3 -I -c 'import pathlib, sys; pathlib.Path(sys.argv[1]).write_bytes(b"foo\r\n")' "$crlf_round"
+out=$(run apply --mode organic --target "$crlf_round"); ec=$?
+crlf_plan=$(run plan --mode organic --target "$crlf_round"); crlf_plan_ec=$?
+crlf_check=$(python3 -I -c 'import pathlib, sys
+raw = pathlib.Path(sys.argv[1]).read_bytes()
+expected = b"foo\r\n\r\n" + pathlib.Path(sys.argv[2]).read_bytes().replace(b"\n", b"\r\n")
+assert raw == expected, (raw[:80], expected[:80])
+assert b"\n" not in raw.replace(b"\r\n", b"")
+' "$crlf_round" "$T/organic" 2>&1); cmp_ec=$?
+[[ $ec == 0 && $cmp_ec == 0 && $crlf_plan_ec == 0 && "$crlf_plan" == *"status: up to date, nothing to write"* ]] &&
+    ok "apply writes CRLF block on CRLF file and plan detects up to date" ||
+    ko "CRLF apply/plan" "ec=$ec cmp=$cmp_ec plan_ec=$crlf_plan_ec $crlf_check"
+out=$(run remove --target "$crlf_round"); ec=$?
+raw_after=$(python3 -I -c 'import pathlib, sys; sys.stdout.buffer.write(pathlib.Path(sys.argv[1]).read_bytes())' "$crlf_round")
+[[ $ec == 0 ]] && python3 -I -c 'import pathlib, sys; assert pathlib.Path(sys.argv[1]).read_bytes() == b"foo\r\n"' "$crlf_round" 2>/dev/null &&
+    ok "remove round-trip restores exact CRLF file" || ko "CRLF remove round-trip" "$out"
+
+crlf_surround="$T/crlf-surround.md"
+python3 -I -c 'import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+p.write_bytes(b"# Top\r\n\r\nKeep.\r\n\r\n<!-- odd-flow:core -->\r\nold\r\n<!-- /odd-flow:core -->\r\n\r\nTail.\r\n")
+' "$crlf_surround"
+out=$(run apply --mode organic --target "$crlf_surround"); ec=$?
+surround_check=$(python3 -I -c 'import pathlib, sys
+raw = pathlib.Path(sys.argv[1]).read_bytes()
+expected = b"# Top\r\n\r\nKeep.\r\n\r\n" + pathlib.Path(sys.argv[2]).read_bytes().replace(b"\n", b"\r\n") + b"\r\nTail.\r\n"
+assert raw == expected
+' "$crlf_surround" "$T/organic" 2>&1); surround_ec=$?
+[[ $ec == 0 && $surround_ec == 0 ]] && ok "apply on CRLF file with surrounding text preserves every surrounding byte" || ko "CRLF surrounding" "$surround_check"
+
+crlf_extra="$T/crlf-extra.md"
+python3 -I -c 'import pathlib, sys
+block = pathlib.Path(sys.argv[2]).read_bytes().replace(b"\n", b"\r\n")
+pathlib.Path(sys.argv[1]).write_bytes(b"foo\r\n\r\n\r\n" + block)
+' "$crlf_extra" "$T/organic"
+out=$(run remove --target "$crlf_extra"); ec=$?
+[[ $ec == 0 ]] && python3 -I -c 'import pathlib, sys; raw = pathlib.Path(sys.argv[1]).read_bytes(); assert raw == b"foo\r\n\r\n", repr(raw)' "$crlf_extra" &&
+    ok "remove drops only one CRLF separator and preserves extra blank line" || ko "CRLF remove extra blank" "$out"
+
+lf_extra="$T/lf-extra.md"
+python3 -I -c 'import pathlib, sys
+block = pathlib.Path(sys.argv[2]).read_bytes()
+pathlib.Path(sys.argv[1]).write_bytes(b"foo\n\n\n" + block)
+' "$lf_extra" "$T/organic"
+out=$(run remove --target "$lf_extra"); ec=$?
+[[ $ec == 0 ]] && python3 -I -c 'import pathlib, sys; raw = pathlib.Path(sys.argv[1]).read_bytes(); assert raw == b"foo\n\n", repr(raw)' "$lf_extra" &&
+    ok "remove drops only one LF separator and preserves extra blank line" || ko "LF remove extra blank" "$out"
+
+lf_round="$T/lf-round.md"
+python3 -I -c 'import pathlib, sys; pathlib.Path(sys.argv[1]).write_bytes(b"foo\n")' "$lf_round"
+out=$(run apply --mode organic --target "$lf_round"); ec=$?
+lf_plan=$(run plan --mode organic --target "$lf_round"); lf_plan_ec=$?
+lf_check=$(python3 -I -c 'import pathlib, sys
+raw = pathlib.Path(sys.argv[1]).read_bytes()
+expected = b"foo\n\n" + pathlib.Path(sys.argv[2]).read_bytes()
+assert raw == expected and b"\r" not in raw
+' "$lf_round" "$T/organic" 2>&1); lf_ec=$?
+out=$(run remove --target "$lf_round"); rem_ec=$?
+[[ $ec == 0 && $lf_ec == 0 && $lf_plan_ec == 0 && "$lf_plan" == *"status: up to date, nothing to write"* && $rem_ec == 0 ]] &&
+    python3 -I -c 'import pathlib, sys; assert pathlib.Path(sys.argv[1]).read_bytes() == b"foo\n"' "$lf_round" 2>/dev/null &&
+    ok "LF file preserved across apply, plan, and remove round-trip" || ko "LF round-trip" "$lf_check"
+
 echo "passed=$pass failed=$fail"
 [[ $fail == 0 ]]

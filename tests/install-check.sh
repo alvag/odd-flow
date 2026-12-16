@@ -41,7 +41,7 @@ bin="$scratch/bin"
 mkdir -p "$bin" "$scratch/empty-bin" "$HOME"
 
 claude="$HOME/claude-folder"
-codex="$HOME/.codex/plugins/cache/odd-flow/odd-flow"
+codex="$CODEX_HOME/plugins/cache/odd-flow/odd-flow"
 agy="$HOME/.gemini/config/plugins/odd-flow"
 manifest=.codex-plugin/plugin.json
 version=$("$python" -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$root/$manifest")
@@ -747,6 +747,7 @@ copy_install "$decoy/.gemini/config/plugins/odd-flow"
 printf '<!-- odd-flow:core -->\ndecoy\n<!-- /odd-flow:core -->\n' > "$decoy/.codex/AGENTS.md"
 cp -R "$decoy" "$scratch/decoy-before"
 (
+    unset CLAUDE_CONFIG_DIR CODEX_HOME
     isolated_home="$HOME"
     if [[ -n "$windows" ]]; then
         export HOME="$decoy"
@@ -761,6 +762,7 @@ cp -R "$decoy" "$scratch/decoy-before"
 )
 
 set_home "$(printf '%s/init-\342\200\256home' "$scratch")"
+unset CLAUDE_CONFIG_DIR CODEX_HOME
 mkdir -p "$HOME/.claude" "$ODD_FLOW_HOME"
 printf 'My own rules.\n' > "$HOME/.claude/CLAUDE.md"
 shown_codex_file=$(native "$scratch/init-home/.codex/AGENTS.md")
@@ -826,8 +828,11 @@ original_home = Path.home.__func__
 
 def unresolvable_home(cls):
     # The install rows need a home directory too; fail only the init-block lookup.
-    if sys._getframe(1).f_code.co_name == "check_init_blocks":
-        raise RuntimeError("Could not determine home directory.")
+    frame = sys._getframe(1)
+    while frame is not None:
+        if frame.f_code.co_name == "check_init_blocks":
+            raise RuntimeError("Could not determine home directory.")
+        frame = frame.f_back
     return original_home(cls)
 
 
@@ -1750,6 +1755,136 @@ CLAUDE_CACHE_VERSION=$version CLAUDE_INSTALL_PATH=$LIVE_FOLDER check claude-cach
 claude_cache_json omitted
 CLAUDE_CACHE_VERSION=$version CLAUDE_INSTALL_PATH=$(cache_native "$HOME/missing-cache") check claude-cache-missing 0 --json
 claude_cache_json omitted
+
+# Config-dir env overrides (CLAUDE_CONFIG_DIR / CODEX_HOME), CRLF init block classification, and Codex cache SemVer ordering.
+bin="$scratch/empty-bin"
+set_home "$scratch/env-override-home"
+mkdir -p "$HOME/.claude" "$HOME/.codex" "$CLAUDE_CONFIG_DIR" "$CODEX_HOME" "$ODD_FLOW_HOME"
+printf '{"default":"p","profiles":{"p":{}},"workflow":{"p":{"orchestratorMode":"organic"}}}\n' > "$ODD_FLOW_HOME/profiles.json"
+
+# Decoys at default paths must be ignored when CLAUDE_CONFIG_DIR / CODEX_HOME are set.
+printf '<!-- odd-flow:core -->\ndecoy claude\n<!-- /odd-flow:core -->\n' > "$HOME/.claude/CLAUDE.md"
+printf '<!-- odd-flow:core -->\ndecoy codex\n<!-- /odd-flow:core -->\n' > "$HOME/.codex/AGENTS.md"
+copy_install "$HOME/.codex/plugins/cache/odd-flow/odd-flow/0.1.0"
+
+# Install a CRLF block in CLAUDE_CONFIG_DIR/CLAUDE.md and an LF block in CODEX_HOME/AGENTS.md.
+"$python" -I - "$CLAUDE_CONFIG_DIR/CLAUDE.md" <<'PY'
+from pathlib import Path
+import sys
+Path(sys.argv[1]).write_bytes(b"header\r\n")
+PY
+"$python" -I -X utf8 "$root/skills/odd-flow/scripts/init.py" apply --runtime claude --mode organic > /dev/null
+"$python" -I -X utf8 "$root/skills/odd-flow/scripts/init.py" apply --runtime codex --mode organic > /dev/null
+
+# Codex cache SemVer ordering: 0.10.0 > 0.2.0; .orphaned_at is ignored for Codex.
+semver_root="$scratch/semver-checkout"
+copy_checkout "$semver_root"
+"$python" -I - "$semver_root/.codex-plugin/plugin.json" <<'PY'
+import json
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+data = json.loads(p.read_text())
+data["version"] = "0.10.0"
+p.write_text(json.dumps(data) + "\n")
+PY
+codex_cache="$CODEX_HOME/plugins/cache/odd-flow/odd-flow"
+copy_install "$codex_cache/0.2.0"
+printf 'stale\n' >> "$codex_cache/0.2.0/hooks.json"
+"$python" -I - "$codex_cache/0.2.0/.codex-plugin/plugin.json" <<'PY'
+import json
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+data = json.loads(p.read_text())
+data["version"] = "0.2.0"
+p.write_text(json.dumps(data) + "\n")
+PY
+copy_install "$codex_cache/0.10.0"
+cp "$semver_root/.codex-plugin/plugin.json" "$codex_cache/0.10.0/.codex-plugin/plugin.json"
+printf '12345\n' > "$codex_cache/0.10.0/.orphaned_at"
+check_root="$semver_root" check env-override-semver 0 --json
+"$python" -I - "$(native "$CLAUDE_CONFIG_DIR/CLAUDE.md")" "$(native "$CODEX_HOME/AGENTS.md")" "$(native "$codex_cache/0.10.0")" "$(native "$codex_cache/0.2.0")" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+claude_file, codex_file, active_codex, stale_codex = sys.argv[1:]
+assert not Path("err").read_text()
+report = json.loads(Path("out").read_text())
+codex_rows = [r for r in report["installs"] if r["runtime"] == "codex"]
+assert len(codex_rows) == 1, codex_rows
+assert codex_rows[0]["status"] == "in sync", codex_rows[0]
+assert codex_rows[0]["version"] == "0.10.0", codex_rows[0]
+assert Path(codex_rows[0]["path"]).resolve() == Path(active_codex).resolve(), codex_rows[0]
+assert report["init_blocks"]["runtimes"] == [
+    {"runtime": "claude", "status": "in sync", "path": claude_file, "installed_mode": "organic"},
+    {"runtime": "codex", "status": "in sync", "path": codex_file, "installed_mode": "organic"},
+    {"runtime": "antigravity", "status": "not installed"},
+], report["init_blocks"]
+warnings = report["warnings"]
+assert len(warnings) == 1, warnings
+assert "0.2.0" in warnings[0] and str(Path(stale_codex).resolve()) in warnings[0], warnings
+PY
+check_root="$semver_root" check human-env-override-semver 0
+grep -F "Warning:" out | grep -F "0.2.0" > /dev/null
+
+# Stale newest Codex cache (0.10.0) exits 1 while still warning about retained 0.2.0.
+printf 'drift\n' >> "$codex_cache/0.10.0/hooks.json"
+check_root="$semver_root" check codex-newest-stale 1 --json
+"$python" -I - <<'PY'
+import json
+from pathlib import Path
+report = json.loads(Path("out").read_text())
+codex_rows = [r for r in report["installs"] if r["runtime"] == "codex"]
+assert len(codex_rows) == 1 and codex_rows[0]["version"] == "0.10.0" and codex_rows[0]["status"] == "files differ", codex_rows
+assert any("0.2.0" in w for w in report["warnings"]), report["warnings"]
+PY
+
+# Empty CLAUDE_CONFIG_DIR and CODEX_HOME fall back to ~/.claude and ~/.codex.
+cp "$semver_root/.codex-plugin/plugin.json" "$HOME/.codex/plugins/cache/odd-flow/odd-flow/0.1.0/.codex-plugin/plugin.json"
+CLAUDE_CONFIG_DIR="" CODEX_HOME="" check_root="$semver_root" check env-empty-fallback 0 --json
+"$python" -I - "$(native "$HOME/.claude/CLAUDE.md")" "$(native "$HOME/.codex/AGENTS.md")" "$(native "$HOME/.codex/plugins/cache/odd-flow/odd-flow/0.1.0")" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+claude_file, codex_file, codex_default = sys.argv[1:]
+report = json.loads(Path("out").read_text())
+codex_rows = [r for r in report["installs"] if r["runtime"] == "codex"]
+assert len(codex_rows) == 1 and Path(codex_rows[0]["path"]).resolve() == Path(codex_default).resolve(), codex_rows
+assert codex_rows[0]["version"] == "0.10.0" and codex_rows[0]["status"] == "in sync", codex_rows
+assert report["init_blocks"]["runtimes"] == [
+    {"runtime": "claude", "status": "block differs", "installed_mode": "unknown", "expected_mode": "organic", "path": claude_file},
+    {"runtime": "codex", "status": "block differs", "installed_mode": "unknown", "expected_mode": "organic", "path": codex_file},
+    {"runtime": "antigravity", "status": "not installed"},
+], report["init_blocks"]
+PY
+
+# Stray regular file named like a newer version (0.10.0) next to directory 0.2.0 is ignored.
+stray_codex_home="$scratch/stray-codex-home"
+stray_cache="$stray_codex_home/plugins/cache/odd-flow/odd-flow"
+copy_install "$stray_cache/0.2.0"
+cp "$codex_cache/0.2.0/.codex-plugin/plugin.json" "$semver_root/.codex-plugin/plugin.json"
+cp "$codex_cache/0.2.0/.codex-plugin/plugin.json" "$stray_cache/0.2.0/.codex-plugin/plugin.json"
+printf 'not a directory\n' > "$stray_cache/0.10.0"
+CODEX_HOME="$stray_codex_home" check_root="$semver_root" check codex-stray-version-file 0 --json
+"$python" -I - "$(native "$stray_cache/0.2.0")" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+expected_dir = sys.argv[1]
+assert not Path("err").read_text()
+report = json.loads(Path("out").read_text())
+codex_rows = [r for r in report["installs"] if r["runtime"] == "codex"]
+assert len(codex_rows) == 1, codex_rows
+assert codex_rows[0]["status"] == "in sync", codex_rows[0]
+assert codex_rows[0]["version"] == "0.2.0", codex_rows[0]
+assert Path(codex_rows[0]["path"]).resolve() == Path(expected_dir).resolve(), codex_rows[0]
+assert report["warnings"] == [], report["warnings"]
+PY
+unset check_root
 
 check usage 2 --unknown
 test ! -s out

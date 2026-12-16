@@ -156,7 +156,11 @@ def list_plugins(cli):
         raise CheckError("cannot read plugin list") from None
 
 
-def installations(runtime, claude_cache_entries=None):
+def load_init():
+    return runpy.run_path(Path(__file__).with_name("init.py"))
+
+
+def installations(runtime, claude_cache_entries=None, codex_retained=None, init=None):
     if runtime == "claude":
         for entry in list_plugins(runtime):
             if entry["id"] == "odd-flow@odd-flow":
@@ -171,12 +175,17 @@ def installations(runtime, claude_cache_entries=None):
                 version_parts(version)
                 yield Path(path), version
     elif runtime == "codex":
-        # On Windows, Path.home() follows USERPROFILE, as the runtimes do.
-        cache = directory(Path.home() / ".codex/plugins/cache/odd-flow/odd-flow")
+        init_ns = init if init is not None else load_init()
+        cache = directory(init_ns["config_dir"]("codex") / "plugins/cache/odd-flow/odd-flow")
         if cache is not None:
-            for path in sorted(cache.iterdir()):
-                if VERSION.fullmatch(path.name):
-                    yield path, None
+            versions = sorted(
+                (path for path in cache.iterdir() if VERSION.fullmatch(path.name) and path.is_dir()),
+                key=lambda path: version_parts(path.name),
+            )
+            if versions:
+                if codex_retained is not None:
+                    codex_retained.extend(versions[:-1])
+                yield versions[-1], None
     else:
         yield Path.home() / ANTIGRAVITY_PLUGIN, None
 
@@ -486,7 +495,7 @@ def resolve_persistent_mode(init):
 
 def check_init_blocks(warnings):
     try:
-        init = runpy.run_path(Path(__file__).with_name("init.py"))
+        init = load_init()
         mode, source, profile_source = init["resolve_mode_state"](None)
     except Exception:
         # Init-block diagnostics must not prevent the install report or change its exit code.
@@ -507,11 +516,11 @@ def check_init_blocks(warnings):
 
     rows = []
     init_script = Path(__file__).resolve().with_name("init.py")
-    for runtime, target in init["TARGETS"].items():
+    for runtime in init["TARGETS"]:
         rerun = shlex.join(["python3", str(init_script), "plan", "--runtime", runtime])
         reason = None
         try:
-            path = Path.home() / target
+            path = Path(init["target_path"](runtime, None))
             current = init["read_current"](path)
         except init["SymlinkError"]:
             reason = "instructions file is a symlink"
@@ -533,7 +542,9 @@ def check_init_blocks(warnings):
             rows.append(status(runtime, "not installed"))
             continue
         installed = next(
-            (name for name, block in blocks.items() if match[0].rstrip("\n") == block), "unknown",
+            (name for name, block in blocks.items()
+             if match[0].replace("\r\n", "\n").rstrip("\n") == block),
+            "unknown",
         )
         details = {"path": str(path), "installed_mode": installed}
         if mode is None:
@@ -648,10 +659,11 @@ def check(root):
         hashes = None
 
     cache_entries = []
+    codex_retained = []
     for runtime in ("claude", "codex", "antigravity"):
         start = len(rows)
         try:
-            for path, version in installations(runtime, cache_entries):
+            for path, version in installations(runtime, cache_entries, codex_retained):
                 if hashes is None:
                     rows.append(status(runtime, "unreadable", reason="cannot read checkout files"))
                 else:
@@ -660,6 +672,10 @@ def check(root):
             rows.append(unreadable(runtime, error, "cannot read plugin directory"))
         if start == len(rows):
             rows.append(status(runtime, "not installed"))
+    for old_path in codex_retained:
+        report["warnings"].append(
+            f"Codex cache: older version {old_path.name} retained [{old_path}]"
+        )
 
     orca = list(check_orca(root))
     if any("expected_version" in row for row in orca):
