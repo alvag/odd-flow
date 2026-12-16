@@ -386,6 +386,8 @@ def read_raw():
             hint = (". A terminal sandbox or OS permissions may block reads outside the workspace."
                     " Re-run the command outside the sandbox.")
         raise ProfileError(f"{path}: cannot read profiles: {exc}{hint}") from exc
+    except UnicodeDecodeError as exc:
+        raise ProfileError(f"{path}: cannot read profiles: not UTF-8 ({exc})") from exc
     try:
         return text, json.loads(text)
     except json.JSONDecodeError as exc:
@@ -443,6 +445,8 @@ def validate_doc(doc, path):
             if "fallback" in entry:
                 validate_fallback(entry["fallback"], where)
     default = doc.get("default")
+    if default is not None and not isinstance(default, str):
+        raise ProfileError(f"{path}: 'default' must be a string")
     if default is not None and default not in profiles:
         raise ProfileError(f"{path}: default profile '{default}' is not defined")
     workflow = doc.get("workflow", {})
@@ -476,6 +480,8 @@ def read_session():
         if _has_file_ancestor(path):
             raise ProfileError(f"{path}: unreadable session binding: parent is not a directory") from exc
         return {}, var
+    except UnicodeDecodeError as exc:
+        raise ProfileError(f"{path}: unreadable session binding: not UTF-8 ({exc})") from exc
     except (OSError, json.JSONDecodeError) as exc:
         raise ProfileError(f"{path}: unreadable session binding: {exc}") from exc
     if not isinstance(data, dict):
