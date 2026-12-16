@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Exercise only the public CLI and Claude Code hook payload.
 set -u
-unset CLAUDE_PLUGIN_DATA PLUGIN_DATA
+unset CLAUDE_PLUGIN_DATA PLUGIN_DATA GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 CLI="$ROOT/skills/odd-flow/scripts/surface.py"
 HOOK="$ROOT/scripts/pre-tool-use.py"
@@ -156,6 +156,14 @@ cli_error() {
     grep -F '../escape' "$T/err" | grep -Fq 'parent segment'
 }
 expect cli_error
+label='S8 CLI usage error keeps argparse usage line and exits 2'
+python3 -I "$CLI" check >"$T/out" 2>"$T/err"
+code=$?
+cli_usage_error() {
+  [[ "$code" == 2 && ! -s "$T/out" ]] &&
+    grep -Fq 'usage: surface.py check' "$T/err"
+}
+expect cli_usage_error
 
 launch_forms() {
   local command
@@ -279,5 +287,365 @@ python3 -I "$CLI" check "$native_t/closed fence.md" >"$T/out" 2>"$T/err"
 code=$?
 closed_fence() { [[ "$code" == 0 && ! -s "$T/err" && "$(tr -d '\r' <"$T/out")" == src/main.py ]]; }
 expect closed_fence
+
+# --- baseline / changed / pin subcommands ---
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
+
+run_git_id() {
+  git -C "$1" -c user.name=Test -c user.email=test@example.com "${@:2}"
+}
+
+snapshot_git_state() {
+  local repo="$1" out="$2" idx
+  idx=$(git -C "$repo" rev-parse --git-path index)
+  [[ "$idx" == /* ]] || idx="$repo/$idx"
+  {
+    printf 'HEAD='; git -C "$repo" rev-parse --verify HEAD 2>/dev/null || printf 'UNBORN'
+    printf '\nREFS:\n'
+    git -C "$repo" show-ref || true
+    printf 'STATUS:\n'
+    git -C "$repo" status --porcelain=v1 --untracked-files=all
+    printf 'INDEX:'
+    if [[ -f "$idx" ]]; then
+      python3 -I -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$idx"
+    else
+      printf 'ABSENT\n'
+    fi
+  } >"$out"
+}
+
+R1="$T/repo1"
+mkdir -p "$R1/src" "$R1/docs/sub" "$R1/notes"
+git -C "$R1" init -q
+printf 'tracked\n' >"$R1/src/keep.py"
+printf 'dirty\n' >"$R1/src/pre_dirty.py"
+printf 'old\n' >"$R1/src/rename_me.py"
+printf 'gone\n' >"$R1/src/delete_me.py"
+printf 'doc\n' >"$R1/docs/sub/guide.md"
+run_git_id "$R1" add -A
+run_git_id "$R1" commit -m initial -q
+BASE_HEAD=$(git -C "$R1" rev-parse HEAD)
+
+# Pre-existing dirty tracked file and pre-existing untracked file before baseline.
+printf 'pre-dirty-edit\n' >>"$R1/src/pre_dirty.py"
+printf 'pre-untracked\n' >"$R1/pre_untracked.txt"
+
+cat >"$T/spec1.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `src/new.py`
+- `src/staged.py`
+- `src/pre_dirty.py`
+- `src/delete_me.py`
+- `src/rename_me.py`
+- `src/renamed.py`
+- `docs/**/*.md`
+EOF
+
+cat >"$T/spec2.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `notes\.\extra`
+EOF
+
+snapshot_git_state "$R1" "$T/state_before"
+
+# Baseline with no Git identity configured anywhere, invoked from a subdirectory.
+BASELINE=$(cd "$R1/src" && python3 -I "$CLI" baseline 2>"$T/err")
+code=$?
+label='baseline succeeds without configured identity from a subdir'
+baseline_ok() {
+  [[ "$code" == 0 && ! -s "$T/err" && -n "$BASELINE" ]] &&
+    [[ "$(git -C "$R1" rev-parse "$BASELINE^1")" == "$BASE_HEAD" ]] &&
+    git -C "$R1" rev-parse --verify --quiet "$BASELINE^2" >/dev/null
+}
+expect baseline_ok
+
+# Untracked new file outside the surface -> exit 1, named on stderr and stdout.
+printf 'outside\n' >"$R1/leak.txt"
+(cd "$R1/docs" && python3 -I "$CLI" changed "$BASELINE" "$native_t/spec1.md") >"$T/out" 2>"$T/err"
+code=$?
+label='changed exits 1 and names untracked out-of-surface file'
+out_of_surface_ok() {
+  [[ "$code" == 1 ]] &&
+    [[ "$(tr -d '\r' <"$T/out")" == "leak.txt" ]] &&
+    grep -Fq 'odd-flow: outside the allowed edit surfaces:' "$T/err" &&
+    grep -Fq 'leak.txt' "$T/err"
+}
+expect out_of_surface_ok
+rm -f "$R1/leak.txt"
+
+# Writer edits: untracked inside surface, staged-only, pre-existing dirty edited again,
+# deletion, rename, ** glob (0 and multi segments), and spec2 directory/backslash/. normalization.
+# Pre-existing pre_untracked.txt is left untouched.
+printf 'new\n' >"$R1/src/new.py"
+printf 'staged\n' >"$R1/src/staged.py"
+git -C "$R1" add "$R1/src/staged.py"
+printf 'writer-also-edited\n' >>"$R1/src/pre_dirty.py"
+rm -f "$R1/src/delete_me.py"
+mv "$R1/src/rename_me.py" "$R1/src/renamed.py"
+printf 'rootdoc\n' >"$R1/docs/root.md"
+printf 'deepdoc\n' >"$R1/docs/sub/extra.md"
+mkdir -p "$R1/notes/extra/sub"
+printf 'note\n' >"$R1/notes/extra/sub/a.txt"
+
+(cd "$R1" && python3 -I "$CLI" changed "$BASELINE" "$native_t/spec1.md" "$native_t/spec2.md") >"$T/out" 2>"$T/err"
+code=$?
+label='changed lists all writer edits across two specs and omits untouched pre-existing dirty/untracked'
+changed_union_ok() {
+  local expected
+  expected=$'docs/root.md\ndocs/sub/extra.md\nnotes/extra/sub/a.txt\nsrc/delete_me.py\nsrc/new.py\nsrc/pre_dirty.py\nsrc/rename_me.py\nsrc/renamed.py\nsrc/staged.py'
+  [[ "$code" == 0 && ! -s "$T/err" ]] &&
+    [[ "$(tr -d '\r' <"$T/out")" == "$expected" ]]
+}
+expect changed_union_ok
+
+# Directory entry must not match a sibling prefix (notes/extra must not match notes/extra2/x).
+printf 'sibling\n' >"$R1/notes/extra2.txt"
+(cd "$R1" && python3 -I "$CLI" changed "$BASELINE" "$native_t/spec2.md") >"$T/out" 2>"$T/err"
+code=$?
+label='changed rejects sibling prefix outside directory entry'
+sibling_reject() { [[ "$code" == 1 ]] && grep -Fq 'notes/extra2.txt' "$T/err"; }
+expect sibling_reject
+rm -f "$R1/notes/extra2.txt"
+
+# Pin candidate commit without identity configured; warns on pre_dirty.py, excludes pre_untracked.txt.
+CAND=$(cd "$R1/src" && python3 -I "$CLI" pin "$BASELINE" "$native_t/spec1.md" "$native_t/spec2.md" -m "cand msg" 2>"$T/err")
+code=$?
+label='pin creates single-parent candidate with only writer paths and warns on pre-existing dirty edit'
+pin_ok() {
+  local expected
+  expected=$'docs/root.md\ndocs/sub/extra.md\nnotes/extra/sub/a.txt\nsrc/delete_me.py\nsrc/new.py\nsrc/pre_dirty.py\nsrc/rename_me.py\nsrc/renamed.py\nsrc/staged.py'
+  [[ "$code" == 0 && -n "$CAND" ]] &&
+    grep -Fq 'src/pre_dirty.py' "$T/err" &&
+    [[ "$(git -C "$R1" rev-list --parents -n1 "$CAND")" == "$CAND $BASE_HEAD" ]] &&
+    [[ "$(git -C "$R1" diff --name-only --no-renames "$BASE_HEAD" "$CAND" | LC_ALL=C sort)" == "$expected" ]] &&
+    [[ "$(git -C "$R1" log -1 --format=%s "$CAND")" == "cand msg" ]] &&
+    ! git -C "$R1" ls-tree -r --name-only "$CAND" | grep -Fqx 'pre_untracked.txt'
+}
+expect pin_ok
+
+# --base overrides the candidate parent.
+run_git_id "$R1" commit --allow-empty -m "parent advance" -q
+NEW_BASE=$(git -C "$R1" rev-parse HEAD)
+# Reset state snapshot check baseline after our explicit commit? No, check before/after pin specifically!
+snapshot_git_state "$R1" "$T/state_before_pin2"
+CAND2=$(cd "$R1" && python3 -I "$CLI" pin "$BASELINE" "$native_t/spec1.md" "$native_t/spec2.md" --base "$NEW_BASE" 2>"$T/err")
+code=$?
+snapshot_git_state "$R1" "$T/state_after_pin2"
+label='pin --base uses explicit base commit and leaves real index, HEAD, refs, status untouched'
+pin_base_ok() {
+  [[ "$code" == 0 && -n "$CAND2" ]] &&
+    [[ "$(git -C "$R1" rev-list --parents -n1 "$CAND2")" == "$CAND2 $NEW_BASE" ]] &&
+    cmp -s "$T/state_before_pin2" "$T/state_after_pin2"
+}
+expect pin_base_ok
+
+# Also verify baseline + changed + pin together never changed real index, HEAD, refs, status in a clean repo.
+R2="$T/repo2"
+mkdir -p "$R2"
+git -C "$R2" init -q
+printf 'a\n' >"$R2/a.txt"
+run_git_id "$R2" add -A
+run_git_id "$R2" commit -m init -q
+printf 'staged-only\n' >"$R2/s.txt"
+git -C "$R2" add "$R2/s.txt"
+snapshot_git_state "$R2" "$T/r2_before_base"
+B2=$(cd "$R2" && python3 -I "$CLI" baseline 2>"$T/err")
+code_b=$?
+snapshot_git_state "$R2" "$T/r2_after_base"
+printf 'w\n' >"$R2/a.txt"
+cat >"$T/r2_spec.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `a.txt`
+EOF
+snapshot_git_state "$R2" "$T/r2_before_pin"
+(cd "$R2" && python3 -I "$CLI" changed "$B2" "$native_t/r2_spec.md") >"$T/out" 2>"$T/err"
+code_c=$?
+P2=$(cd "$R2" && python3 -I "$CLI" pin "$B2" "$native_t/r2_spec.md" 2>"$T/err")
+code_p=$?
+snapshot_git_state "$R2" "$T/r2_after_pin"
+label='baseline, changed, and pin leave real index, HEAD, refs, and status byte-identical'
+preserve_ok() {
+  [[ "$code_b" == 0 && "$code_c" == 0 && "$code_p" == 0 && -n "$P2" ]] &&
+    cmp -s "$T/r2_before_base" "$T/r2_after_base" &&
+    cmp -s "$T/r2_before_pin" "$T/r2_after_pin" &&
+    [[ "$(git -C "$R2" diff --name-only --no-renames "$B2^" "$P2")" == "a.txt" ]]
+}
+expect preserve_ok
+
+# Shadow Git dir via GIT_DIR/GIT_WORK_TREE with --ignored (new ignored file + deletion in ignored dir).
+G_DIR="$T/shadow"
+F_DIR="$T/folder"
+mkdir -p "$G_DIR" "$F_DIR/ignored_dir"
+printf 'ignored_dir/\n*.log\n' >"$F_DIR/.gitignore"
+printf 'old\n' >"$F_DIR/ignored_dir/old.txt"
+printf 'keep\n' >"$F_DIR/ignored_dir/keep.txt"
+git --git-dir="$G_DIR/.git" --work-tree="$F_DIR" init -q
+
+SB=$(GIT_DIR="$G_DIR/.git" GIT_WORK_TREE="$F_DIR" python3 -I "$CLI" baseline --ignored 2>"$T/err")
+code=$?
+label='shadow baseline --ignored creates parentless commit when HEAD is unborn'
+shadow_base_ok() {
+  [[ "$code" == 0 && ! -s "$T/err" && -n "$SB" ]] &&
+    [[ "$(git --git-dir="$G_DIR/.git" rev-list --parents -n1 "$SB")" == "$SB" ]]
+}
+expect shadow_base_ok
+
+rm -f "$F_DIR/ignored_dir/old.txt"
+printf 'newlog\n' >"$F_DIR/app.log"
+cat >"$T/shadow_spec.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `ignored_dir/old.txt`
+- `app.log`
+EOF
+GIT_DIR="$G_DIR/.git" GIT_WORK_TREE="$F_DIR" python3 -I "$CLI" changed "$SB" "$native_t/shadow_spec.md" --ignored >"$T/out" 2>"$T/err"
+code=$?
+label='shadow changed --ignored detects new ignored file and deletion inside ignored dir'
+shadow_changed_ok() {
+  [[ "$code" == 0 && ! -s "$T/err" ]] &&
+    [[ "$(tr -d '\r' <"$T/out")" == $'app.log\nignored_dir/old.txt' ]]
+}
+expect shadow_changed_ok
+
+SP=$(GIT_DIR="$G_DIR/.git" GIT_WORK_TREE="$F_DIR" python3 -I "$CLI" pin "$SB" "$native_t/shadow_spec.md" --ignored 2>"$T/err")
+code=$?
+label='shadow pin --ignored uses baseline as parent and pins ignored add and deletion'
+shadow_pin_ok() {
+  [[ "$code" == 0 && ! -s "$T/err" && -n "$SP" ]] &&
+    [[ "$(git --git-dir="$G_DIR/.git" rev-list --parents -n1 "$SP")" == "$SP $SB" ]] &&
+    [[ "$(git --git-dir="$G_DIR/.git" diff --name-only --no-renames "$SB" "$SP")" == $'app.log\nignored_dir/old.txt' ]]
+}
+expect shadow_pin_ok
+
+# Bad baseline revision exits 2 with odd-flow: on stderr.
+(cd "$R2" && python3 -I "$CLI" changed "not-a-commit" "$native_t/r2_spec.md") >"$T/out" 2>"$T/err"
+code=$?
+label='changed with bad baseline exits 2 with odd-flow error'
+bad_changed() { [[ "$code" == 2 && ! -s "$T/out" ]] && grep -Fq 'odd-flow: ' "$T/err"; }
+expect bad_changed
+
+(cd "$R2" && python3 -I "$CLI" pin "not-a-commit" "$native_t/r2_spec.md") >"$T/out" 2>"$T/err"
+code=$?
+label='pin with bad baseline exits 2 with odd-flow error'
+bad_pin() { [[ "$code" == 2 && ! -s "$T/out" ]] && grep -Fq 'odd-flow: ' "$T/err"; }
+expect bad_pin
+
+# Staged out-of-surface edit with worktree restored from HEAD must be caught by changed and pin.
+R3="$T/repo3"
+mkdir -p "$R3"
+git -C "$R3" init -q
+printf 'a0\n' >"$R3/allowed.py"
+printf 'l0\n' >"$R3/locked.py"
+run_git_id "$R3" add -A
+run_git_id "$R3" commit -m init -q
+cat >"$T/r3_spec.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `allowed.py`
+EOF
+B3=$(cd "$R3" && python3 -I "$CLI" baseline 2>"$T/err")
+printf 'staged-out\n' >"$R3/locked.py"
+git -C "$R3" add "$R3/locked.py"
+printf 'l0\n' >"$R3/locked.py"
+(cd "$R3" && python3 -I "$CLI" changed "$B3" "$native_t/r3_spec.md") >"$T/out" 2>"$T/err"
+code=$?
+label='changed catches staged out-of-surface edit after worktree restore'
+staged_restored_changed() {
+  [[ "$code" == 1 ]] &&
+    [[ "$(tr -d '\r' <"$T/out")" == "locked.py" ]] &&
+    grep -Fq 'odd-flow: outside the allowed edit surfaces:' "$T/err" &&
+    grep -Fq 'locked.py' "$T/err"
+}
+expect staged_restored_changed
+
+(cd "$R3" && python3 -I "$CLI" pin "$B3" "$native_t/r3_spec.md") >"$T/out" 2>"$T/err"
+code=$?
+label='pin refuses staged out-of-surface edit with no commit'
+staged_restored_pin() {
+  [[ "$code" == 1 && ! -s "$T/out" ]] &&
+    grep -Fq 'odd-flow: outside the allowed edit surfaces:' "$T/err" &&
+    grep -Fq 'locked.py' "$T/err"
+}
+expect staged_restored_pin
+
+# pin refuses an out-of-surface edit made after a passing changed check.
+git -C "$R3" reset -q HEAD -- "$R3/locked.py"
+printf 'a1\n' >"$R3/allowed.py"
+(cd "$R3" && python3 -I "$CLI" changed "$B3" "$native_t/r3_spec.md") >"$T/out" 2>"$T/err"
+code_pass=$?
+printf 'late\n' >"$R3/locked.py"
+(cd "$R3" && python3 -I "$CLI" pin "$B3" "$native_t/r3_spec.md") >"$T/out" 2>"$T/err"
+code=$?
+label='pin refuses out-of-surface edit added after passing changed'
+pin_recheck_refuse() {
+  [[ "$code_pass" == 0 && "$code" == 1 && ! -s "$T/out" ]] &&
+    grep -Fq 'odd-flow: outside the allowed edit surfaces:' "$T/err" &&
+    grep -Fq 'locked.py' "$T/err"
+}
+expect pin_recheck_refuse
+rm -f "$R3/locked.py"
+git -C "$R3" checkout -- "$R3/locked.py" "$R3/allowed.py"
+
+# A baseline commit with a first parent but no second parent (such as HEAD after a second commit) exits 2.
+run_git_id "$R3" commit --allow-empty -m second -q
+(cd "$R3" && python3 -I "$CLI" changed HEAD "$native_t/r3_spec.md") >"$T/out" 2>"$T/err"
+code=$?
+label='changed rejects HEAD without a second parent'
+missing_p2_changed() { [[ "$code" == 2 && ! -s "$T/out" ]] && grep -Fq 'odd-flow: ' "$T/err"; }
+expect missing_p2_changed
+
+(cd "$R3" && python3 -I "$CLI" pin HEAD "$native_t/r3_spec.md") >"$T/out" 2>"$T/err"
+code=$?
+label='pin rejects HEAD without a second parent'
+missing_p2_pin() { [[ "$code" == 2 && ! -s "$T/out" ]] && grep -Fq 'odd-flow: ' "$T/err"; }
+expect missing_p2_pin
+
+# Unmerged index entries exit 2 with odd-flow: message.
+BLOB=$(git -C "$R3" rev-parse HEAD:allowed.py)
+printf '100644 %s 1\tallowed.py\n100644 %s 2\tallowed.py\n' "$BLOB" "$BLOB" | git -C "$R3" update-index --index-info
+(cd "$R3" && python3 -I "$CLI" baseline) >"$T/out" 2>"$T/err"
+code=$?
+label='baseline fails closed on unmerged index entries'
+unmerged_fail() { [[ "$code" == 2 && ! -s "$T/out" ]] && grep -Fq 'odd-flow: ' "$T/err" && grep -Fqi 'unmerged' "$T/err"; }
+expect unmerged_fail
+
+# Repo with no commits at baseline whose first commit lands during the writer run.
+R4="$T/repo4"
+mkdir -p "$R4/odd/tasks"
+git -C "$R4" init -q
+cat >"$T/r4_spec.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `w.py`
+- `odd/tasks/x.md`
+EOF
+B4=$(cd "$R4" && python3 -I "$CLI" baseline 2>"$T/err")
+printf 'writer\n' >"$R4/w.py"
+printf 'task\n' >"$R4/odd/tasks/x.md"
+run_git_id "$R4" add "$R4/odd/tasks/x.md"
+run_git_id "$R4" commit -m "first commit" -q
+FIRST_HEAD=$(git -C "$R4" rev-parse HEAD)
+(cd "$R4" && python3 -I "$CLI" changed "$B4" "$native_t/r4_spec.md") >"$T/out" 2>"$T/err"
+code_c=$?
+P4=$(cd "$R4" && python3 -I "$CLI" pin "$B4" "$native_t/r4_spec.md" --base HEAD 2>"$T/err_pin")
+code_p=$?
+label='unborn-baseline changed and pin --base HEAD succeed after first commit lands'
+unborn_then_head() {
+  [[ "$code_c" == 0 && "$code_p" == 0 && ! -s "$T/err" ]] &&
+    [[ "$(tr -d '\r' <"$T/out")" == $'odd/tasks/x.md\nw.py' ]] &&
+    [[ "$(git -C "$R4" rev-list --parents -n1 "$P4")" == "$P4 $FIRST_HEAD" ]] &&
+    [[ "$(git -C "$R4" diff --name-only --no-renames "$FIRST_HEAD" "$P4")" == "w.py" ]]
+}
+expect unborn_then_head
 
 [ "$fail" -eq 0 ]

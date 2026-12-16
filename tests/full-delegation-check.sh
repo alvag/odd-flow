@@ -143,9 +143,9 @@ parent_writes='The parent writes only: scratch files outside the workspace (spec
   && ok "full delegation: closed parent write list in both prompts" || ko "full delegation: closed parent write list in both prompts" "missing from mode or core: $parent_writes"
 nogit=$(cat "$S/references/no-git-folders.md")
 has "non-Git writers: shadow snapshot command" 'git --git-dir="$G/.git" --work-tree="$folder" init -q' "$nogit"
-has "non-Git writers: shadow baseline includes ignored files" 'run `add -A -f` and `commit --allow-empty -m "Writer baseline"`' "$nogit"
-has "non-Git writers: shadow status includes type changes" '` T` if its type changes (for example, if a symlink replaces the file)' "$nogit"
-has "non-Git writers: shadow candidate force-adds ignored paths" 'to the temporary index with `git add -A -f -- <paths>` because plain `git add` exits 1 for a deletion inside an ignored directory and for a new `!!` file' "$nogit"
+has "non-Git writers: shadow baseline includes ignored files" 'GIT_DIR="$G/.git" GIT_WORK_TREE="$folder" python3 -I <skill-dir>/scripts/surface.py baseline --ignored' "$nogit"
+has "non-Git writers: shadow check uses changed --ignored" 'surface.py changed <baseline> <spec-file>... --ignored' "$nogit"
+has "non-Git writers: shadow candidate uses pin --ignored" 'surface.py pin <baseline> <spec-file>... --ignored' "$nogit"
 folders=$(sed -n '/^## Project folders without Git$/,/^## /p' "$S/references/no-git-folders.md")
 has "non-Git writers: remove only task-registered folders at close" 'At task close, if you registered the folder for this task, wait until the writer'\''s terminal is closed, then run `orca project setup-delete --setup <id> --force` using the setup whose `path` in `orca project setups --json` matches the folder'\''s real path. Leave any pre-existing entry in place.' "$folders"
 delegation=$(cat "$S/references/delegation.md")

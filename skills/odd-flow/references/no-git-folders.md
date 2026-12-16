@@ -17,12 +17,10 @@ At task close, if you registered the folder for this task, wait until the writer
 
 ## Shadow snapshots
 
-Set `folder` to the real path and create `G=$(mktemp -d)` outside the folder. Run `git --git-dir="$G/.git" --work-tree="$folder" init -q`, then with the same Git options run `add -A -f` and `commit --allow-empty -m "Writer baseline"` (add `-c user.name=... -c user.email=...` before `commit` if identity is missing). Use that commit as the writer's base.
+Set `folder` to the real path, create `G=$(mktemp -d)` outside the folder, and run `git --git-dir="$G/.git" --work-tree="$folder" init -q`. Take the baseline with `GIT_DIR="$G/.git" GIT_WORK_TREE="$folder" python3 -I <skill-dir>/scripts/surface.py baseline --ignored`; this commit is the writer's base (in a shadow dir it has no parent, so `pin` uses it as the base).
 
 The forced baseline hashes and stores every ignored file, including dependency and build files, which can be slow and take up substantial space; it also copies ignored secrets such as `.env` into the scratch Git directory that the parent removes at close.
 
 A folder containing nested Git repositories is out of scope for shadow checks; dispatch each nested repository as its own Git workspace.
 
-On return, compare `git --git-dir="$G/.git" --work-tree="$folder" status --porcelain --untracked-files=all --ignored` with the writer's surface; every listed path counts against the surface. A file ignored at baseline now shows as ` M` if modified, ` D` if deleted, or ` T` if its type changes (for example, if a symlink replaces the file); `!!` lists only ignored files created after the baseline.
-
-Build the candidate commit as [What the parent passes](delegation.md#what-the-parent-passes) says, with the same Git options. For a shadow candidate, the parent adds the writer's paths to the temporary index with `git add -A -f -- <paths>` because plain `git add` exits 1 for a deletion inside an ignored directory and for a new `!!` file. Give `verify` the shadow Git directory with both commit pins. The parent removes `G` at close.
+On return, run `surface.py changed <baseline> <spec-file>... --ignored` and pin the candidate with `surface.py pin <baseline> <spec-file>... --ignored` under the same `GIT_DIR` and `GIT_WORK_TREE` variables. Give `verify` the shadow Git directory with both commit pins. The parent removes `G` at close.

@@ -14,7 +14,7 @@ Only when the primary launch fails before any work starts, for one of three reas
 
 Classify by an explicit availability error, never by exit code alone. Unknown-model signals were observed live; access and usage limits usually fail on turn 1, before work.
 
-Before any work: a writer's `git status --porcelain` (or [shadow status](no-git-folders.md#shadow-snapshots)) shows no edits from the failed attempt; a read-only role produced no report or partial work. If edits already exist, never re-run silently on the fallback: report under hard rule 3.
+Before any work: a writer's `git status --porcelain` (or [shadow `surface.py changed --ignored`](no-git-folders.md#shadow-snapshots)) shows no edits from the failed attempt; a read-only role produced no report or partial work. If edits already exist, never re-run silently on the fallback: report under hard rule 3.
 
 Signals per path:
 

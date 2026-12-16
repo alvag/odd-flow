@@ -1033,7 +1033,7 @@ required = {
         "hc_worker.py release", "--no-daemon", "bypass the terminal sandbox",
         "Remote `--on` workers are not covered here",
         "hc_worker.py batch", "--manifest", "disjoint writer", "Git repo root", "hc wait --children any --json", "children",
-        "report_file", "git diff --name-only", "union", "after the batch completes",
+        "report_file", "surface.py changed", "union", "after the batch completes",
         "after T#", "## Tasks", "Route", "done", "blocked (depends on T#)",
         "4 panes", "--max-tab-panes", "ODD_FLOW_HC_MAX_TAB_PANES", "odd-workers-<parent>-<k>", "status: null",
     ]),

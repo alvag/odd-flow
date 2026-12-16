@@ -38,7 +38,7 @@ Run `hc wait <terminal> --json` or `hc wait --children any --json` — **one wai
 ## Collect report and verify
 
 - Read `report_file` (fallback: `hc read <terminal> --lines 100`); handle `status: interaction_required` above.
-- Run `worker_done` checks ([delegation.md](delegation.md), Correction bounds): Return format, proof command, `git diff --name-only` vs `## Allowed edit surfaces`, update feature doc. For parallel writers in one worktree, check `git diff --name-only` union vs surfaces union; re-run proof command after the batch completes before marking `done`.
+- Run `worker_done` checks ([delegation.md](delegation.md), Correction bounds): Return format, proof command, [`surface.py changed`](delegation.md#allowed-edit-surfaces), update feature doc. For parallel writers in one worktree, pass one pre-batch baseline and all specs (union) to `surface.py changed`, and re-run proofs after the batch completes before marking `done`.
 - Corrections (within a worker's bound) continue the worker via `hc send <terminal>` (fresh per-turn `report_file`), then re-wait.
 
 ## Release and cleanup
