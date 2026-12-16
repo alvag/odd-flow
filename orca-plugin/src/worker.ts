@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { constants } from 'node:fs'
 import { access, readFile, readdir, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, delimiter, isAbsolute, join, resolve, win32 } from 'node:path'
+import { basename, isAbsolute, join, posix, win32 } from 'node:path'
 import type { HostMethods } from 'orca/host'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { createBlockedAlertTracker, deliverBlockedAlerts, formatWaitDuration, hasWorkerAttention, isNeedsHumanState,
@@ -123,32 +123,60 @@ const exec: ExecutableRunner = (executable, argv, env, signal, timeout = TIMEOUT
 
 export const runPython: Runner = (argv, env, signal) => exec('python3', argv, env, signal)
 
-export async function resolveOrcaExecutable(env: Env, bundled = BUNDLED_ORCA): Promise<string | undefined> {
-  const configured = env.ORCA_CLI_COMMAND
-  if (configured && isAbsolute(configured) && await isFile(configured)) {
-    // Node cannot launch .cmd or .bat with shell: false, and orca.cmd/.bat only wrap orca.exe.
-    if (process.platform !== 'win32' || !/\.(?:cmd|bat)$/i.test(configured)) return configured
-    const sibling = resolve(configured, '..', 'orca.exe')
-    if (await isFile(sibling)) return sibling
+const WIN32_FULLY_QUALIFIED = /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/
+const WIN32_BATCH_EXT = /\.(?:cmd|bat)$/i
+
+export type ResolveOrcaOptions = {
+  platform?: NodeJS.Platform
+  isFile?: (path: string) => Promise<boolean>
+  realpath?: (path: string) => Promise<string>
+}
+
+export async function resolveOrcaExecutable(
+  env: Env,
+  bundled = BUNDLED_ORCA,
+  { platform = process.platform, isFile: checkFile = isFile, realpath: resolveRealpath = realpath }: ResolveOrcaOptions = {}
+): Promise<string | undefined> {
+  const win = platform === 'win32'
+  const isAllowedPath = (path: string) => win ? WIN32_FULLY_QUALIFIED.test(path) : posix.isAbsolute(path)
+  const isAllowedWin32Binary = async (candidate: string): Promise<boolean> => {
+    if (!await checkFile(candidate)) return false
+    const resolved = await resolveRealpath(candidate).catch(() => null)
+    return resolved !== null && !WIN32_BATCH_EXT.test(resolved)
   }
-  if (process.platform === 'win32') {
+
+  const configured = env.ORCA_CLI_COMMAND
+  if (configured && isAllowedPath(configured)) {
+    if (!win) {
+      if (await checkFile(configured)) return configured
+    } else if (WIN32_BATCH_EXT.test(configured)) {
+      // Node cannot launch .cmd or .bat with shell: false, and orca.cmd/.bat only wrap orca.exe.
+      if (await checkFile(configured)) {
+        const sibling = win32.resolve(configured, '..', 'orca.exe')
+        if (await isAllowedWin32Binary(sibling)) return sibling
+      }
+    } else if (await isAllowedWin32Binary(configured)) {
+      return configured
+    }
+  }
+  if (win) {
     const path = env.PATH ?? env.Path ??
       Object.entries(env).find(([key, value]) => key.toLowerCase() === 'path' && value !== undefined)?.[1]
-    for (const directory of path?.split(delimiter) ?? []) {
-      if (!directory || !isAbsolute(directory)) continue
-      const candidate = resolve(directory, 'orca.exe')
-      if (await isFile(candidate)) return candidate
+    for (const directory of path?.split(win32.delimiter) ?? []) {
+      if (!directory || !isAllowedPath(directory)) continue
+      const candidate = win32.resolve(directory, 'orca.exe')
+      if (await isAllowedWin32Binary(candidate)) return candidate
     }
   } else {
-    for (const directory of (env.PATH ?? env.Path)?.split(delimiter) ?? []) {
-      if (!directory || !isAbsolute(directory)) continue
-      const candidate = resolve(directory, 'orca')
-      if (await isFile(candidate) && await access(candidate, constants.X_OK).then(() => true, () => false)) {
+    for (const directory of (env.PATH ?? env.Path)?.split(posix.delimiter) ?? []) {
+      if (!directory || !isAllowedPath(directory)) continue
+      const candidate = posix.resolve(directory, 'orca')
+      if (await checkFile(candidate) && await access(candidate, constants.X_OK).then(() => true, () => false)) {
         return candidate
       }
     }
   }
-  if (await isFile(bundled)) return bundled
+  if (await checkFile(bundled)) return bundled
 }
 
 function message(error: unknown): string {
@@ -570,7 +598,7 @@ export function createWorker({
       }
       return { agents, sessionBoundaries }
     }
-    const getScript = async () => resolveScript(home, await orca.settings.get('profileScript'))
+    const getScript = async () => resolveScript(home, await orca.settings.get('profileScript'), env)
     const cachedDispatches = new Map<string, CachedDispatch>()
     let cachedActiveIds = new Set<string>()
     let statusHead = new Set<string>()
