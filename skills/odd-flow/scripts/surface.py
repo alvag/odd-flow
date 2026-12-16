@@ -221,9 +221,22 @@ def _git_objects_dir(top, env):
     return os.path.abspath(str(Path(top) / os.fsdecode(raw).rstrip("\r\n")))
 
 
+def _quote_alt_entry(path):
+    if os.pathsep not in path and not path.startswith('"'):
+        return path
+    escaped = (
+        path.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+        .replace("\t", "\\t")
+    )
+    return f'"{escaped}"'
+
+
 def _temp_object_env(top, env, obj_dir):
     os.makedirs(obj_dir, exist_ok=True)
-    real_obj = _git_objects_dir(top, env)
+    real_obj = _quote_alt_entry(_git_objects_dir(top, env))
     existing_alts = env.get("GIT_ALTERNATE_OBJECT_DIRECTORIES", "")
     alts = os.pathsep.join([real_obj, existing_alts]) if existing_alts else real_obj
     return {

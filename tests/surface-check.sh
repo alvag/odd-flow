@@ -829,4 +829,61 @@ sub_gitlink_ok() {
 }
 expect sub_gitlink_ok
 
+# A repository path containing the alternates separator still snapshots.
+if [[ -z "$windows" ]]; then
+  R8="$T/repo8:colon"
+  mkdir -p "$R8/src"
+  git -C "$R8" init -q
+  printf 'v1\n' >"$R8/src/allowed.py"
+  run_git_id "$R8" add -A
+  run_git_id "$R8" commit -m init -q
+  cat >"$T/r8_spec.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `src/allowed.py`
+EOF
+  B8=$(cd "$R8" && python3 -I "$CLI" baseline 2>"$T/err")
+  code_b8=$?
+  printf 'v2\n' >"$R8/src/allowed.py"
+  (cd "$R8" && python3 -I "$CLI" changed "$B8" "$native_t/r8_spec.md") >"$T/out" 2>"$T/err_c8"
+  code_c8=$?
+  P8=$(cd "$R8" && python3 -I "$CLI" pin "$B8" "$native_t/r8_spec.md" 2>"$T/err_p8")
+  code=$?
+  label='baseline, changed, and pin work when the repository path contains a colon'
+  colon_ok() {
+    [[ "$code_b8" == 0 && "$code_c8" == 0 && "$code" == 0 && -n "$P8" ]] &&
+      [[ "$(tr -d '\r' <"$T/out")" == "src/allowed.py" ]] &&
+      [[ "$(git -C "$R8" diff --name-only "$P8^" "$P8")" == "src/allowed.py" ]]
+  }
+  expect colon_ok
+fi
+
+# A racily clean out-of-surface entry is rehashed, so a same-size edit is caught.
+R9="$T/repo9"
+mkdir -p "$R9/src"
+git -C "$R9" init -q
+git -C "$R9" config core.trustctime false
+git -C "$R9" config core.checkStat minimal
+printf 'v1\n' >"$R9/src/allowed.py"
+printf 'k\n' >"$R9/keep.txt"
+run_git_id "$R9" add -A
+run_git_id "$R9" commit -m init -q
+cat >"$T/r9_spec.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `src/allowed.py`
+EOF
+B9=$(cd "$R9" && python3 -I "$CLI" baseline 2>"$T/err")
+touch -t 202601010000.00 "$R9/keep.txt"
+git -C "$R9" add keep.txt
+printf 'z\n' >"$R9/keep.txt"
+touch -t 202601010000.00 "$R9/keep.txt" "$R9/.git/index"
+(cd "$R9" && python3 -I "$CLI" changed "$B9" "$native_t/r9_spec.md") >"$T/out" 2>"$T/err"
+code=$?
+label='changed catches a same-size out-of-surface edit to a racily clean index entry'
+racy_ok() { [[ -n "$B9" && "$code" == 1 ]] && grep -Fxq keep.txt "$T/err"; }
+expect racy_ok
+
 [ "$fail" -eq 0 ]
