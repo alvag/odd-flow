@@ -305,8 +305,10 @@ Both settings are optional.
   3. The Antigravity installation (`~/.gemini/config/plugins/odd-flow`).
 
   The plugin picks the newest version across these locations. Within each
-  cache it considers only the newest version directory, so a directory
-  without a script yields no candidate rather than an older directory.
+  cache it skips version directories marked with `.orphaned_at` unless every
+  version directory in that cache is marked, and then considers only the
+  newest remaining version directory, so a directory without a script yields no
+  candidate rather than an older directory.
   Antigravity's version comes from
   `.antigravity-plugin/plugin.json`; without a valid one it ranks last.
   On equal versions the copy whose `profile.py` has the newest modification
@@ -347,7 +349,12 @@ items stay non-clickable. If loading Orca runs, tasks, or workers fails for the 
 session, **Needs you** shows an error line warning that attention items may be
 incomplete. An idle or turn-finished session instead shows **waiting for you** on its session
 card. The card also shows the effective profile, role routing, and mode, with
-their sources. The panel reads this state when it loads. On agent status
+their sources (`Profile: <label> · Mode: <label>`, mapping sources to
+`Session choice`, `Environment override`, `Default profile` for profile or
+`Profile setting` for mode, `Built-in defaults`, or the raw source string when
+unrecognized). Role routing lists each resolved role route, any `review-*`
+overrides, and a compact `fallback → …` or `fallback unusable: <reason>` summary
+when configured. The panel reads this state when it loads. On agent status
 and workspace changes, the plugin worker refreshes it and sends the panel at
 most one update every 250 ms. Use **Refresh** to re-read values on demand.
 If Orca rate limits a refresh, the panel keeps showing the last state.
