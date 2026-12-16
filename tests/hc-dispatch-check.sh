@@ -279,6 +279,7 @@ env_run() {
     ${herdr_app_keep_mode+HERDR_APP_KEEP_MODE="$herdr_app_keep_mode"} \
     ${herdr_app_restore_mode+HERDR_APP_RESTORE_MODE="$herdr_app_restore_mode"} \
     ${override_max_tab_panes+ODD_FLOW_HC_MAX_TAB_PANES="$override_max_tab_panes"} \
+    ${override_codex_home+CODEX_HOME="$override_codex_home"} \
     "$PYEXE" -I "$W" "$@"
 }
 run_hc() { env_run "$@" 2>&1; }
@@ -401,11 +402,60 @@ if want_role:
 done <<'CASES'
 claude-writer|write-valid||test|["claude","--model","claude-opus-5-5","--effort","high","--settings","@SETTINGS@"]|# Role: write
 claude-plain|verify||test|["claude","--settings","@SETTINGS@"]|# Role: verify
-codex-second|review|--role review-second|test|["codex","--no-daemon","-m","gpt-6.2-sol","-c","model_reasoning_effort=medium","-c","check_for_update_on_startup=false"]|# Role: review
+codex-second|review|--role review-second|test|["codex","--no-daemon","-m","gpt-6.2-sol","-c","model_reasoning_effort=medium","-c","check_for_update_on_startup=false","-c","plugins.engram@engram.enabled=false"]|# Role: review
 pi|refute||test|["pi","--model","pi-fast","--thinking","low"]|# Role: refute
 custom-agent|explore||custom-plain|["my-agent"]|
 CASES
 
+
+# Launch: Codex workers disable the Engram plugin, and the engram MCP server only where Codex config declares it
+engram_table=$'[mcp_servers.engram]\ncommand = "engram"'
+engram_key=$'mcp_servers.engram.command = "engram"\n[other]'
+engram_late_key=$'[profiles.x]\nmcp_servers.engram.command = "engram"'
+engram_other=$'[mcp_servers.engram2]\ncommand = "engram"'
+while IFS='|' read -r label codex_home home_cfg codex_home_cfg proj_cfg cwd_rel want_mcp; do
+  rm -rf "$T/home/.codex" "$T/codex-home" "$T/proj"
+  mkdir -p "$T/codex-home" "$T/proj/.git" "$T/proj/sub"
+  [[ -n "$home_cfg" ]] && mkdir -p "$T/home/.codex" && printf '%s\n' "${!home_cfg}" >"$T/home/.codex/config.toml"
+  [[ -n "$codex_home_cfg" ]] && printf '%s\n' "${!codex_home_cfg}" >"$T/codex-home/config.toml"
+  [[ -n "$proj_cfg" ]] && mkdir -p "$T/proj/.codex" && printf '%s\n' "${!proj_cfg}" >"$T/proj/.codex/config.toml"
+  case "$codex_home" in
+    unset) unset override_codex_home ;;
+    blank) override_codex_home=" " ;;
+    set) override_codex_home="$T/codex-home" ;;
+  esac
+  out=$(override_profile=test rt launch --spec-file "$T/specs/review.md" --name "eg-$label" --cwd "$T/proj/$cwd_rel" --json)
+  ec=$?
+  unset override_codex_home
+  CHECK_CODE='
+ec, out, log_path, want_mcp = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4] == "yes"
+assert ec == 0, f"ec={ec} out={out}"
+_, child_part = child(log_path)
+argv = child_part[:-1]
+want = ["-c", "check_for_update_on_startup=false", "-c", "plugins.engram@engram.enabled=false"]
+if want_mcp:
+    want += ["-c", "mcp_servers.engram.enabled=false"]
+assert argv[-len(want):] == want, argv
+assert ("mcp_servers.engram.enabled=false" in argv) == want_mcp, argv
+'
+  if ((skip_multiline_argv)); then
+    echo "SKIP launch codex engram $label: csc.exe is missing, so the mock hc cannot pass a multi-line prompt"
+    continue
+  fi
+  check_py "launch codex engram overrides: $label" "$ec" "$out" "$T/hc.log" "$want_mcp"
+done <<'CASES'
+no-config|unset|||||no
+default-home-table|unset|engram_table||||yes
+codex-home-table|set||engram_table|||yes
+codex-home-wins-over-default|set|engram_table||||no
+blank-codex-home-default|blank|engram_table||||yes
+codex-home-top-level-key|set||engram_key|||yes
+codex-home-key-in-table|set||engram_late_key|||no
+codex-home-other-server|set||engram_other|||no
+project-config-at-cwd|unset|||engram_table||yes
+project-config-above-cwd|unset|||engram_table|sub|yes
+CASES
+rm -rf "$T/home/.codex" "$T/codex-home" "$T/proj"
 
 # Launch: text output
 out=$(rt launch --spec-file "$T/specs/explore.md" --name "txt-1" --cwd "$T/work")

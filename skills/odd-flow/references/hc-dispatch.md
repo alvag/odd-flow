@@ -47,7 +47,7 @@ Run `python3 <skill-dir>/scripts/hc_worker.py release <terminal> --json` (resolv
 
 ## Limits
 
-- Codex: `--no-daemon`.
+- Codex: `--no-daemon`; Engram disabled.
 - macOS Antigravity parent: bypass the terminal sandbox for `hc_worker.py`/`hc`.
 - Remote `--on` workers are not covered here.
 - Visible-pane race: `hc keys` targets the terminal, not a prompt ID (residual race in visible pane).
