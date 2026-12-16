@@ -181,6 +181,8 @@ Claude Code detects updates by reading `version` from `plugin.json` first, then 
 
 For every change published to `main` that users should receive, bump `version` to the same value in `.claude-plugin/plugin.json`, the `odd-flow` entry in `.claude-plugin/marketplace.json`, `.codex-plugin/plugin.json`, and `.antigravity-plugin/plugin.json`. Add an entry for the new version to [CHANGELOG.md](CHANGELOG.md) and check with `bash tests/version-check.sh`.
 
+A change to the profiles file format (a new accepted role, field or mode, or stricter validation in `skills/odd-flow/scripts/profile.py`) bumps the odd-flow version in the same change. Otherwise an older install at the same version can tie with the current one, and runtimes that update only on a version change keep a `profile.py` that rejects the new file. `tests/version-check.sh` pins a fingerprint of that format to the odd-flow version that introduced it and fails when the format changes; after the bump, set `PROFILES_FORMAT_PIN` to the new version and the fingerprint the failure prints.
+
 ## Profiles
 
 File at `~/.config/odd-flow/profiles.json`, edited by hand or through the profile commands (override with `ODD_FLOW_HOME`). See `skills/odd-flow/references/profiles.md` and `skills/odd-flow/assets/profiles.example.json`. A role may define an optional `fallback` for model availability failures (`skills/odd-flow/references/role-fallback.md`).

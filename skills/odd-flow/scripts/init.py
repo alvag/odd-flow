@@ -73,20 +73,13 @@ def config_dir(runtime):
     return Path.home() / default_dir
 
 
-def _resolve_target(runtime, explicit):
+def target_path(runtime, explicit):
     if explicit:
-        return os.path.abspath(os.path.expanduser(explicit)), False
+        return os.path.abspath(os.path.expanduser(explicit))
     runtime = runtime or detect_runtime()
     if runtime not in TARGETS:
         raise InitError("cannot detect the agent runtime; pass --runtime claude|codex|antigravity or --target <file>")
-    env_var, _ = CONFIG_DIRS[runtime]
-    from_env = bool(env_var and os.environ.get(env_var))
-    return os.path.join(str(config_dir(runtime)), TARGET_FILES[runtime]), from_env
-
-
-def target_path(runtime, explicit):
-    path, _ = _resolve_target(runtime, explicit)
-    return path
+    return os.path.join(str(config_dir(runtime)), TARGET_FILES[runtime])
 
 
 def resolve_mode(override):
@@ -210,7 +203,7 @@ def format_apply_lines(command, platform):
 
 
 def cmd_plan(args):
-    path, from_env = _resolve_target(args.runtime, args.target)
+    path = target_path(args.runtime, args.target)
     current = read_current(path)
     match = existing_block(current)
     mode, source, profile_source = resolve_mode_state(args.mode)
@@ -230,10 +223,9 @@ def cmd_plan(args):
     command = [sys.executable, os.path.abspath(__file__), "apply", "--mode", mode]
     if args.runtime is not None:
         command.extend(["--runtime", args.runtime])
-    if args.target is not None:
-        command.extend(["--target", path])
-    elif from_env:
-        command.extend(["--target", os.path.realpath(path)])
+    # Pin the planned file: apply in another process may detect another runtime or resolve
+    # a different directory. A derived target is pinned physically; an explicit one as given.
+    command.extend(["--target", path if args.target is not None else os.path.realpath(path)])
     print(format_apply_lines(command, os.name))
     if new == current:
         print("status: up to date, nothing to write")

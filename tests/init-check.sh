@@ -311,6 +311,29 @@ if [[ $fake_ps_supported == true ]]; then
   out=$(isolated PATH="$T/fake-bin:$PATH" CLAUDE_CODE_SESSION_ID=c ANTIGRAVITY_CONVERSATION_ID=a \
     FAKE_PS_CHAIN='/Users/u/.local/bin/claude|/Users/u/.local/bin/agy' python3 -I "$I" plan)
   [[ $? == 0 && "$out" == "target: $T/home/.claude/CLAUDE.md "* ]] && ok "Claude launched from agy: claude detected" || ko "nested claude detect" "$out"
+  # ps answers for plan and fails for the replayed apply, which then detects Claude by the fixed order.
+  nested_home="$T/nested-home"
+  mkdir -p "$nested_home"
+  nested_plan=$(isolated HOME="$nested_home" USERPROFILE="$nested_home" PATH="$T/fake-bin:$PATH" \
+    CLAUDE_CODE_SESSION_ID=c ANTIGRAVITY_CONVERSATION_ID=a FAKE_PS_LOG="$T/nested-ps.log" FAKE_PS_MAX_CALLS=1 \
+    FAKE_PS_CHAIN='/Users/u/.local/bin/agy|/Users/u/.local/bin/claude' python3 -I "$I" plan --mode organic); ec=$?
+  nested_apply=$(printf '%s\n' "$nested_plan" | bash_apply_line)
+  if [[ $ec == 0 && "$nested_plan" == "target: $nested_home/.gemini/GEMINI.md "* && "$nested_apply" == *"--target "* ]] &&
+      isolated HOME="$nested_home" USERPROFILE="$nested_home" PATH="$T/fake-bin:$PATH" \
+        CLAUDE_CODE_SESSION_ID=c ANTIGRAVITY_CONVERSATION_ID=a FAKE_PS_LOG="$T/nested-ps.log" FAKE_PS_MAX_CALLS=1 \
+        FAKE_PS_CHAIN='/Users/u/.local/bin/agy|/Users/u/.local/bin/claude' bash -c "$nested_apply" >/dev/null &&
+      cmp -s "$nested_home/.gemini/GEMINI.md" "$T/organic" && [[ ! -e "$nested_home/.claude" ]]; then
+    ok "apply replays the detected target when ps fails after plan"
+  else
+    ko "apply replays the detected target when ps fails after plan" "ec=$ec plan=$nested_plan apply=$nested_apply"
+  fi
+  # exec keeps the stub's pid on sleep, so the timeout kill closes the pipes.
+  mkdir -p "$T/hung-bin"
+  printf '#!/bin/sh\nexec sleep 30\n' > "$T/hung-bin/ps"
+  chmod +x "$T/hung-bin/ps"
+  out=$(isolated PATH="$T/hung-bin:$PATH" CLAUDE_CODE_SESSION_ID=c ANTIGRAVITY_CONVERSATION_ID=a \
+    python3 -I "$I" plan --target "$T/hung-ps.md"); ec=$?
+  [[ $ec == 0 && "$out" == *$'\n'"mode: organic ("* ]] && ok "a hung ps falls back within the mode deadline" || ko "hung ps mode deadline" "ec=$ec $out"
 else
   echo "SKIP nested runtime detection: Windows keeps the fixed order"
 fi
@@ -344,7 +367,7 @@ out=$(isolated HOME="$env_home" USERPROFILE="$env_home" CLAUDE_CONFIG_DIR="$cust
 out=$(isolated HOME="$env_home" USERPROFILE="$env_home" CLAUDE_CONFIG_DIR="$custom_claude" python3 -I "$I" apply --runtime claude --mode organic); ec=$?
 [[ $ec == 0 && -f "$custom_claude/CLAUDE.md" && ! -e "$env_home/.claude/CLAUDE.md" ]] && ok "CLAUDE_CONFIG_DIR writes Claude target without touching ~/.claude" || ko "CLAUDE_CONFIG_DIR apply" "$out"
 out=$(isolated HOME="$env_home" USERPROFILE="$env_home" CLAUDE_CONFIG_DIR="" python3 -I "$I" plan --runtime claude --mode organic); ec=$?
-[[ $ec == 0 ]] && target_is "$env_home/.claude/CLAUDE.md" "$out" && [[ "$(printf '%s\n' "$out" | bash_apply_line)" != *"--target"* ]] && ok "empty CLAUDE_CONFIG_DIR falls back to ~/.claude/CLAUDE.md" || ko "empty CLAUDE_CONFIG_DIR" "$out"
+[[ $ec == 0 ]] && target_is "$env_home/.claude/CLAUDE.md" "$out" && [[ "$(printf '%s\n' "$out" | bash_apply_line)" == *"--target "*".claude/CLAUDE.md" ]] && ok "empty CLAUDE_CONFIG_DIR falls back to ~/.claude/CLAUDE.md, pinned in apply" || ko "empty CLAUDE_CONFIG_DIR" "$out"
 
 custom_codex="$T/custom-codex"
 out=$(isolated HOME="$env_home" USERPROFILE="$env_home" CODEX_HOME="$custom_codex" python3 -I "$I" plan --runtime codex --mode organic); ec=$?
@@ -352,7 +375,7 @@ out=$(isolated HOME="$env_home" USERPROFILE="$env_home" CODEX_HOME="$custom_code
 out=$(isolated HOME="$env_home" USERPROFILE="$env_home" CODEX_HOME="$custom_codex" python3 -I "$I" apply --runtime codex --mode organic); ec=$?
 [[ $ec == 0 && -f "$custom_codex/AGENTS.md" && ! -e "$env_home/.codex/AGENTS.md" ]] && ok "CODEX_HOME writes Codex target without touching ~/.codex" || ko "CODEX_HOME apply" "$out"
 out=$(isolated HOME="$env_home" USERPROFILE="$env_home" CODEX_HOME="" python3 -I "$I" plan --runtime codex --mode organic); ec=$?
-[[ $ec == 0 ]] && target_is "$env_home/.codex/AGENTS.md" "$out" && [[ "$(printf '%s\n' "$out" | bash_apply_line)" != *"--target"* ]] && ok "empty CODEX_HOME falls back to ~/.codex/AGENTS.md" || ko "empty CODEX_HOME" "$out"
+[[ $ec == 0 ]] && target_is "$env_home/.codex/AGENTS.md" "$out" && [[ "$(printf '%s\n' "$out" | bash_apply_line)" == *"--target "*".codex/AGENTS.md" ]] && ok "empty CODEX_HOME falls back to ~/.codex/AGENTS.md, pinned in apply" || ko "empty CODEX_HOME" "$out"
 
 mkdir -p "$T/env-plan-a" "$T/env-apply-b"
 env_plan_a=$(cd "$T/env-plan-a" && pwd -P)
