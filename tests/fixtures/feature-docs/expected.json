@@ -78,6 +78,17 @@
       }
     ]
   },
+  "nbsp-after-branch.md": {
+    "title": "NBSP whitespace",
+    "branch": "feat/nbsp",
+    "tasks": [
+      {
+        "id": "T1",
+        "work": "Work",
+        "status": "pending"
+      }
+    ]
+  },
   "no-table.md": null,
   "non-ascii-boundary.md": {
     "title": "Non-ASCII boundary",

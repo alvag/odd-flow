@@ -3,7 +3,6 @@
 
 import argparse
 import json
-import os
 from pathlib import Path
 import re
 import runpy
@@ -11,8 +10,8 @@ import subprocess
 import sys
 
 TASK_STATUSES = ("pending", "in_progress", "done", "blocked", "dropped")
-BRANCH_RE = re.compile(r"\bBranch:\s*`([^`\r\n]+)`", re.ASCII)
-PROFILE_RE = re.compile(r"\bProfile:\s*`([^`\r\n]+)`", re.ASCII)
+BRANCH_RE = re.compile(r"(?<![0-9A-Za-z_])Branch:\s*`([^`\r\n]+)`")
+PROFILE_RE = re.compile(r"(?<![0-9A-Za-z_])Profile:\s*`([^`\r\n]+)`")
 
 
 def table_cells(line):
@@ -137,7 +136,12 @@ def format_text(report, head_short):
     lines = [f"Root: {report['root']}"]
     git_info = report["git"]
     if git_info["repository"]:
-        state = "dirty" if git_info["dirty"] else "clean"
+        if git_info["dirty"] is None:
+            state = "unknown"
+        elif git_info["dirty"]:
+            state = "dirty"
+        else:
+            state = "clean"
         if git_info["branch"] is not None:
             lines.append(f"Git: branch {git_info['branch']} ({state})")
         elif head_short:

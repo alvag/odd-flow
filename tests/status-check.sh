@@ -81,7 +81,9 @@ report check_outside_empty
 label='outside Git text output without odd/tasks exits 0'
 run "$T/empty"
 check_outside_empty_text() {
-  [[ "$code" == 0 && ! -s "$T/err" ]] && grep -qi 'unavailable\|not a Git' "$T/stdout" && grep -qi 'no feature' "$T/stdout"
+  [[ "$code" == 0 && ! -s "$T/err" ]] &&
+    grep -qxF 'Git: unavailable (not a Git repository)' "$T/stdout" &&
+    grep -qxF 'No feature documents found in odd/tasks/.' "$T/stdout"
 }
 report check_outside_empty_text
 
@@ -295,17 +297,17 @@ label='text output includes path, title, branch facts, profile, tasks with route
 run "$T/repo/sub"
 check_main_text() {
   [[ "$code" == 0 && ! -s "$T/err" ]] &&
-    grep -qF 'odd/tasks/01-active.md' "$T/stdout" &&
-    grep -qF 'Active feature' "$T/stdout" &&
-    grep -qF 'feat/active' "$T/stdout" &&
-    grep -qF 'antigravity-claude-gpt' "$T/stdout" &&
-    grep -qF 'orca:verify' "$T/stdout" &&
-    grep -qE '^  > T3 ' "$T/stdout" &&
-    grep -qE 'Next:.*T3' "$T/stdout" &&
-    grep -qF 'verified' "$T/stdout" &&
-    grep -qF 'skipped' "$T/stdout" &&
-    grep -qF 'missing' "$T/stdout" &&
-    grep -qF 'odd/tasks/04-broken.md' "$T/stdout"
+    grep -qxF 'Git: branch feat/active (clean)' "$T/stdout" &&
+    grep -qxF 'odd/tasks/01-active.md: Active feature' "$T/stdout" &&
+    grep -qxF '  Branch: feat/active [exists, checked out]' "$T/stdout" &&
+    grep -qxF '  Profile: antigravity-claude-gpt' "$T/stdout" &&
+    grep -qxF '  > T3 [in_progress] (orca:verify) Next task here' "$T/stdout" &&
+    grep -qxF '  Next: T3 [in_progress] (orca:verify) Next task here' "$T/stdout" &&
+    grep -qxF "  Candidates: $cand_ok -> verified" "$T/stdout" &&
+    grep -qxF '  Branch: feat/other [exists, not checked out]' "$T/stdout" &&
+    grep -qxF "  Candidates: $cand_ok -> skipped (branch is not checked out)" "$T/stdout" &&
+    grep -qxF '  Branch: feat/does-not-exist [missing]' "$T/stdout" &&
+    grep -qxF '  odd/tasks/04-broken.md' "$T/stdout"
 }
 report check_main_text
 
@@ -451,7 +453,7 @@ write_file "$T/repo/untracked.txt" "keep me"
 # Touch index with known content and verify status (text & json) leaves everything identical
 snapshot_state() {
   python3 -I - "$T/repo" "$1" <<'PY'
-import hashlib, json, os, subprocess, sys
+import hashlib, json, subprocess, sys
 from pathlib import Path
 
 repo = Path(sys.argv[1])
@@ -560,5 +562,97 @@ check_stale_readonly() {
   [[ "$stale_text_ok" == 1 && "$stale_json_ok" == 1 ]] && cmp -s "$T/snap_stale_before.json" "$T/snap_stale_after.json"
 }
 report check_stale_readonly
+
+# 9. Corrupt .git/index: root discovery succeeds, git status fails -> dirty: null in JSON and "unknown" in text
+git init -q "$T/corrupt-index" || exit 1
+g "$T/corrupt-index" checkout -q -b feat/corrupt || exit 1
+write_file "$T/corrupt-index/app.py" "base"
+commit "$T/corrupt-index" "base"
+printf 'not-an-index' >"$T/corrupt-index/.git/index"
+label='corrupt index reports dirty: null in JSON'
+run "$T/corrupt-index" --json
+check_dirty_unknown_json() {
+  [[ "$code" == 0 && ! -s "$T/err" ]] &&
+    python3 -I - "$T/stdout" <<'PY'
+import json, sys
+from pathlib import Path
+data = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+assert data["git"] == {"repository": True, "branch": "feat/corrupt", "dirty": None}, data["git"]
+PY
+}
+report check_dirty_unknown_json
+
+label='corrupt index prints unknown in text output'
+run "$T/corrupt-index"
+check_dirty_unknown_text() {
+  [[ "$code" == 0 && ! -s "$T/err" ]] &&
+    grep -qxF 'Git: branch feat/corrupt (unknown)' "$T/stdout"
+}
+report check_dirty_unknown_text
+
+# 10. Candidate order: two candidates modifying the same file verify only oldest-first
+git init -q "$T/cand-order" || exit 1
+g "$T/cand-order" checkout -q -b feat/order || exit 1
+write_file "$T/cand-order/same.py" "v0"
+commit "$T/cand-order" "base"
+write_file "$T/cand-order/same.py" "v1"
+ord_c1=$(candidate "$T/cand-order" same.py) || exit 1
+commit "$T/cand-order" "c1"
+write_file "$T/cand-order/same.py" "v2"
+ord_c2=$(candidate "$T/cand-order" same.py) || exit 1
+commit "$T/cand-order" "c2"
+
+write_file "$T/cand-order/odd/tasks/order.md" "# Candidate order
+
+Branch: \`feat/order\`.
+Candidates: \`$ord_c1\` \`$ord_c2\`.
+
+## Tasks
+
+| ID | Work | Status |
+|---|---|---|
+| T1 | First | done |
+| T2 | Second | done |"
+label='two same-file candidates in oldest-first order verify and keep JSON order'
+run "$T/cand-order" --json
+check_order_forward() {
+  [[ "$code" == 0 && ! -s "$T/err" ]] &&
+    python3 -I - "$T/stdout" "$ord_c1" "$ord_c2" <<'PY'
+import json, sys
+from pathlib import Path
+data = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+f = data["features"][0]
+assert f["candidates"] == [sys.argv[2], sys.argv[3]], f["candidates"]
+assert f["verify_delta"]["status"] == "verified", f["verify_delta"]
+PY
+}
+report check_order_forward
+
+write_file "$T/cand-order/odd/tasks/order.md" "# Candidate order
+
+Branch: \`feat/order\`.
+Candidates: \`$ord_c2\` \`$ord_c1\`.
+
+## Tasks
+
+| ID | Work | Status |
+|---|---|---|
+| T1 | First | done |
+| T2 | Second | done |"
+label='two same-file candidates in reversed order report unverified'
+run "$T/cand-order" --json
+check_order_reversed() {
+  [[ "$code" == 0 && ! -s "$T/err" ]] &&
+    python3 -I - "$T/stdout" "$ord_c2" "$ord_c1" <<'PY'
+import json, sys
+from pathlib import Path
+data = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+f = data["features"][0]
+assert f["candidates"] == [sys.argv[2], sys.argv[3]], f["candidates"]
+assert f["verify_delta"]["status"] == "unverified", f["verify_delta"]
+assert "same.py" in f["verify_delta"]["paths"], f["verify_delta"]
+PY
+}
+report check_order_reversed
 
 [[ "$fail" == 0 ]]
