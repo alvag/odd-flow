@@ -595,7 +595,8 @@ expect pin_recheck_refuse
 rm -f "$R3/locked.py"
 git -C "$R3" checkout -- "$R3/locked.py" "$R3/allowed.py"
 
-# A baseline commit without a second parent (such as HEAD) exits 2.
+# A baseline commit with a first parent but no second parent (such as HEAD after a second commit) exits 2.
+run_git_id "$R3" commit --allow-empty -m second -q
 (cd "$R3" && python3 -I "$CLI" changed HEAD "$native_t/r3_spec.md") >"$T/out" 2>"$T/err"
 code=$?
 label='changed rejects HEAD without a second parent'
@@ -616,5 +617,35 @@ code=$?
 label='baseline fails closed on unmerged index entries'
 unmerged_fail() { [[ "$code" == 2 && ! -s "$T/out" ]] && grep -Fq 'odd-flow: ' "$T/err" && grep -Fqi 'unmerged' "$T/err"; }
 expect unmerged_fail
+
+# Repo with no commits at baseline whose first commit lands during the writer run.
+R4="$T/repo4"
+mkdir -p "$R4/odd/tasks"
+git -C "$R4" init -q
+cat >"$T/r4_spec.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `w.py`
+- `odd/tasks/x.md`
+EOF
+B4=$(cd "$R4" && python3 -I "$CLI" baseline 2>"$T/err")
+printf 'writer\n' >"$R4/w.py"
+printf 'task\n' >"$R4/odd/tasks/x.md"
+run_git_id "$R4" add "$R4/odd/tasks/x.md"
+run_git_id "$R4" commit -m "first commit" -q
+FIRST_HEAD=$(git -C "$R4" rev-parse HEAD)
+(cd "$R4" && python3 -I "$CLI" changed "$B4" "$native_t/r4_spec.md") >"$T/out" 2>"$T/err"
+code_c=$?
+P4=$(cd "$R4" && python3 -I "$CLI" pin "$B4" "$native_t/r4_spec.md" --base HEAD 2>"$T/err_pin")
+code_p=$?
+label='unborn-baseline changed and pin --base HEAD succeed after first commit lands'
+unborn_then_head() {
+  [[ "$code_c" == 0 && "$code_p" == 0 && ! -s "$T/err" ]] &&
+    [[ "$(tr -d '\r' <"$T/out")" == $'odd/tasks/x.md\nw.py' ]] &&
+    [[ "$(git -C "$R4" rev-list --parents -n1 "$P4")" == "$P4 $FIRST_HEAD" ]] &&
+    [[ "$(git -C "$R4" diff --name-only --no-renames "$FIRST_HEAD" "$P4")" == "w.py" ]]
+}
+expect unborn_then_head
 
 [ "$fail" -eq 0 ]

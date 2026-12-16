@@ -269,9 +269,8 @@ def _checked_snapshot(args, *, print_paths):
     env = _git_env()
     top = _git_top(env)
     baseline = _resolve_commit(args.baseline, top=top, env=env)
-    head = _resolve_optional_rev("HEAD", top=top, env=env)
     base_index = _resolve_optional_rev(f"{baseline}^2", top=top, env=env)
-    if base_index is None and (head is not None or _resolve_optional_rev(f"{baseline}^1", top=top, env=env) is not None):
+    if base_index is None and _resolve_optional_rev(f"{baseline}^1", top=top, env=env) is not None:
         raise SurfaceError(f"baseline {args.baseline!r} has no second parent; it was not made by `surface.py baseline`")
     with _temp_dir() as tmpdir:
         snap_tree, index_tree = _snapshot_tree(top, env, tmpdir, ignored=args.ignored)
