@@ -14,18 +14,18 @@ metadata:
 
 ## Hard Rules
 
-1. Follow the active mode file named by `scripts/profile.py show`'s `mode:` line: `references/mode-organic.md` or `references/mode-full-delegation.md`. Load only one; a later `mode:` line for the other replaces earlier rules, including the session-start core block.
+1. Follow the active mode file named by `scripts/profile.py show`'s `mode:` line: `references/mode-organic.md` or `references/mode-full-delegation.md`. Load only that one; a later `mode:` line for the other replaces earlier rules, including the session-start core block.
 2. Before every launch, run `scripts/profile.py resolve <role>` (never reuse flags from memory) and print its `notice`.
-3. On agent/model launch failure, report role, profile and error. Never switch model or agent on your own; only the Without Orca fallback or a configured availability fallback (`references/role-fallback.md`) may switch, named by `notice`.
+3. On agent/model launch failure, report role, profile and error. Never switch model or agent on your own; only the Without Orca fallback or a configured role fallback on availability failure (`references/role-fallback.md`) may switch, named by `notice`.
 4. Quote user requirements verbatim (redact secrets: `references/delegation.md`); hand work to workers by reference, never paraphrase.
 5. The parent owns git, commits and scratch cleanup. Workers never commit, stage, delete scratch or launch workers.
 6. `/odd-flow init`, `--profile-default`, `--profile-mode` and `--create-profile` write only after the user confirms the shown diff. Only `scripts/profile.py` writes the profiles file.
 
 ## Execution Steps
 
-1. For profile/mode commands (`--profile`, `--profile-default`, `--profiles`, `--create-profile`, `--mode`, `--profile-mode`), load `references/profiles.md` (Commands). Otherwise run `python3 <skill-dir>/scripts/profile.py show`, report the profile and mode lines in one sentence, and load the named mode file.
+1. For profile/mode commands (`--profile`, `--profile-default`, `--profiles`, `--create-profile`, `--mode`, `--profile-mode`), load `references/profiles.md` (Commands). Otherwise run `python3 <skill-dir>/scripts/profile.py show`, report the profile and mode lines in one sentence, and load the mode file its `mode:` line names.
 2. Run each request through ODD: Authorize, Explore, Resolve uncertainty, Classify, Track (large only), Implement, Close.
-3. For `/odd-flow check [--json]`, run `python3 -I <skill-dir>/scripts/install_check.py [--json]`; for `/odd-flow status [--json]`, run `python3 -I <skill-dir>/scripts/status.py [--json]`. Relay output; never reinstall.
+3. For `/odd-flow check [--json]`, run `python3 -I <skill-dir>/scripts/install_check.py [--json]`; for `/odd-flow status [--json]`, run `python3 -I <skill-dir>/scripts/status.py [--json]`. Relay output; never reinstall on the user's behalf.
 
 ## Output Contract
 

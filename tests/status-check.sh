@@ -496,4 +496,69 @@ check_readonly() {
 }
 report check_readonly
 
+# Flag-like candidate token (`--help`) and Candidates: below header
+cat >"$T/repo/odd/tasks/01-active.md" <<'MD'
+# Active feature
+
+Objective: flag candidate. Branch: `feat/active`.
+Candidates: `--help`.
+
+## Tasks
+
+| ID | Work | Status |
+|---|---|---|
+| T1 | Next | pending |
+MD
+cat >"$T/repo/odd/tasks/05-below-header.md" <<'MD'
+# Below header candidates
+
+Branch: `feat/active`.
+
+## Notes
+
+Candidates: `0123456789012345678901234567890123456789`.
+
+## Tasks
+
+| ID | Work | Status |
+|---|---|---|
+| T1 | Work | pending |
+MD
+label='flag-like candidate token reports error and Candidates below header are ignored'
+run "$T/repo" --json
+check_cand_edge_cases() {
+  [[ "$code" == 0 && ! -s "$T/err" ]] &&
+    python3 -I - "$T/stdout" <<'PY'
+import json, sys
+from pathlib import Path
+data = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+by_path = {f["path"]: f for f in data["features"]}
+f1 = by_path["odd/tasks/01-active.md"]
+assert f1["candidates"] == ["--help"], f1
+assert f1["verify_delta"]["status"] == "error", f1["verify_delta"]
+f5 = by_path["odd/tasks/05-below-header.md"]
+assert f5["candidates"] == [], f5
+assert f5["verify_delta"] == {"status": "none", "commits": [], "paths": [], "reason": None}, f5["verify_delta"]
+PY
+}
+report check_cand_edge_cases
+
+# 8. Read-only proof with a stale index: a plain `git status` would refresh and rewrite .git/index here.
+stale_file=$(g "$T/repo" ls-files | head -n 1)
+python3 -I -c 'import os, sys, time; t = time.time() + 120; os.utime(sys.argv[1], (t, t))' "$T/repo/$stale_file" || exit 1
+snapshot_state "$T/snap_stale_before.json"
+run "$T/repo"
+stale_text_ok=0
+[[ "$code" == 0 && ! -s "$T/err" ]] && stale_text_ok=1
+run "$T/repo" --json
+stale_json_ok=0
+[[ "$code" == 0 && ! -s "$T/err" ]] && stale_json_ok=1
+snapshot_state "$T/snap_stale_after.json"
+
+label='running status with stale index stat data does not refresh or rewrite .git/index'
+check_stale_readonly() {
+  [[ "$stale_text_ok" == 1 && "$stale_json_ok" == 1 ]] && cmp -s "$T/snap_stale_before.json" "$T/snap_stale_after.json"
+}
+report check_stale_readonly
+
 [[ "$fail" == 0 ]]

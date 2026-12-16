@@ -11,6 +11,8 @@ import subprocess
 import sys
 
 TASK_STATUSES = ("pending", "in_progress", "done", "blocked", "dropped")
+BRANCH_RE = re.compile(r"\bBranch:\s*`([^`\r\n]+)`", re.ASCII)
+PROFILE_RE = re.compile(r"\bProfile:\s*`([^`\r\n]+)`", re.ASCII)
 
 
 def table_cells(line):
@@ -25,13 +27,13 @@ def parse_feature_doc(path, markdown):
     first_section = next((idx for idx, line in enumerate(lines) if re.match(r"^#{2,6}\s", line)), -1)
     header_lines = lines if first_section < 0 else lines[:first_section]
     header = "\n".join(header_lines)
-    branch_match = re.search(r"\bBranch:\s*`([^`\r\n]+)`", header)
+    branch_match = BRANCH_RE.search(header)
     branch = branch_match.group(1) if branch_match else ""
     section = next((idx for idx, line in enumerate(lines) if re.fullmatch(r"## Tasks\s*", line)), -1)
     if not title or not branch or section < 0:
         return None
 
-    profile_match = re.search(r"\bProfile:\s*`([^`\r\n]+)`", header)
+    profile_match = PROFILE_RE.search(header)
     profile = profile_match.group(1) if profile_match else None
     candidates = [
         tok
@@ -114,7 +116,7 @@ def run_verify_delta(root, candidates, *, in_git, checked_out):
     script = Path(__file__).with_name("verify_delta.py")
     try:
         proc = subprocess.run(
-            [sys.executable, "-I", str(script), *candidates],
+            [sys.executable, "-I", str(script), "--", *candidates],
             cwd=root,
             capture_output=True,
         )
@@ -255,7 +257,8 @@ def main():
             unparsed.append(rel_path)
             continue
         try:
-            text = doc_path.read_text(encoding="utf-8")
+            with doc_path.open("r", encoding="utf-8", newline="") as handle:
+                text = handle.read()
         except (OSError, UnicodeDecodeError):
             unparsed.append(rel_path)
             continue

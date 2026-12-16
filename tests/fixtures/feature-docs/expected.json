@@ -53,6 +53,7 @@
     "branch": "feat/orca-profile-plugin",
     "tasks": []
   },
+  "lone-cr.md": null,
   "malformed-separator.md": null,
   "missing-branch.md": null,
   "missing-title.md": null,
@@ -78,6 +79,17 @@
     ]
   },
   "no-table.md": null,
+  "non-ascii-boundary.md": {
+    "title": "Non-ASCII boundary",
+    "branch": "x",
+    "tasks": [
+      {
+        "id": "T1",
+        "work": "Work",
+        "status": "pending"
+      }
+    ]
+  },
   "wrong-cell-count.md": {
     "title": "Wrong cell count",
     "branch": "feat/wrong-cell-count",
