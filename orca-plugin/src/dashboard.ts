@@ -242,10 +242,24 @@ export function workerRows(input: {
   dispatches: RawDispatch[]; tasks: RawTask[]; agents: Agent[]; coordinator: string; runs: RawRun[]
   hidden: Pick<ReturnType<typeof hiddenDashboardWork>, 'runs'>
   sessionBoundary?: number
+  knownSessions?: Iterable<string>
 }) {
   const { dispatches, tasks, agents, coordinator, runs, hidden } = input
   const runIds = new Set(runs.filter((run) => run.coordinator_handle === coordinator).map((run) => run.id))
   const taskById = new Map(tasks.map((task) => [task.id, task]))
+  const knownSessions = new Set<string>()
+  for (const session of input.knownSessions ?? []) {
+    if (session) knownSessions.add(session)
+  }
+  for (const agent of agents) {
+    if (agent.terminalId) knownSessions.add(agent.terminalId)
+  }
+  const dispatchTerminalCounts = new Map<string, number>()
+  for (const dispatch of dispatches) {
+    if (dispatch.terminal) {
+      dispatchTerminalCounts.set(dispatch.terminal, (dispatchTerminalCounts.get(dispatch.terminal) ?? 0) + 1)
+    }
+  }
   const waitingTerminals = new Map(agents.filter((agent) => isNeedsHumanState(agent.state))
     .map((agent) => [agent.terminalId, agent]))
   const candidates = dispatches.map((dispatch) => {
@@ -261,6 +275,11 @@ export function workerRows(input: {
     const newestActive = active && !!terminal && !activeTerminals.has(terminal)
     if (active && terminal) activeTerminals.add(terminal)
     if (!task || !(task.created_by_terminal_handle === coordinator || (task.run_id && runIds.has(task.run_id)))) continue
+    const creator = task.created_by_terminal_handle
+    if (creator && creator !== coordinator && (
+      knownSessions.has(creator)
+      || (dispatchTerminalCounts.get(creator) ?? 0) > (terminal === creator ? 1 : 0)
+    )) continue
     if (dispatch.workspace) workspaceCandidates.add(dispatch.workspace)
     if (task.run_id && hidden.runs.has(task.run_id)) continue
     if (!active && beforeSession(startedAt, input.sessionBoundary)) continue

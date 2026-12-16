@@ -125,18 +125,23 @@ export const runPython: Runner = (argv, env, signal) => exec('python3', argv, en
 
 export async function resolveOrcaExecutable(env: Env, bundled = BUNDLED_ORCA): Promise<string | undefined> {
   const configured = env.ORCA_CLI_COMMAND
-  if (configured && isAbsolute(configured) && await isFile(configured)) return configured
+  if (configured && isAbsolute(configured) && await isFile(configured)) {
+    // Node cannot launch .cmd or .bat with shell: false, and orca.cmd/.bat only wrap orca.exe.
+    if (process.platform !== 'win32' || !/\.(?:cmd|bat)$/i.test(configured)) return configured
+    const sibling = resolve(configured, '..', 'orca.exe')
+    if (await isFile(sibling)) return sibling
+  }
   if (process.platform === 'win32') {
-    // Node cannot launch .cmd or .bat with shell: false, and orca.cmd only wraps orca.exe.
     const path = env.PATH ?? env.Path ??
       Object.entries(env).find(([key, value]) => key.toLowerCase() === 'path' && value !== undefined)?.[1]
     for (const directory of path?.split(delimiter) ?? []) {
-      if (!directory) continue
+      if (!directory || !isAbsolute(directory)) continue
       const candidate = resolve(directory, 'orca.exe')
       if (await isFile(candidate)) return candidate
     }
   } else {
     for (const directory of (env.PATH ?? env.Path)?.split(delimiter) ?? []) {
+      if (!directory || !isAbsolute(directory)) continue
       const candidate = resolve(directory, 'orca')
       if (await isFile(candidate) && await access(candidate, constants.X_OK).then(() => true, () => false)) {
         return candidate
@@ -1096,6 +1101,10 @@ export function createWorker({
       const { runs, tasks, dispatches, unsettledRunIds, failed, listError } = sources
       const hidden = hiddenDashboardWork(runs, tasks, dispatches, Date.now(), unsettledRunIds)
       const openSessions = [...coordinatorIds]
+      const knownSessions = new Set<string>(coordinatorIds)
+      for (const agent of snapshot.agents) {
+        if (agent.terminalId != null) knownSessions.add(agent.terminalId)
+      }
       const nonWorkerTerminals = new Set(
         snapshot.agents.flatMap((agent) => !agent.isWorker && agent.terminalId != null ? [agent.terminalId] : [])
       )
@@ -1124,7 +1133,8 @@ export function createWorker({
           const { coordinatorId } = resolved
           const sessionBoundary = sessionBoundaries.get(coordinatorId)
           const { workers, workspaceCandidates } = workerRows({
-            dispatches, tasks, agents: snapshot.agents, coordinator: coordinatorId, runs, hidden, sessionBoundary
+            dispatches, tasks, agents: snapshot.agents, coordinator: coordinatorId, runs, hidden, sessionBoundary,
+            knownSessions
           })
           const attentionWorkers = workers.filter(({ dispatchId }) => !nonWorkerDispatchIds.has(dispatchId))
           dashboard = {
