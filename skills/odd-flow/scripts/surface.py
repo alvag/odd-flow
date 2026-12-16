@@ -8,10 +8,7 @@ import ntpath
 import os
 from pathlib import Path
 import re
-import shutil
-import subprocess
 import sys
-import tempfile
 
 ROLE = "# Role: write"
 HEADING = "## Allowed edit surfaces"
@@ -160,6 +157,9 @@ def _git_env():
 
 
 def _run_git(args, *, cwd, env, input_bytes=None):
+    # Lazy imports: launch hooks load this module under win32-patched tests where subprocess/shutil/tempfile fail.
+    import subprocess
+
     return subprocess.run(["git", *args], cwd=cwd, env=env, input=input_bytes, capture_output=True)
 
 
@@ -210,7 +210,15 @@ def _commit_env(top, env):
     }
 
 
+def _temp_dir():
+    import tempfile
+
+    return tempfile.TemporaryDirectory()
+
+
 def _snapshot_tree(top, env, tmpdir, *, ignored):
+    import shutil
+
     snap_index = os.path.join(tmpdir, "snap.index")
     idx_env = {**env, "GIT_INDEX_FILE": snap_index}
     idx_raw = _git_raw(["rev-parse", "--git-path", "index"], top=top, env=env)
@@ -238,7 +246,7 @@ def _commit_tree(tree, parents, message, *, top, env):
 def _cmd_baseline(args):
     env = _git_env()
     top = _git_top(env)
-    with tempfile.TemporaryDirectory() as tmpdir:
+    with _temp_dir() as tmpdir:
         tree = _snapshot_tree(top, env, tmpdir, ignored=args.ignored)
     head = _resolve_optional_rev("HEAD", top=top, env=env)
     print(_commit_tree(tree, [head] if head else [], "Writer baseline", top=top, env=env))
@@ -250,7 +258,7 @@ def _cmd_changed(args):
     env = _git_env()
     top = _git_top(env)
     baseline = _resolve_commit(args.baseline, top=top, env=env)
-    with tempfile.TemporaryDirectory() as tmpdir:
+    with _temp_dir() as tmpdir:
         snap_tree = _snapshot_tree(top, env, tmpdir, ignored=args.ignored)
     changed_paths = [os.fsdecode(path) for path in _diff_names(baseline, snap_tree, top=top, env=env)]
     if changed_paths:
@@ -271,7 +279,7 @@ def _cmd_pin(args):
     else:
         parent = _resolve_optional_rev(f"{baseline}^", top=top, env=env)
         base = parent if parent is not None else baseline
-    with tempfile.TemporaryDirectory() as tmpdir:
+    with _temp_dir() as tmpdir:
         snap_tree = _snapshot_tree(top, env, tmpdir, ignored=args.ignored)
         changed_bytes = _diff_names(baseline, snap_tree, top=top, env=env)
         if base != baseline and changed_bytes:
