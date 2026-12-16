@@ -70,9 +70,14 @@ expect deny "$heading" missing
 label='S4 Task validates writer prompts too'
 invoke Task prompt "$writer"
 expect deny "$heading" missing
-label='S4 parallel multi-command task-create allows'
+label='S4 parallel multi-command task-create with invalid spec denies'
 invoke Bash command "( orca orchestration task-create --environment local --spec-file '$native_t/valid spec.md' --task-title 'T1 write: first' --json >'$T/first.out' 2>&1 ) &
 { orca orchestration task-create --environment local --spec-file='$native_t/invalid.md' --task-title 'T2 write: second' --json >'$T/second.out' 2>'$T/second.err'; } &
+wait"
+expect deny 'invalid.md' '../escape'
+label='S4 parallel multi-command task-create with valid specs allows'
+invoke Bash command "( orca orchestration task-create --environment local --spec-file '$native_t/valid spec.md' --task-title 'T1 write: first' --json >'$T/first.out' 2>&1 ) &
+{ orca orchestration task-create --environment local --spec-file='$native_t/valid spec.md' --task-title 'T2 write: second' --json >'$T/second.out' 2>'$T/second.err'; } &
 wait"
 expect silent
 label='S4 documented worker-start with a valid spec file'
@@ -955,6 +960,400 @@ if [[ -z "$windows" ]]; then
       grep -Fxq 'libs/sub' "$T/err"
   }
   expect symlink_swap_ok
+fi
+
+# --- Literal-segment rule (changed / pin) and overlap subcommand ---
+R12="$T/repo12"
+mkdir -p "$R12/app/users/[id]" "$R12/app/users/list" "$R12/app/users/i" "$R12/src/v[1]" "$R12/src/v1"
+git -C "$R12" init -q
+printf 'orig\n' >"$R12/app/users/[id]/page.tsx"
+printf 'list\n' >"$R12/app/users/list/page.tsx"
+printf 'short\n' >"$R12/app/users/i/page.tsx"
+printf 'vbracket\n' >"$R12/src/v[1]/a.py"
+printf 'vplain\n' >"$R12/src/v1/a.py"
+printf 'glob\n' >"$R12/src/b.py"
+run_git_id "$R12" add -A
+run_git_id "$R12" commit -m init -q
+
+cat >"$T/r12_dyn_spec.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `app/users/[id]/page.tsx`
+EOF
+cat >"$T/r12_dyn_glob_spec.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `app/users/[id]/*.tsx`
+EOF
+cat >"$T/r12_list_spec.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `app/users/list/page.tsx`
+EOF
+cat >"$T/r12_exist_spec.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `src/v[1]/a.py`
+EOF
+cat >"$T/r12_glob_range_spec.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `src/[a-z].py`
+EOF
+
+B12=$(cd "$R12" && python3 -I "$CLI" baseline 2>"$T/err")
+printf 'updated\n' >"$R12/app/users/[id]/page.tsx"
+(cd "$R12" && python3 -I "$CLI" changed "$B12" "$native_t/r12_dyn_spec.md") >"$T/out" 2>"$T/err"
+code_c12=$?
+P12=$(cd "$R12" && python3 -I "$CLI" pin "$B12" "$native_t/r12_dyn_spec.md" 2>"$T/err_p12")
+code_p12=$?
+label='changed and pin accept an edit to a dynamic-route literal path app/users/[id]/page.tsx'
+dyn_accept_ok() {
+  [[ "$code_c12" == 0 && "$code_p12" == 0 && -n "$P12" && ! -s "$T/err" && ! -s "$T/err_p12" ]] &&
+    [[ "$(tr -d '\r' <"$T/out")" == "app/users/[id]/page.tsx" ]] &&
+    [[ "$(git -C "$R12" diff --name-only "$P12^" "$P12")" == "app/users/[id]/page.tsx" ]]
+}
+expect dyn_accept_ok
+
+printf 'updated-i\n' >"$R12/app/users/i/page.tsx"
+(cd "$R12" && python3 -I "$CLI" changed "$B12" "$native_t/r12_dyn_spec.md") >"$T/out" 2>"$T/err"
+code_c12_i=$?
+(cd "$R12" && python3 -I "$CLI" pin "$B12" "$native_t/r12_dyn_spec.md") >"$T/out_p12_i" 2>"$T/err_p12_i"
+code_p12_i=$?
+label='changed and pin reject app/users/i/page.tsx under app/users/[id]/page.tsx'
+dyn_reject_ok() {
+  [[ "$code_c12_i" == 1 && "$code_p12_i" == 1 && ! -s "$T/out_p12_i" ]] &&
+    grep -Fxq 'app/users/i/page.tsx' "$T/err" &&
+    grep -Fxq 'app/users/i/page.tsx' "$T/err_p12_i"
+}
+expect dyn_reject_ok
+
+(cd "$R12" && python3 -I "$CLI" changed "$B12" "$native_t/r12_dyn_glob_spec.md") >"$T/out" 2>"$T/err"
+code=$?
+label='mixed dynamic-route and glob entry rejects app/users/i/page.tsx'
+dyn_mixed_reject() { [[ "$code" == 1 ]] && grep -Fxq 'app/users/i/page.tsx' "$T/err"; }
+expect dyn_mixed_reject
+git -C "$R12" checkout -- app/users/i/page.tsx
+printf 'layout\n' >"$R12/app/users/[id]/layout.tsx"
+(cd "$R12" && python3 -I "$CLI" changed "$B12" "$native_t/r12_dyn_glob_spec.md") >"$T/out" 2>"$T/err"
+code=$?
+label='mixed dynamic-route and glob entry accepts app/users/[id]/layout.tsx'
+dyn_mixed_accept() { [[ "$code" == 0 && ! -s "$T/err" ]] && grep -Fxq 'app/users/[id]/layout.tsx' "$T/out"; }
+expect dyn_mixed_accept
+rm -f "$R12/app/users/[id]/layout.tsx"
+git -C "$R12" checkout -- app/users/[id]/page.tsx
+
+# Existing literal path with brackets (v[1]) is literal; non-existent non-route [a-z] stays a glob.
+B12_E=$(cd "$R12" && python3 -I "$CLI" baseline 2>"$T/err")
+printf 'vb2\n' >"$R12/src/v[1]/a.py"
+(cd "$R12" && python3 -I "$CLI" changed "$B12_E" "$native_t/r12_exist_spec.md") >"$T/out" 2>"$T/err"
+code=$?
+label='changed treats existing literal path src/v[1]/a.py as literal'
+exist_lit_ok() { [[ "$code" == 0 && "$(tr -d '\r' <"$T/out")" == "src/v[1]/a.py" ]]; }
+expect exist_lit_ok
+printf 'vp2\n' >"$R12/src/v1/a.py"
+(cd "$R12" && python3 -I "$CLI" changed "$B12_E" "$native_t/r12_exist_spec.md") >"$T/out" 2>"$T/err"
+code=$?
+label='changed rejects src/v1/a.py when src/v[1]/a.py exists on disk'
+exist_lit_reject() { [[ "$code" == 1 ]] && grep -Fxq 'src/v1/a.py' "$T/err"; }
+expect exist_lit_reject
+git -C "$R12" checkout -- 'src/v[1]/a.py' src/v1/a.py
+
+B12_G=$(cd "$R12" && python3 -I "$CLI" baseline 2>"$T/err")
+printf 'glob2\n' >"$R12/src/b.py"
+(cd "$R12" && python3 -I "$CLI" changed "$B12_G" "$native_t/r12_glob_range_spec.md") >"$T/out" 2>"$T/err"
+code=$?
+label='changed keeps non-existent non-route [a-z] as a glob'
+glob_range_ok() { [[ "$code" == 0 && "$(tr -d '\r' <"$T/out")" == "src/b.py" ]]; }
+expect glob_range_ok
+git -C "$R12" checkout -- src/b.py
+
+# surface.py overlap CLI tests
+cat >"$T/ov_src_dir.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `src`
+EOF
+cat >"$T/ov_src_file.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `src/a.py`
+EOF
+cat >"$T/ov_src_glob_py.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `src/*.py`
+EOF
+cat >"$T/ov_src_glob_md.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `src/*.md`
+EOF
+cat >"$T/ov_linked_file.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `linked-src/a.py`
+EOF
+
+python3 -I "$CLI" overlap --cwd "$R12" "$native_t/r12_dyn_spec.md" "$native_t/r12_list_spec.md" >"$T/out" 2>"$T/err"
+code=$?
+label='overlap exits 0 for app/users/[id]/page.tsx vs app/users/list/page.tsx'
+ov_dyn_disjoint() { [[ "$code" == 0 && ! -s "$T/out" && ! -s "$T/err" ]]; }
+expect ov_dyn_disjoint
+
+python3 -I "$CLI" overlap --cwd "$R12" "$native_t/ov_src_dir.md" "$native_t/ov_src_file.md" >"$T/out" 2>"$T/err"
+code=$?
+label='overlap exits 1 for src vs src/a.py naming both specs and entries'
+ov_dir_conflict() {
+  [[ "$code" == 1 && ! -s "$T/out" ]] &&
+    grep -F 'ov_src_dir.md' "$T/err" | grep -F 'ov_src_file.md' | grep -F "'src'" | grep -Fq "'src/a.py'"
+}
+expect ov_dir_conflict
+
+python3 -I "$CLI" overlap --cwd "$R12" "$native_t/ov_src_glob_py.md" "$native_t/ov_src_file.md" >"$T/out" 2>"$T/err"
+code=$?
+label='overlap exits 1 for src/*.py vs src/a.py'
+ov_glob_file_conflict() {
+  [[ "$code" == 1 && ! -s "$T/out" ]] &&
+    grep -F 'ov_src_glob_py.md' "$T/err" | grep -F 'ov_src_file.md' | grep -F "'src/*.py'" | grep -Fq "'src/a.py'"
+}
+expect ov_glob_file_conflict
+
+python3 -I "$CLI" overlap --cwd "$R12" "$native_t/ov_src_glob_py.md" "$native_t/ov_src_glob_md.md" >"$T/out" 2>"$T/err"
+code=$?
+label='overlap exits 1 for src/*.py vs src/*.md (glob vs glob)'
+ov_glob_glob_conflict() { [[ "$code" == 1 && ! -s "$T/out" ]] && grep -Fq "'src/*.md'" "$T/err"; }
+expect ov_glob_glob_conflict
+
+cat >"$T/ov_neg_class.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `src/[!a].py`
+EOF
+cat >"$T/ov_upper_file.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `src/A.py`
+EOF
+cat >"$T/ov_lower_file.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `src/a.py`
+EOF
+
+python3 -I "$CLI" overlap --cwd "$R12" "$native_t/ov_neg_class.md" "$native_t/ov_upper_file.md" >"$T/out" 2>"$T/err"
+code=$?
+label='overlap exits 1 for src/[!a].py vs src/A.py'
+ov_neg_class_upper_conflict() {
+  [[ "$code" == 1 && ! -s "$T/out" ]] &&
+    grep -F 'ov_neg_class.md' "$T/err" | grep -F 'ov_upper_file.md' | grep -F "'src/[!a].py'" | grep -Fq "'src/A.py'"
+}
+expect ov_neg_class_upper_conflict
+
+python3 -I "$CLI" overlap --cwd "$R12" "$native_t/ov_neg_class.md" "$native_t/ov_lower_file.md" >"$T/out" 2>"$T/err"
+code=$?
+label='overlap exits 0 for src/[!a].py vs src/a.py'
+ov_neg_class_lower_disjoint() { [[ "$code" == 0 && ! -s "$T/out" && ! -s "$T/err" ]]; }
+expect ov_neg_class_lower_disjoint
+
+if [[ -z "$windows" ]]; then
+  ln -s src "$R12/linked-src"
+  (cd "$R12/app" && python3 -I "$CLI" overlap "$native_t/ov_linked_file.md" "$native_t/ov_src_file.md") >"$T/out" 2>"$T/err"
+  code=$?
+  label='overlap resolves symlinks from git root even when invoked from a subdir'
+  ov_symlink_conflict() {
+    [[ "$code" == 1 && ! -s "$T/out" ]] &&
+      grep -F 'ov_linked_file.md' "$T/err" | grep -F 'ov_src_file.md' | grep -F "'linked-src/a.py'" | grep -Fq "'src/a.py'"
+  }
+  expect ov_symlink_conflict
+
+  EXT_OV="$T/ext_ov"
+  mkdir -p "$EXT_OV"
+  ln -s "$EXT_OV" "$R12/ext-a"
+  ln -s "$EXT_OV" "$R12/ext-b"
+  cat >"$T/ov_ext_a.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `ext-a/shared.py`
+EOF
+  cat >"$T/ov_ext_b.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `ext-b/shared.py`
+EOF
+  python3 -I "$CLI" overlap --cwd "$R12" "$native_t/ov_ext_a.md" "$native_t/ov_ext_b.md" >"$T/out" 2>"$T/err"
+  code=$?
+  label='overlap detects two symlinks resolving to the same target outside the root'
+  ov_ext_conflict() { [[ "$code" == 1 && ! -s "$T/out" ]] && grep -F 'ov_ext_a.md' "$T/err" | grep -Fq 'ov_ext_b.md'; }
+  expect ov_ext_conflict
+fi
+
+python3 -I "$CLI" overlap --cwd "$R12" "$native_t/explore.md" "$native_t/ov_src_file.md" >"$T/out" 2>"$T/err"
+code=$?
+label='overlap rejects non-writer spec with exit 2'
+ov_nonwriter() { [[ "$code" == 2 && ! -s "$T/out" ]] && grep -Fq 'odd-flow: ' "$T/err"; }
+expect ov_nonwriter
+
+python3 -I "$CLI" overlap --cwd "$R12" "$native_t/invalid.md" "$native_t/ov_src_file.md" >"$T/out" 2>"$T/err"
+code=$?
+label='overlap rejects invalid writer spec with exit 2'
+ov_invalid() { [[ "$code" == 2 && ! -s "$T/out" ]] && grep -Fq 'odd-flow: ' "$T/err"; }
+expect ov_invalid
+
+python3 -I "$CLI" overlap --cwd "$R12" "$native_t/ov_src_file.md" >"$T/out" 2>"$T/err"
+code=$?
+label='overlap rejects a single spec with exit 2'
+ov_single() { [[ "$code" == 2 && ! -s "$T/out" ]] && grep -Fq 'odd-flow: ' "$T/err"; }
+expect ov_single
+
+NON_GIT_OV="$T/non_git_ov"
+mkdir -p "$NON_GIT_OV/src"
+if [[ -z "$windows" ]]; then
+  ln -s src "$NON_GIT_OV/linked-src"
+  python3 -I "$CLI" overlap --cwd "$NON_GIT_OV" "$native_t/ov_linked_file.md" "$native_t/ov_src_file.md" >"$T/out" 2>"$T/err"
+  code=$?
+  label='overlap resolves symlinks relative to --cwd when not in a Git repo'
+  ov_nongit_symlink() { [[ "$code" == 1 && ! -s "$T/out" ]] && grep -F 'ov_linked_file.md' "$T/err" | grep -Fq 'ov_src_file.md'; }
+  expect ov_nongit_symlink
+fi
+python3 -I "$CLI" overlap --cwd "$T/no-such-dir" "$native_t/ov_src_dir.md" "$native_t/ov_src_file.md" >"$T/out" 2>"$T/err"
+code=$?
+label='overlap rejects missing --cwd directory with exit 2'
+ov_missing_cwd() { [[ "$code" == 2 && ! -s "$T/out" ]] && grep -Fq 'odd-flow: ' "$T/err"; }
+expect ov_missing_cwd
+
+# Dynamic-route segments stay literal even when no matching path exists on disk (create or delete).
+R13="$T/repo13"
+mkdir -p "$R13/app/users/i"
+git -C "$R13" init -q
+printf 'orig-i\n' >"$R13/app/users/i/page.tsx"
+run_git_id "$R13" add -A
+run_git_id "$R13" commit -m init -q
+
+python3 -I "$CLI" overlap --cwd "$R13" "$native_t/r12_dyn_spec.md" "$native_t/r12_list_spec.md" >"$T/out" 2>"$T/err"
+code=$?
+label='overlap exits 0 for app/users/[id]/page.tsx vs app/users/list/page.tsx when neither exists on disk'
+ov_missing_dyn_list() { [[ "$code" == 0 && ! -s "$T/out" && ! -s "$T/err" ]]; }
+expect ov_missing_dyn_list
+
+cat >"$T/r13_i_spec.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `app/users/i/page.tsx`
+EOF
+python3 -I "$CLI" overlap --cwd "$R13" "$native_t/r12_dyn_spec.md" "$native_t/r13_i_spec.md" >"$T/out" 2>"$T/err"
+code=$?
+label='overlap exits 0 for non-existent app/users/[id]/page.tsx vs app/users/i/page.tsx'
+ov_missing_dyn_i() { [[ "$code" == 0 && ! -s "$T/out" && ! -s "$T/err" ]]; }
+expect ov_missing_dyn_i
+
+B13=$(cd "$R13" && python3 -I "$CLI" baseline 2>"$T/err")
+mkdir -p "$R13/app/users/[id]"
+printf 'created-dyn\n' >"$R13/app/users/[id]/page.tsx"
+(cd "$R13" && python3 -I "$CLI" changed "$B13" "$native_t/r12_dyn_spec.md") >"$T/out" 2>"$T/err"
+code=$?
+label='changed accepts newly created app/users/[id]/page.tsx when directory was absent at baseline'
+changed_new_dyn_ok() { [[ "$code" == 0 && ! -s "$T/err" ]] && [[ "$(tr -d '\r' <"$T/out")" == "app/users/[id]/page.tsx" ]]; }
+expect changed_new_dyn_ok
+
+printf 'edited-i\n' >"$R13/app/users/i/page.tsx"
+(cd "$R13" && python3 -I "$CLI" changed "$B13" "$native_t/r12_dyn_spec.md") >"$T/out" 2>"$T/err"
+code=$?
+label='changed rejects app/users/i/page.tsx beside newly created app/users/[id]/page.tsx'
+changed_new_dyn_reject_i() { [[ "$code" == 1 ]] && grep -Fxq 'app/users/i/page.tsx' "$T/err"; }
+expect changed_new_dyn_reject_i
+
+git -C "$R13" checkout -- app/users/i/page.tsx
+run_git_id "$R13" add app/users/[id]/page.tsx
+run_git_id "$R13" commit -m "add dyn route" -q
+B13_DEL=$(cd "$R13" && python3 -I "$CLI" baseline 2>"$T/err")
+rm -rf "$R13/app/users/[id]"
+(cd "$R13" && python3 -I "$CLI" changed "$B13_DEL" "$native_t/r12_dyn_spec.md") >"$T/out" 2>"$T/err"
+code=$?
+label='changed accepts deleting app/users/[id]/page.tsx when directory is removed'
+changed_del_dyn_ok() { [[ "$code" == 0 && ! -s "$T/err" ]] && [[ "$(tr -d '\r' <"$T/out")" == "app/users/[id]/page.tsx" ]]; }
+expect changed_del_dyn_ok
+
+# Segments with * or ? stay globs even when a file literally named * or ? exists on disk.
+if [[ -z "$windows" ]]; then
+  R14="$T/repo14"
+  mkdir -p "$R14/star" "$R14/qdir"
+  git -C "$R14" init -q
+  printf 'lit-star\n' >"$R14/star/*"
+  printf 'other\n' >"$R14/star/other.py"
+  printf 'lit-q\n' >"$R14/qdir/?"
+  printf 'qa\n' >"$R14/qdir/a"
+  run_git_id "$R14" add -A
+  run_git_id "$R14" commit -m init -q
+
+  cat >"$T/r14_star_glob.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `star/*`
+EOF
+  cat >"$T/r14_star_other.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `star/other.py`
+EOF
+  cat >"$T/r14_q_glob.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `qdir/?`
+EOF
+  cat >"$T/r14_q_other.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `qdir/a`
+EOF
+
+  python3 -I "$CLI" overlap --cwd "$R14" "$native_t/r14_star_glob.md" "$native_t/r14_star_other.md" >"$T/out" 2>"$T/err"
+  code=$?
+  label='overlap keeps star/* as a glob even when star/* exists on disk'
+  ov_star_glob() { [[ "$code" == 1 && ! -s "$T/out" ]] && grep -F "'star/*'" "$T/err" | grep -Fq "'star/other.py'"; }
+  expect ov_star_glob
+
+  python3 -I "$CLI" overlap --cwd "$R14" "$native_t/r14_q_glob.md" "$native_t/r14_q_other.md" >"$T/out" 2>"$T/err"
+  code=$?
+  label='overlap keeps qdir/? as a glob even when qdir/? exists on disk'
+  ov_q_glob() { [[ "$code" == 1 && ! -s "$T/out" ]] && grep -F "'qdir/?'" "$T/err" | grep -Fq "'qdir/a'"; }
+  expect ov_q_glob
+
+  B14=$(cd "$R14" && python3 -I "$CLI" baseline 2>"$T/err")
+  printf 'edited-other\n' >"$R14/star/other.py"
+  (cd "$R14" && python3 -I "$CLI" changed "$B14" "$native_t/r14_star_glob.md") >"$T/out" 2>"$T/err"
+  code=$?
+  label='changed keeps star/* as a glob matching star/other.py when star/* exists on disk'
+  changed_star_glob() { [[ "$code" == 0 && ! -s "$T/err" ]] && [[ "$(tr -d '\r' <"$T/out")" == "star/other.py" ]]; }
+  expect changed_star_glob
+
+  git -C "$R14" checkout -- star/other.py
+  printf 'edited-qa\n' >"$R14/qdir/a"
+  (cd "$R14" && python3 -I "$CLI" changed "$B14" "$native_t/r14_q_glob.md") >"$T/out" 2>"$T/err"
+  code=$?
+  label='changed keeps qdir/? as a glob matching qdir/a when qdir/? exists on disk'
+  changed_q_glob() { [[ "$code" == 0 && ! -s "$T/err" ]] && [[ "$(tr -d '\r' <"$T/out")" == "qdir/a" ]]; }
+  expect changed_q_glob
 fi
 
 [ "$fail" -eq 0 ]

@@ -1033,6 +1033,17 @@ out=$(open_pane --spec-file "$T/advise-spec.md" --cols 160 --fallback); ec=$?
 expect "fallback for unconfigured advise exits 2 without Orca calls" 2 "$ec" \
   "role 'advise' is not configured in profile 'test'" "$no_calls"
 
+# Writer spec surface check runs before Orca calls and pane lock side effects.
+printf '# Role: write\n\n## Task\nBad surface.\n\n## Allowed edit surfaces\n\n../bad\n' >"$T/bad-write-spec.md"
+printf '# Role: write\n\n## Task\nGood surface.\n\n## Allowed edit surfaces\n\nsrc/a.py\n' >"$T/good-write-spec.md"
+lock_file="$T/odd-flow-pane-term_parent.lock"
+rm -f "$lock_file"
+out=$(open_pane --spec-file "$T/bad-write-spec.md" --cols 160); ec=$?
+expect "invalid writer spec exits 2 without Orca calls" 2 "$ec" "../bad" "$no_calls"
+[[ ! -e "$lock_file" ]]; expect "invalid writer spec leaves no pane lock file" 0 "$?" ""
+out=$(open_pane --spec-file "$T/good-write-spec.md" --cols 160); ec=$?
+expect "valid writer spec places a pane normally" 0 "$ec" '"role": "write"'
+
 echo "scratch: $T"
 echo "passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]

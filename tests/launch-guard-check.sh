@@ -158,9 +158,11 @@ class LaunchGuardCheck(unittest.TestCase):
             "orca orchestration task-create --spec-file dir",
             f"orca orchestration worker-start --spec '{bad.strip()}'",
             "orca orchestration worker-start --task task_123 --terminal term_1",
-            "echo ok; orca orchestration task-create --spec-file bad.md",
             "cd sub && orca orchestration task-create --spec-file bad.md",
-            "orca orchestration task-create --spec-file valid.md --spec-file bad.md",
+            "pushd sub && orca orchestration task-create --spec-file bad.md",
+            "popd && orca orchestration task-create --spec-file bad.md",
+            "Set-Location sub; orca orchestration task-create --spec-file bad.md",
+            "orca orchestration task-create --spec-file bad.md && cd sub",
             "orca orchestration task-create --spec-file 'unclosed",
             "git status",
             "orca orchestration check",
@@ -168,6 +170,54 @@ class LaunchGuardCheck(unittest.TestCase):
         for cmd in commands:
             for opts in SHELL_RUNTIMES:
                 with self.subTest(cmd=cmd, **opts):
+                    self.allow(command=cmd, **opts)
+
+    def test_multi_command_and_batch_launch_checks(self):
+        batch_bad = (
+            "( pane.py open --spec-file valid.md --title 'T1' --json && "
+            "orca orchestration task-create --spec-file valid.md --task-title 'T1' ) &\n"
+            "( pane.py open --spec-file bad.md --title 'T2' --json && "
+            "orca orchestration task-create --spec-file bad.md --task-title 'T2' ) &\n"
+            "wait"
+        )
+        batch_good = (
+            "( pane.py open --spec-file valid.md --title 'T1' --json && "
+            "orca orchestration task-create --spec-file valid.md --task-title 'T1' ) &\n"
+            "( pane.py open --spec-file 'valid spec.md' --title 'T2' --json && "
+            "orca orchestration task-create --spec-file 'valid spec.md' --task-title 'T2' ) &\n"
+            "wait"
+        )
+        multiline_bad = (
+            "orca orchestration worker-start \\\n"
+            "  --environment local \\\n"
+            "  --spec-file bad.md \\\n"
+            "  --task-title 'T1'"
+        )
+        deny_cases = (
+            ("semicolon", "echo ok; orca orchestration task-create --spec-file bad.md", "bad.md"),
+            ("or_chain", "false || orca orchestration task-create --spec-file bad.md", "bad.md"),
+            ("pipe", "orca orchestration task-create --spec-file bad.md | cat", "bad.md"),
+            ("two_spec_files", "orca orchestration task-create --spec-file valid.md --spec-file bad.md", "bad.md"),
+            ("batch_second_bad", batch_bad, "bad.md"),
+            ("multiline_continuation", multiline_bad, "bad.md"),
+            ("unreadable_then_bad", "orca orchestration task-create --spec-file missing.md && orca orchestration task-create --spec-file bad.md", "bad.md"),
+            ("quoted_operators", 'orca orchestration task-create --task-title "a & b; c" --spec-file bad.md', "bad.md"),
+            ("non_launch_then_launch_bad", "pane.py open --spec-file bad.md --title T1 && orca orchestration task-create --spec-file bad.md", "bad.md"),
+        )
+        allow_cases = (
+            ("batch_good", batch_good),
+            ("pane_only_bad", "pane.py open --spec-file bad.md --title 'T1' --json"),
+            ("pane_bad_then_launch_good", "pane.py open --spec-file bad.md --title 'T1' && orca orchestration task-create --spec-file valid.md"),
+            ("pane_bad_then_task_id", "pane.py open --spec-file bad.md --title 'T1' && orca orchestration worker-start --task task_1 --terminal term_1"),
+            ("batch_explore_and_valid", "orca orchestration task-create --spec-file explore.md & orca orchestration task-create --spec-file valid.md & wait"),
+        )
+        for label, cmd, hint in deny_cases:
+            for opts in SHELL_RUNTIMES:
+                with self.subTest(label=label, **opts):
+                    self.deny(f"spec file {hint!r}:", "../bad", command=cmd, **opts)
+        for label, cmd in allow_cases:
+            for opts in SHELL_RUNTIMES:
+                with self.subTest(label=label, **opts):
                     self.allow(command=cmd, **opts)
 
     def test_agent_prompt_checks_writer_briefs(self):

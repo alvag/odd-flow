@@ -3,7 +3,9 @@
 
 import argparse
 import fnmatch
+from functools import lru_cache
 import glob
+from itertools import combinations, product
 import ntpath
 import os
 from pathlib import Path
@@ -16,6 +18,9 @@ ATX_HEADING = re.compile(r"^ {0,3}#{1,6}(?:[ \t]|$)")
 SETEXT_UNDERLINE = re.compile(r"^ {0,3}(?:=+|-+)[ \t]*$")
 FENCE = re.compile(r"^ {0,3}(~{3,}|`{3,})(.*)$")
 LIST_OR_QUOTE = re.compile(r"^(?:[-*+>]|\d+[.)])[ \t]+")
+DYNAMIC_ROUTE_SEGMENT = re.compile(
+    r"^(?:\[\[(?:\.\.\.)?[A-Za-z_][A-Za-z0-9_]*\]\]|\[(?:\.\.\.)?[A-Za-z_][A-Za-z0-9_]*\])$"
+)
 
 
 class SurfaceError(ValueError):
@@ -116,28 +121,51 @@ def check(spec):
     return entries
 
 
-def _compile_entry(entry):
+def _is_dynamic_route_segment(seg):
+    return bool(DYNAMIC_ROUTE_SEGMENT.fullmatch(seg))
+
+
+def _compile_entry(entry, root=None):
     norm = entry.replace("\\", "/")
     parts = [part for part in norm.split("/") if part not in ("", ".")]
-    return parts, glob.has_magic(norm)
+    magic_flags = []
+    literal_prefix = Path(root) if root is not None else None
+    all_literal = literal_prefix is not None
+    for seg in parts:
+        if not glob.has_magic(seg):
+            is_glob = False
+        elif _is_dynamic_route_segment(seg) or (
+            "[" in seg and "*" not in seg and "?" not in seg and all_literal and os.path.lexists(literal_prefix / seg)
+        ):
+            is_glob = False
+        else:
+            is_glob = True
+        magic_flags.append(is_glob)
+        if is_glob:
+            all_literal = False
+        elif all_literal:
+            literal_prefix = literal_prefix / seg
+    return parts, tuple(magic_flags)
 
 
-def _match_entry(path_parts, entry_parts, has_magic):
+def _match_entry(path_parts, entry_parts, magic_flags):
     if not path_parts:
         return False
-    if not has_magic:
+    if not any(magic_flags):
         return len(path_parts) >= len(entry_parts) and path_parts[: len(entry_parts)] == entry_parts
     n = len(path_parts)
     reachable = [True] + [False] * n
-    for pat in entry_parts:
-        if pat == "**":
+    for pat, is_glob in zip(entry_parts, magic_flags):
+        if is_glob and pat == "**":
             for j in range(1, n + 1):
                 if reachable[j - 1]:
                     reachable[j] = True
         else:
             nxt = [False] * (n + 1)
             for j in range(1, n + 1):
-                if reachable[j - 1] and fnmatch.fnmatchcase(path_parts[j - 1], pat):
+                if reachable[j - 1] and (
+                    fnmatch.fnmatchcase(path_parts[j - 1], pat) if is_glob else path_parts[j - 1] == pat
+                ):
                     nxt[j] = True
             reachable = nxt
     return any(reachable[1:])
@@ -145,7 +173,103 @@ def _match_entry(path_parts, entry_parts, has_magic):
 
 def _matches_surface(path, compiled_entries):
     path_parts = [part for part in path.split("/") if part]
-    return any(_match_entry(path_parts, entry_parts, has_magic) for entry_parts, has_magic in compiled_entries)
+    return any(_match_entry(path_parts, entry_parts, magic_flags) for entry_parts, magic_flags in compiled_entries)
+
+
+def _workspace_root(cwd, timeout=10):
+    import subprocess
+
+    if not os.path.isdir(cwd):
+        raise SurfaceError(f"cannot determine git repository root for {cwd!r}: not a directory")
+    git_env = {**os.environ, "LC_ALL": "C", "LANGUAGE": "C"}
+    try:
+        proc = subprocess.run(
+            ["git", "-C", cwd, "rev-parse", "--show-toplevel"],
+            stdin=subprocess.DEVNULL,
+            env=git_env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+    except FileNotFoundError as exc:
+        real_cwd = Path(os.path.realpath(cwd))
+        if any(os.path.lexists(path / ".git") for path in (real_cwd, *real_cwd.parents)):
+            raise SurfaceError(
+                f"cannot determine git repository root for {cwd!r}: git executable is missing"
+            ) from exc
+        return str(real_cwd)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise SurfaceError(f"cannot determine git repository root for {cwd!r}: {exc}") from exc
+
+    if proc.returncode == 0 and proc.stdout.strip():
+        return os.path.realpath(proc.stdout.strip())
+    if proc.returncode == 128 and "not a git repository" in proc.stderr.lower():
+        return os.path.realpath(cwd)
+    detail = proc.stderr.strip() or proc.stdout.strip() or f"exit status {proc.returncode}"
+    raise SurfaceError(f"cannot determine git repository root for {cwd!r}: {detail}")
+
+
+def _resolve_entry_for_overlap(entry, real_root):
+    parts, flags = _compile_entry(entry, root=real_root)
+    lead = []
+    rest = []
+    for idx, (part, is_glob) in enumerate(zip(parts, flags)):
+        if is_glob:
+            rest = list(zip(parts[idx:], flags[idx:]))
+            break
+        lead.append(part)
+    resolved_prefix = os.path.realpath(os.path.join(real_root, *lead)) if lead else real_root
+    return [(part, False) for part in Path(resolved_prefix).parts] + rest
+
+
+def _segments_overlap(p1, g1, p2, g2):
+    if not g1 and not g2:
+        return p1.casefold() == p2.casefold()
+    if g1 and not g2:
+        return fnmatch.fnmatchcase(p2, p1) or fnmatch.fnmatchcase(p2.casefold(), p1.casefold())
+    if not g1 and g2:
+        return fnmatch.fnmatchcase(p1, p2) or fnmatch.fnmatchcase(p1.casefold(), p2.casefold())
+    return True
+
+
+def _resolved_entries_overlap(segs1, segs2):
+    # Append trailing ** so non-glob entries cover subpaths and glob entries match prefixes like _match_entry.
+    a = tuple(segs1) + (("**", True),)
+    b = tuple(segs2) + (("**", True),)
+    m, n = len(a), len(b)
+
+    @lru_cache(maxsize=None)
+    def match_from(i, j):
+        if i == m and j == n:
+            return True
+        if i < m and a[i] == ("**", True):
+            return match_from(i + 1, j) or (j < n and match_from(i, j + 1))
+        if j < n and b[j] == ("**", True):
+            return match_from(i, j + 1) or (i < m and match_from(i + 1, j))
+        if i == m or j == n:
+            return False
+        p1, g1 = a[i]
+        p2, g2 = b[j]
+        return _segments_overlap(p1, g1, p2, g2) and match_from(i + 1, j + 1)
+
+    return match_from(0, 0)
+
+
+def find_surface_overlaps(named_surfaces, root):
+    """Return (label1, entry1, label2, entry2) for overlapping surface entries under root."""
+    real_root = os.path.realpath(root)
+    resolved_groups = [
+        (label, [(entry, _resolve_entry_for_overlap(entry, real_root)) for entry in entries])
+        for label, entries in named_surfaces
+    ]
+    conflicts = []
+    for (label1, items1), (label2, items2) in combinations(resolved_groups, 2):
+        for (e1, segs1), (e2, segs2) in product(items1, items2):
+            if _resolved_entries_overlap(segs1, segs2):
+                conflicts.append((label1, e1, label2, e2))
+    return conflicts
 
 
 def _git_env():
@@ -509,9 +633,10 @@ def _cmd_baseline(args):
 
 
 def _checked_snapshot(args, *, tmpdir, print_paths):
-    compiled = [_compile_entry(entry) for spec_file in args.spec_files for entry in check(read_spec(spec_file))]
+    raw_entries = [entry for spec_file in args.spec_files for entry in check(read_spec(spec_file))]
     env = _git_env()
     top = _git_top(env)
+    compiled = [_compile_entry(entry, root=top) for entry in raw_entries]
     baseline = _resolve_commit(args.baseline, top=top, env=env)
     base_index = _resolve_optional_rev(f"{baseline}^2", top=top, env=env)
     if base_index is None and _resolve_optional_rev(f"{baseline}^1", top=top, env=env) is not None:
@@ -639,6 +764,28 @@ def _cmd_pin(args):
     return 0
 
 
+def _cmd_overlap(args):
+    if len(args.spec_files) < 2:
+        raise SurfaceError("overlap requires at least two writer spec files")
+    spec_surfaces = []
+    for spec_file in args.spec_files:
+        spec_text = read_spec(spec_file)
+        if not is_writer(spec_text):
+            raise SurfaceError(f"{spec_file!r} is not a writer spec (expected {ROLE!r})")
+        spec_surfaces.append((spec_file, check(spec_text)))
+    cwd = args.cwd if args.cwd is not None else os.getcwd()
+    root = _workspace_root(cwd)
+    conflicts = find_surface_overlaps(spec_surfaces, root)
+    if conflicts:
+        lines = [
+            f"odd-flow: overlapping writer surfaces in {root!r}: {s1!r} ({e1!r}) conflicts with {s2!r} ({e2!r})"
+            for s1, e1, s2, e2 in conflicts
+        ]
+        sys.stderr.write("\n".join(lines) + "\n")
+        return 1
+    return 0
+
+
 def main():
     import runpy
 
@@ -663,6 +810,10 @@ def main():
     pin_parser.add_argument("--ignored", action="store_true")
     pin_parser.add_argument("-m", "--message")
 
+    overlap_parser = subparsers.add_parser("overlap")
+    overlap_parser.add_argument("--cwd")
+    overlap_parser.add_argument("spec_files", nargs="+")
+
     args = parser.parse_args()
     try:
         if args.command == "check":
@@ -672,6 +823,8 @@ def main():
             return _cmd_baseline(args)
         if args.command == "changed":
             return _cmd_changed(args)
+        if args.command == "overlap":
+            return _cmd_overlap(args)
         return _cmd_pin(args)
     except SurfaceError as exc:
         parser.exit(2, f"odd-flow: {exc}\n")

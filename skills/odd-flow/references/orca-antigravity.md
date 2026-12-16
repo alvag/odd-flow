@@ -24,7 +24,7 @@ The parent adds this sentence, exactly, to the body of each Antigravity spec:
 
 > In scratch, never edit or overwrite a file with a file tool: write a new file with a new name instead.
 
-In Auto with `allowNonWorkspaceAccess` off, Antigravity can prompt when a file tool edits or overwrites an existing file outside the workspace, and Orca offers only deny; creating a file does not prompt. The optional temp directory rule is in the Antigravity section of the permission prompts page, `docs/permission-prompts.md`.
+Running `spec.py build --target-agent antigravity [--cwd <worker dir>]` appends this sentence automatically when absent. In Auto with `allowNonWorkspaceAccess` off, Antigravity can prompt when a file tool edits or overwrites an existing file outside the workspace, and Orca offers only deny; creating a file does not prompt. The optional temp directory rule is in the Antigravity section of the permission prompts page, `docs/permission-prompts.md`.
 
 ## Linked worktree git
 
@@ -32,7 +32,7 @@ When the worker runs in a linked Git worktree, the parent adds this sentence, ex
 
 > Run git outside the terminal sandbox and do not read `.git` with a file tool.
 
-On macOS (`agy` 1.5.28, upstream `antigravity-cli#1988`), sandboxed `git` in a linked worktree exits 128 because the sandbox blocks the common Git directory, and a file-tool read of `.git` prompts with deny only even when `allowNonWorkspaceAccess` is on. Do not pass `--add-dir` for the Git directory (`antigravity-cli#2319` can move shell `pwd`); see `docs/permission-prompts.md` for measured runs.
+Running `spec.py build --target-agent antigravity [--cwd <worker dir>]` appends this sentence automatically when `<worker dir>` is a linked worktree and it is absent. On macOS (`agy` 1.5.28, upstream `antigravity-cli#1988`), sandboxed `git` in a linked worktree exits 128 because the sandbox blocks the common Git directory, and a file-tool read of `.git` prompts with deny only even when `allowNonWorkspaceAccess` is on. Do not pass `--add-dir` for the Git directory (`antigravity-cli#2319` can move shell `pwd`); see `docs/permission-prompts.md` for measured runs.
 
 ## Lifecycle allow rule
 

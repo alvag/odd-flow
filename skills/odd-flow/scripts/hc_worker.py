@@ -2,8 +2,7 @@
 """Launch and release odd-flow role workers on herdr-core (hc)."""
 
 import argparse
-import glob
-from itertools import combinations, product
+from itertools import combinations
 import json
 import os
 from pathlib import Path
@@ -593,41 +592,9 @@ def load_manifest(manifest_path, default_cwd, default_hidden):
 
 def _git_toplevel(cwd):
     try:
-        proc = _run(
-            ["git", "-C", cwd, "rev-parse", "--show-toplevel"],
-            GIT_TOPLEVEL_TIMEOUT_SECS,
-            env={**os.environ, "LC_ALL": "C", "LANGUAGE": "C"},
-        )
-    except FileNotFoundError as exc:
-        real_cwd = Path(os.path.realpath(cwd))
-        if any(os.path.lexists(path / ".git") for path in (real_cwd, *real_cwd.parents)):
-            raise profile.ProfileError(
-                f"cannot determine git repository root for {cwd!r}: git executable is missing"
-            ) from exc
-        return str(real_cwd)
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise profile.ProfileError(
-            f"cannot determine git repository root for {cwd!r}: {exc}"
-        ) from exc
-
-    if proc.returncode == 0 and proc.stdout.strip():
-        return os.path.realpath(proc.stdout.strip())
-    if proc.returncode == 128 and "not a git repository" in proc.stderr.lower():
-        return os.path.realpath(cwd)
-    raise profile.ProfileError(
-        f"cannot determine git repository root for {cwd!r}: {_detail(proc)}"
-    )
-
-
-def _surface_fixed_prefix(entry):
-    prefix = []
-    for seg in re.split(r"[/\\]", entry):
-        if seg in {"", "."}:
-            continue
-        if glob.has_magic(seg):
-            break
-        prefix.append(seg.casefold())
-    return tuple(prefix)
+        return surface._workspace_root(cwd, timeout=GIT_TOPLEVEL_TIMEOUT_SECS)
+    except surface.SurfaceError as exc:
+        raise profile.ProfileError(str(exc)) from exc
 
 
 def check_disjoint_writer_surfaces(workers):
@@ -639,15 +606,16 @@ def check_disjoint_writer_surfaces(workers):
         roots.setdefault(_git_toplevel(worker["abs_cwd"]), []).append(worker)
 
     for root, group in roots.items():
-        for w1, w2 in combinations(group, 2):
-            for e1, e2 in product(w1["surface_entries"], w2["surface_entries"]):
-                p1, p2 = _surface_fixed_prefix(e1), _surface_fixed_prefix(e2)
-                shared = min(len(p1), len(p2))
-                if p1[:shared] == p2[:shared]:
-                    raise profile.ProfileError(
-                        f"overlapping writer surfaces in {root!r}: "
-                        f"{w1['name']!r} ({e1!r}) conflicts with {w2['name']!r} ({e2!r})"
-                    )
+        conflicts = surface.find_surface_overlaps(
+            [(worker["name"], worker["surface_entries"]) for worker in group],
+            root,
+        )
+        if conflicts:
+            name1, e1, name2, e2 = conflicts[0]
+            raise profile.ProfileError(
+                f"overlapping writer surfaces in {root!r}: "
+                f"{name1!r} ({e1!r}) conflicts with {name2!r} ({e2!r})"
+            )
 
 
 def check_live_names(hc_cmd, workers):
