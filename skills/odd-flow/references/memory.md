@@ -30,7 +30,7 @@ Format: short searchable `title`; `type` (`decision`, `architecture`, `bugfix`, 
 
 After accepting a worker report, save its `learnings` using this topic workflow. Drop entries without evidence.
 
-Feature-document mirror (see `tracking.md`): pass `capture_prompt: false`. With a code-execution tool, pass the file's text straight to `mem_save` in one script, without retyping it. After an uncertain acknowledgement, check whether the write applied before retrying; never replay an applied write.
+Feature-document mirror (see `tracking.md`): redact secrets (`delegation.md#what-the-parent-passes`) and pass `capture_prompt: false` (also required on every Engram save for the rest of that session after a pasted secret). With a code-execution tool, pass the file's text straight to `mem_save` in one script, without retyping it. After an uncertain acknowledgement, check whether the write applied before retrying; never replay an applied write.
 
 A `mem_session_summary` covers goal, discoveries, accomplished, next steps and relevant files.
 

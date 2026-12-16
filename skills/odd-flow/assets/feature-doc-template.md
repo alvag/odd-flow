@@ -5,8 +5,8 @@ Profile: `<profile name or none>`.
 
 ## Specs
 
-- S1 (user, verbatim): "<exact words>"
-- S2 (user, verbatim): "<exact words>"
+- S1 (user, verbatim): "<exact words; redact secrets>"
+- S2 (user, verbatim): "<exact words; redact secrets>"
 - S3 (assumption): <stated as an assumption>
 
 ## Tasks
@@ -18,4 +18,4 @@ Profile: `<profile name or none>`.
 
 ## Log
 
-- L1 (user, <YYYY-MM-DD>): "<original request, verbatim>"
+- L1 (user, <YYYY-MM-DD>): "<original request, verbatim; redact secrets>"

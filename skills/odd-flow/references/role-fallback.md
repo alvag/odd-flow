@@ -30,7 +30,7 @@ Never role fallback: config or install errors (`agent_unconfigured`, `invalid_ar
 
 - Reactive and per launch: no switching from usage readings. Every new launch tries the primary first; a correction continues the existing fallback worker.
 - One attempt: run `python3 <skill-dir>/scripts/profile.py resolve <role> --fallback --json` once. If none is configured, it is unusable, or the fallback launch also fails, report role, profile, primary error and fallback error under hard rule 3.
-- Independence: for `verify`, `review` (every lens and `review-second`) and `refute`, never use a fallback matching the writer's agent and model, or the same agent when either model is unset. `--fallback` checks this against `write` in the profile; if `write` ran on its role fallback, or the parent wrote inline in organic mode, also check against that actual author's agent and model, and report instead on a match. In dual review, if a fallback leaves `review` and `review-second` on one model, say so in the close ([review.md](review.md)).
+- Independence: for `verify`, `review` (every lens and `review-second`) and `refute`, never use a fallback matching the writer's agent and model, or the same agent when either model is unset. `--fallback` checks this against `write` in the profile; if `write` ran on its role fallback, or the parent wrote inline in organic mode, also check against that actual author's agent and model (pass `--author <agent>/<model>` to `resolve <role> --fallback`), and report instead on a match. In dual review, if a fallback leaves `review` and `review-second` on one model, say so in the close ([review.md](review.md)).
 
 ## Clean up, then launch once
 

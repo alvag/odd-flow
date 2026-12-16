@@ -40,10 +40,11 @@ In both modes, only the parent may write a file outside the workspace: the user 
 
 ## What the parent passes
 
-- `Spec: odd/tasks/<feature>.md, T<n>, S<a>-S<b>` and "read until `## Log`", or the user's request verbatim when there is no document.
+- `Spec: odd/tasks/<feature>.md, T<n>, S<a>-S<b>` and "read until `## Log`", or the user's request verbatim when there is no document (redact secrets).
+- Secret-redaction exception: replace pasted credentials, tokens and other secrets once, at intake, with labeled placeholders (e.g., `<redacted: GitHub token>`), noting a value was withheld when reproduction needs it, never copying them into `odd/tasks/*.md`, Engram mirrors or worker briefs.
 - `## Allowed edit surfaces` (writers), `## Skills to load before work` with exact `SKILL.md` paths that match the task, `## Done evidence` (writers, `verify`), `## Verification` with exact commands, optional `## Known environmental failures`.
 - The test-first policy and runner.
-- For `verify`, pin and pass `Base commit` (writer's start commit, or `HEAD` if the parent committed in between) and `Candidate commit` before launch with `python3 -I <skill-dir>/scripts/surface.py pin <baseline> <spec-file>... [--base <commit>]`, which rechecks the surface on the snapshot it pins and runs `git commit-tree <tree> -p <base>` in a temporary index without touching the real index or branch. Once verify passes, record the candidate in the feature document, if any. At close, run `python3 -I <skill-dir>/scripts/verify_delta.py <candidate>...` (oldest first), name every listed commit and path, and recommend verifying them or not, with a one-line reason from what they touch; never launch that verify unasked.
+- For `verify`, after formatters run, pin and pass `Base commit` (writer's start commit, or `HEAD` if the parent committed in between) and `Candidate commit` before launch with `python3 -I <skill-dir>/scripts/surface.py pin <baseline> <spec-file>... [--base <commit>]`, which rechecks the surface on the snapshot it pins and runs `git commit-tree <tree> -p <base>` in a temporary index without touching the real index or branch. Once verify passes, record the candidate in the feature document, if any. At close, run `python3 -I <skill-dir>/scripts/verify_delta.py <candidate>...` (oldest first), name every listed commit and path, and recommend verifying them or not, with a one-line reason from what they touch; never launch that verify unasked.
 
 ## Correction bounds
 

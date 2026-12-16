@@ -6,7 +6,7 @@ Fill every `<...>` and delete sections that do not apply to the role; `scripts/s
 ## Task
 
 Spec: odd/tasks/<feature>.md, T<n>, S<a>-S<b>. Read the document until "## Log".
-<or, without a feature document: the user's request, verbatim>
+<or, without a feature document: the user's request, verbatim; redact secrets>
 
 <one or two lines of task-specific instruction from the parent>
 
