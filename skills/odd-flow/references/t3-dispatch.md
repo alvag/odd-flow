@@ -42,7 +42,7 @@ End the turn when no other work is left. Completion wakes the thread; never poll
 ## Collect report and verify
 
 - The completion message is the report. Handle `status: interaction_required` as above.
-- Run the `worker_done` checks ([delegation.md](delegation.md#correction-bounds)): Return format, proof command, changed files vs `## Allowed edit surfaces`, then update the feature document. List changed files with `git status --porcelain --untracked-files=all`, which includes new untracked files; in a folder without Git, use the [shadow status](no-git-folders.md#shadow-snapshots). For parallel writers in one worktree, check the union of changed files against the union of surfaces, and re-run each proof command after the batch completes before marking `done`.
+- Run the `worker_done` checks ([delegation.md](delegation.md#correction-bounds)): Return format, proof command, [surface check](delegation.md#allowed-edit-surfaces) (`surface.py changed <baseline> <spec-file>...`, or with `--ignored` and the shadow Git env in a [folder without Git](no-git-folders.md#shadow-snapshots)), then update the feature document. For parallel writers in one worktree, take one `baseline` before the batch, pass all specs to one `changed` call (checking the surfaces union), and re-run each proof command after the batch completes before marking `done`.
 - Corrections within a worker's bound continue the same child with `t3_thread_send` to `childThreadId`; keep the new `taskId` it returns. Reviews and re-checks are new launches.
 
 ## Stop a worker
