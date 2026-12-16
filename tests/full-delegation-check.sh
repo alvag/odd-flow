@@ -148,6 +148,14 @@ has "non-Git writers: shadow check uses changed --ignored" 'surface.py changed <
 has "non-Git writers: shadow candidate uses pin --ignored" 'surface.py pin <baseline> <spec-file>... --ignored' "$nogit"
 folders=$(sed -n '/^## Project folders without Git$/,/^## /p' "$S/references/no-git-folders.md")
 has "non-Git writers: remove only task-registered folders at close" 'At task close, if you registered the folder for this task, wait until the writer'\''s terminal is closed, then run `orca project setup-delete --setup <id> --force` using the setup whose `path` in `orca project setups --json` matches the folder'\''s real path. Leave any pre-existing entry in place.' "$folders"
+has "non-Git writers: Codex on Windows resolves with --terminal" 'resolve <role> --terminal --json' "$folders"
+has "non-Git writers: Codex on Windows chains CMD and create with &&" '&& ORCA terminal create' "$folders"
+has "non-Git writers: Codex on Windows documents --fallback and --author" '--fallback' "$folders"
+has "non-Git writers: Codex on Windows documents --author" '--author <agent>[/<model>]' "$folders"
+has "non-Git writers: Codex on Windows notes --terminal exits non-zero" '--terminal` exits non-zero' "$folders"
+has "non-Git writers: Codex on Windows warns against pasting inside quotes" 'never paste the command text inside quotes' "$folders"
+profiles_doc=$(cat "$S/references/profiles.md")
+has "profiles.md: documents resolve --terminal" 'resolve <role> --terminal' "$profiles_doc"
 delegation=$(cat "$S/references/delegation.md")
 has "both modes: external file confirmation" 'In both modes, only the parent may write a file outside the workspace: the user must name the file, see the exact diff and confirm it before the write. Never delegate it.' "$delegation"
 organic_core=$(cat "$S/assets/core-block.md")
