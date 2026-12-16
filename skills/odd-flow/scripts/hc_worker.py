@@ -69,7 +69,55 @@ def build_prompt(base_role, spec_file, report_file):
     )
 
 
-def build_child_argv(agent, model, effort, prompt):
+_TOML_MCP_SERVERS = r"""(?:"mcp_servers"|'mcp_servers'|mcp_servers)[ \t]*\.[ \t]*(?:"engram"|'engram'|engram)"""
+CODEX_MCP_ENGRAM_TABLE = re.compile(
+    r"^[ \t]*\[[ \t]*" + _TOML_MCP_SERVERS + r"(?:[ \t]*\.[^\r\n#\]]*)?[ \t]*\][ \t]*(?:#[^\r\n]*)?\r?$",
+    re.MULTILINE,
+)
+CODEX_MCP_ENGRAM_KEY = re.compile(
+    r"^[ \t]*" + _TOML_MCP_SERVERS + r"(?:[ \t]*\.[^\r\n#=]*)?[ \t]*=", re.MULTILINE
+)
+TOML_TABLE_START = re.compile(r"^[ \t]*\[", re.MULTILINE)
+
+
+def _toml_declares_mcp_engram(text):
+    if CODEX_MCP_ENGRAM_TABLE.search(text):
+        return True
+    # A dotted key only lands in mcp_servers at the top level, before the first table header.
+    first_table = TOML_TABLE_START.search(text)
+    return bool(CODEX_MCP_ENGRAM_KEY.search(text if first_table is None else text[: first_table.start()]))
+
+
+def codex_mcp_engram_configured(cwd):
+    """Report whether a Codex config file Codex loads for cwd declares an engram MCP server.
+
+    Overriding mcp_servers.engram.enabled when no such server exists makes Codex reject
+    the incomplete server entry, so the override is added only when one is declared.
+    """
+    codex_home = os.environ.get("CODEX_HOME", "").strip()
+    candidates = [
+        Path(os.path.abspath(codex_home)) / "config.toml" if codex_home else Path.home() / ".codex" / "config.toml"
+    ]
+    # Codex loads .codex/config.toml from cwd up to the project root (the nearest ancestor with .git).
+    real_cwd = Path(os.path.realpath(cwd))
+    for directory in (real_cwd, *real_cwd.parents):
+        candidates.append(directory / ".codex" / "config.toml")
+        if os.path.lexists(directory / ".git"):
+            break
+    else:
+        candidates[1:] = [real_cwd / ".codex" / "config.toml"]
+
+    for config_path in candidates:
+        try:
+            text = config_path.read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            continue
+        if _toml_declares_mcp_engram(text):
+            return True
+    return False
+
+
+def build_child_argv(agent, model, effort, prompt, mcp_engram=False):
     if agent == "antigravity":
         return (
             ["agy"]
@@ -89,7 +137,9 @@ def build_child_argv(agent, model, effort, prompt):
             ["codex", "--no-daemon"]
             + (["-m", model] if model else [])
             + (["-c", f"model_reasoning_effort={effort}"] if effort else [])
-            + ["-c", "check_for_update_on_startup=false", prompt]
+            + ["-c", "check_for_update_on_startup=false", "-c", "plugins.engram@engram.enabled=false"]
+            + (["-c", "mcp_servers.engram.enabled=false"] if mcp_engram else [])
+            + [prompt]
         )
     if agent == "pi":
         return (
@@ -356,6 +406,7 @@ def prepare_worker(entry, profiles):
         "agent": agent,
         "model": model,
         "effort": effort,
+        "mcp_engram": agent == "codex" and codex_mcp_engram_configured(abs_cwd),
         "notice": resolved["notice"],
         "used_fallback": bool(resolved.get("used_fallback")),
     }
@@ -445,7 +496,9 @@ def spawn_worker(worker, hc_cmd, tid, placement, placer):
     os.makedirs(os.path.dirname(abs_report_file), exist_ok=True)
 
     prompt = build_prompt(worker["base_role"], worker["abs_spec_file"], abs_report_file)
-    child_argv = build_child_argv(worker["agent"], worker["model"], worker["effort"], prompt)
+    child_argv = build_child_argv(
+        worker["agent"], worker["model"], worker["effort"], prompt, mcp_engram=worker["mcp_engram"]
+    )
 
     run_args = ["run", "--bg", "--json", "--name", worker["name"], "--cwd", worker["abs_cwd"]]
     if visible and not use_herdr_app:
