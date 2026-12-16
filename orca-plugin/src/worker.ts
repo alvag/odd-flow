@@ -27,6 +27,8 @@ const SESSION_KEYS = [
   'ODD_PROFILE', 'ODD_ORCHESTRATOR_MODE', 'ODD_FLOW_AGENT', 'ORCA_TERMINAL_HANDLE'
 ]
 const TIMEOUT_MS = 5000
+// Node's 1 MiB default overflows on `task-list --full` for long-lived Runs (1.2 MB observed with 119 tasks).
+const MAX_BUFFER_BYTES = 32 * 1024 * 1024
 const DISPATCH_SCAN_TIMEOUT_MS = 60_000
 const BUNDLED_ORCA = '/Applications/Orca.app/Contents/Resources/bin/orca'
 const WORKER_LIST = ['orchestration', 'worker-list', '--environment', 'local', '--json']
@@ -109,7 +111,7 @@ const scheduleStatusRefresh: WorkerOptions['scheduleRefresh'] = (refresh) => {
 
 const exec: ExecutableRunner = (executable, argv, env, signal, timeout = TIMEOUT_MS) => new Promise((resolve, reject) => {
   execFile(executable, [...argv], {
-    env, signal, timeout, killSignal: 'SIGKILL', encoding: 'utf8', windowsHide: true, shell: false
+    env, signal, timeout, maxBuffer: MAX_BUFFER_BYTES, killSignal: 'SIGKILL', encoding: 'utf8', windowsHide: true, shell: false
   }, (error, stdout, stderr) => {
     if (error?.killed && error.signal === 'SIGKILL' && error.code == null && !signal?.aborted) {
       const program = executable === 'python3' ? 'Python' : executable === 'git' ? 'Git' : 'Orca CLI'
@@ -711,8 +713,16 @@ export function createWorker({
           page = await dashboardList<RawTask & { display_name?: unknown }>(
             runCli, ['orchestration', 'task-list', '--environment', 'local', '--run', runId, '--json', '--full'], 'tasks', runId
           )
-        } catch {
-          if (!lifetime.signal.aborted) recordTransientFailure(runLookupCache, runId)
+        } catch (error) {
+          if (lifetime.signal.aborted) return
+          if (error && typeof error === 'object' && 'code' in error && error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+            logDiagnostic(() => 'Orca task-list output exceeded the plugin buffer; sessions in that run stay classified as workers.')
+          }
+          recordTransientFailure(runLookupCache, runId)
+          const entry = runLookupCache.get(runId)
+          if (entry?.status === 'transient_failed' && entry.attempts >= MAX_LOOKUP_ATTEMPTS) {
+            logDiagnostic(() => `Stopped retrying an Orca task-list lookup after ${MAX_LOOKUP_ATTEMPTS} attempts; sessions in that run stay classified as workers.`)
+          }
           return
         }
         if (page === null) {

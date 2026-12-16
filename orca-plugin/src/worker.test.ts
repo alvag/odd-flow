@@ -3445,6 +3445,55 @@ test('fails closed on permanent and transient lookup failures, respects backoff 
   }
 })
 
+test('reads subprocess output larger than the 1 MiB Node default', async () => {
+  const size = 2 * 1024 * 1024
+  const { stdout } = await main.runPython(
+    ['-c', `import sys; sys.stdout.write("x" * ${size})`], { PATH: process.env.PATH }
+  )
+  assert.equal(stdout.length, size)
+})
+
+test('logs static diagnostics when a run task-list overflows the buffer and when its retries run out', async (t) => {
+  let now = 1_000_000
+  t.mock.method(Date, 'now', () => now)
+  const spec = '# odd-flow: main\nprivate-main-spec'
+  const agents: (Agent & { stateStartedAt: number })[] = [
+    { terminalId: 't-main', title: 'Main', agent: 'claude', sessionId: 's-main', state: 'waiting', stateStartedAt: 0 }
+  ]
+  const fixture = await controlsFixture(() => agents, {
+    runExecutable: async (_executable, argv) => {
+      if (argv[1] === 'worker-list') {
+        return cliOk({ workers: [{ dispatchId: 'd-main', taskId: 'task-main', terminal: 't-main', state: 'running' }] })
+      }
+      if (argv[1] === 'worker-show') return cliOk({ dispatchId: 'd-main', runId: 'run-big' })
+      if (argv[1] === 'task-list') {
+        throw Object.assign(new RangeError('stdout maxBuffer length exceeded'), {
+          code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', stdout: JSON.stringify({ ok: true, result: { tasks: [{ spec }] } })
+        })
+      }
+      return cliOk({ runs: [] })
+    }
+  })
+  const overflow = 'Orca task-list output exceeded the plugin buffer; sessions in that run stay classified as workers.'
+  const exhausted = 'Stopped retrying an Orca task-list lookup after 3 attempts; sessions in that run stay classified as workers.'
+  try {
+    await fixture.tick()
+    assert.equal((await fixture.worker.request('state')).agents[0].isWorker, true)
+    assert.deepEqual(fixture.worker.logs, [overflow])
+    now += 30_000
+    await fixture.tick()
+    now += 60_000
+    await fixture.tick()
+    assert.deepEqual(fixture.worker.logs, [overflow, overflow, overflow, exhausted])
+    now += 600_000
+    await fixture.tick()
+    assert.deepEqual(fixture.worker.logs, [overflow, overflow, overflow, exhausted])
+    for (const line of fixture.worker.logs) assert.ok(!/run-big|task-main|private-main-spec/.test(line))
+  } finally {
+    await fixture.worker.deactivate()
+  }
+})
+
 test('deduplicates concurrent in-flight lookups and isolates caller aborts', async () => {
   let releaseShow!: () => void
   const showStarted = new Promise<void>((resolve) => { releaseShow = resolve })
