@@ -1,4 +1,4 @@
-import { readFile, readdir, stat } from 'node:fs/promises'
+import { lstat, readFile, readdir, stat } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import type { Script } from './protocol'
 
@@ -42,7 +42,14 @@ async function newestVersion(cache: string): Promise<string | undefined> {
   const entries = await readdir(cache, { withFileTypes: true }).catch(() => [])
   const versions = entries.filter((entry) => entry.isDirectory())
     .map((entry) => version(entry.name)).filter((entry) => entry !== null)
-  return versions.sort((a, b) => compareVersion(b, a) || compareIdentifier(a.name, b.name))[0]?.name
+  const checked = await Promise.all(versions.map(async (entry) => ({
+    entry,
+    orphaned: await lstat(join(cache, entry.name, '.orphaned_at')).then(() => true, () => false)
+  })))
+  const active = checked.filter((item) => !item.orphaned)
+  const pool = active.length > 0 ? active : checked
+  return pool.map((item) => item.entry)
+    .sort((a, b) => compareVersion(b, a) || compareIdentifier(a.name, b.name))[0]?.name
 }
 
 export async function isFile(path: string): Promise<boolean> {

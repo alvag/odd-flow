@@ -548,6 +548,35 @@ test('picks the newest semver directory within a cache', async (t) => {
   assert.deepEqual(await resolved(home), { path: claude, source: 'Claude cache' })
 })
 
+test('skips an orphaned higher cache version when an active lower version exists', async (t) => {
+  const home = await temp(t)
+  const claudeCache = join(home, '.claude/plugins/cache/odd-flow/odd-flow')
+  const active = await scriptAt(join(claudeCache, '0.9.0', SCRIPT_SUFFIX))
+  await scriptAt(join(claudeCache, '0.10.0', SCRIPT_SUFFIX))
+  await writeFile(join(claudeCache, '0.10.0', '.orphaned_at'), '')
+  assert.deepEqual(await resolved(home), { path: active, source: 'Claude cache' })
+})
+
+test('picks the newest orphaned cache version when no active version exists', async (t) => {
+  const home = await temp(t)
+  const claudeCache = join(home, '.claude/plugins/cache/odd-flow/odd-flow')
+  await scriptAt(join(claudeCache, '0.9.0', SCRIPT_SUFFIX))
+  await writeFile(join(claudeCache, '0.9.0', '.orphaned_at'), '')
+  const newestOrphaned = await scriptAt(join(claudeCache, '0.10.0', SCRIPT_SUFFIX))
+  await writeFile(join(claudeCache, '0.10.0', '.orphaned_at'), '')
+  assert.deepEqual(await resolved(home), { path: newestOrphaned, source: 'Claude cache' })
+})
+
+test('compares the newest active cache version across locations rather than an orphaned higher version', async (t) => {
+  const home = await temp(t)
+  const claudeCache = join(home, '.claude/plugins/cache/odd-flow/odd-flow')
+  await scriptAt(join(claudeCache, '0.9.0', SCRIPT_SUFFIX))
+  await scriptAt(join(claudeCache, '0.10.0', SCRIPT_SUFFIX))
+  await mkdir(join(claudeCache, '0.10.0', '.orphaned_at'))
+  const codex = await scriptAt(join(home, '.codex/plugins/cache/odd-flow/odd-flow/0.9.5', SCRIPT_SUFFIX))
+  assert.deepEqual(await resolved(home), { path: codex, source: 'Codex cache' })
+})
+
 test('picks the newest version across locations', async (t) => {
   const home = await temp(t)
   const paths = await installs(home, { claude: '0.3.0', codex: '0.5.0' })
