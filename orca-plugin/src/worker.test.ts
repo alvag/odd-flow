@@ -4778,7 +4778,7 @@ test('gives a dispatched chat coordinator a dashboard with its workers, cited fe
   }
 })
 
-test('leaves a dispatched chat coordinator unresolved with no worker rows and the note when two same-title main dispatches match', async (t) => {
+test('leaves a dispatched chat coordinator unresolved with no worker rows and no workers error when two same-title main dispatches match', async (t) => {
   const root = await temp(t)
   const doc = await scriptAt(join(root, 'odd/tasks/branch.md'))
   await writeFile(doc, '# Branch doc\n\nBranch: `main`\n\n## Tasks\n| ID | Work | Status |\n| --- | --- | --- |\n| 1 | Work | pending |\n')
@@ -4870,15 +4870,14 @@ test('leaves a dispatched chat coordinator unresolved with no worker rows and th
     assert.equal(dashboard.key, 'chat:claude:chat-ambig-sid')
     assert.deepEqual(dashboard.attention, [])
     assert.equal((dashboard.feature as { path?: string } | null)?.path, 'odd/tasks/branch.md')
-    assert.deepEqual(dashboard.errors, {
-      workers: 'Orca does not record which runs this chat session owns, so Needs you lists only this session; workers that need you still raise desktop alerts.'
-    })
+    assert.deepEqual(dashboard.errors, {})
+    assert.equal((dashboard.errors as { workers?: string }).workers, undefined)
   } finally {
     await worker.deactivate()
   }
 })
 
-test('gives a blocked top-level chat coordinator a dashboard with its blocked state, branch feature doc, and the note', async (t) => {
+test('gives a blocked top-level chat coordinator a dashboard with its blocked state, branch feature doc, and no workers error', async (t) => {
   const root = await temp(t)
   const doc = await scriptAt(join(root, 'odd/tasks/top-level.md'))
   await writeFile(doc, '# Top-level doc\n\nBranch: `main`\n\n## Tasks\n| ID | Work | Status |\n| --- | --- | --- |\n| 1 | Work | in_progress |\n')
@@ -4912,9 +4911,8 @@ test('gives a blocked top-level chat coordinator a dashboard with its blocked st
     assert.equal(dashboard.key, 'chat:claude:chat-top-sid')
     assert.deepEqual(dashboard.attention, [{ label: 'This session is blocked', since: blockedAt }])
     assert.equal((dashboard.feature as { path?: string } | null)?.path, 'odd/tasks/top-level.md')
-    assert.deepEqual(dashboard.errors, {
-      workers: 'Orca does not record which runs this chat session owns, so Needs you lists only this session; workers that need you still raise desktop alerts.'
-    })
+    assert.deepEqual(dashboard.errors, {})
+    assert.equal((dashboard.errors as { workers?: string }).workers, undefined)
   } finally {
     await worker.deactivate()
   }

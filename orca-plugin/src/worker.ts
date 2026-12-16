@@ -48,8 +48,6 @@ const LOG_KEY_LIMIT = 128
 const LOG_HOST_REASON_LIMIT = 256
 const SESSION_UUID = /[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/i
 const PROFILE_UPGRADE_PREFIX = 'odd-flow 0.3.0 or newer is required (found '
-const TOP_LEVEL_CHAT_WORKERS_NOTE =
-  'Orca does not record which runs this chat session owns, so Needs you lists only this session; workers that need you still raise desktop alerts.'
 type Env = Record<string, string | undefined>
 type Mutation = 'use' | 'session-mode' | 'clear'
 type Status = Omit<HostMethods['statusBar.update']['params'], 'id'> & { text: string; tooltip: string }
@@ -1121,12 +1119,7 @@ export function createWorker({
         let ownershipSession: string
 
         if (!resolved) {
-          dashboard = {
-            key,
-            attention: attentionItems(row, []),
-            feature: null,
-            errors: { workers: TOP_LEVEL_CHAT_WORKERS_NOTE }
-          }
+          dashboard = { key, attention: attentionItems(row, []), feature: null, errors: {} }
           root = workspace.root
           ownershipSession = ''
         } else {

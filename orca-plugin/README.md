@@ -408,10 +408,10 @@ tracks workers created by that dispatch's `structworker_*` handle and its
 cited or branch-matched feature tasks (without listing its own dispatch under
 **Needs you**). Top-level chat coordinators (without a task) and chat
 coordinators whose dispatch join is unresolved or ambiguous show only their
-own blocked state under **Needs you**, branch-matched **Feature tasks**
-(skipping documents owned by other open coordinators), and a short note that
-Orca does not record which runs the chat session owns while workers that need
-you still raise desktop alerts. Ordinary Orca workers and
+own blocked state under **Needs you** and branch-matched **Feature tasks**
+(skipping documents owned by other open coordinators), because Orca does not
+record which runs those chat sessions own; their workers that need you still
+raise desktop alerts. Ordinary Orca workers and
 role workers without `# odd-flow: main` stay hidden and immutable. Terminal
 dispatches require every dispatch on that terminal to start with
 `# odd-flow: main`, failing closed across all dispatches on that terminal for
