@@ -111,7 +111,7 @@ try:
         if isinstance(node, ast.FunctionDef) and node.name in ("validate_doc", "validate_fallback")
     }
 except (OSError, ImportError, ValueError, SyntaxError, KeyError, TypeError) as exc:
-    sys.exit(f"{profile_script}: cannot read the profiles file format ({type(exc).__name__})")
+    sys.exit(f"{profile_script}: cannot read the profiles file format ({type(exc).__name__}: {exc})")
 if len(validators) != 2:
     sys.exit(f"{profile_script}: cannot find validate_doc and validate_fallback")
 fingerprint = hashlib.sha256(json.dumps(
