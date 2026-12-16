@@ -17,7 +17,7 @@ At task close, if you registered the folder for this task, wait until the writer
 
 ## Shadow snapshots
 
-Set `folder` to the real path, create `G=$(mktemp -d)` outside the folder, and run `git --git-dir="$G/.git" --work-tree="$folder" init -q`. Take the baseline with `GIT_DIR="$G/.git" GIT_WORK_TREE="$folder" python3 -I <skill-dir>/scripts/surface.py baseline --ignored`.
+Set `folder` to the real path, create `G=$(mktemp -d)` outside the folder, and run `git --git-dir="$G/.git" --work-tree="$folder" init -q`. Take the baseline with `GIT_DIR="$G/.git" GIT_WORK_TREE="$folder" python3 -I <skill-dir>/scripts/surface.py baseline --ignored`; this commit is the writer's base (in a shadow dir it has no parent, so `pin` uses it as the base).
 
 The forced baseline hashes and stores every ignored file, including dependency and build files, which can be slow and take up substantial space; it also copies ignored secrets such as `.env` into the scratch Git directory that the parent removes at close.
 

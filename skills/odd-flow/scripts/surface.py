@@ -321,17 +321,12 @@ def _cmd_pin(args):
     return 0
 
 
-class _OddFlowParser(argparse.ArgumentParser):
-    def error(self, message):
-        self.exit(2, f"odd-flow: {message}\n")
-
-
 def main():
     import runpy
 
     runpy.run_path(str(Path(__file__).with_name("profile.py")))["configure_cli_output"]()
-    parser = _OddFlowParser(description=__doc__)
-    subparsers = parser.add_subparsers(dest="command", required=True, parser_class=_OddFlowParser)
+    parser = argparse.ArgumentParser(description=__doc__)
+    subparsers = parser.add_subparsers(dest="command", required=True)
     check_parser = subparsers.add_parser("check")
     check_parser.add_argument("spec_file")
 
@@ -360,7 +355,7 @@ def main():
             return _cmd_changed(args)
         return _cmd_pin(args)
     except SurfaceError as exc:
-        parser.error(str(exc))
+        parser.exit(2, f"odd-flow: {exc}\n")
 
 
 if __name__ == "__main__":

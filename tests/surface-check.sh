@@ -156,6 +156,14 @@ cli_error() {
     grep -F '../escape' "$T/err" | grep -Fq 'parent segment'
 }
 expect cli_error
+label='S8 CLI usage error keeps argparse usage line and exits 2'
+python3 -I "$CLI" check >"$T/out" 2>"$T/err"
+code=$?
+cli_usage_error() {
+  [[ "$code" == 2 && ! -s "$T/out" ]] &&
+    grep -Fq 'usage: surface.py check' "$T/err"
+}
+expect cli_usage_error
 
 launch_forms() {
   local command
