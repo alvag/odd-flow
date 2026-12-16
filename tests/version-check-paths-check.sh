@@ -122,7 +122,7 @@ with_profiles_change("profiles field added without a bump",
 with_profiles_change("profiles validation tightened without a bump",
                      "    if not fb:\n", "    if not fb or len(fb) > 2:\n")
 originals = {path: path.read_bytes() for path in odd_flow_files}
-major, minor, _ = map(int, odd_flow_version.split(".")[:3])
+major, minor = map(int, re.match(r"(\d+)\.(\d+)", odd_flow_version).groups())
 set_odd_flow_version(f"{major}.{minor + 1}.0")
 check("odd-flow bump without a profiles format change", version_check, "skip", history_skip)
 for path, data in originals.items():
