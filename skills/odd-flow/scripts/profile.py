@@ -390,7 +390,7 @@ def read_raw():
         raise ProfileError(f"{path}: cannot read profiles: not UTF-8 ({exc})") from exc
     try:
         return text, json.loads(text)
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         raise ProfileError(f"{path}: invalid JSON: {exc}") from exc
 
 
@@ -482,7 +482,7 @@ def read_session():
         return {}, var
     except UnicodeDecodeError as exc:
         raise ProfileError(f"{path}: unreadable session binding: not UTF-8 ({exc})") from exc
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise ProfileError(f"{path}: unreadable session binding: {exc}") from exc
     if not isinstance(data, dict):
         raise ProfileError(f"{path}: session binding must be an object")

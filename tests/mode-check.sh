@@ -95,8 +95,17 @@ expect "non-UTF-8 profiles rejected" "cannot read profiles: not UTF-8" "$out" 2 
 ARGS="mode --json"; out=$(run CLAUDE_CODE_SESSION_ID=s9 ODD_ORCHESTRATOR_MODE=full-delegation); ec=$?
 expect "override survives non-UTF-8 profiles" '"mode": "full-delegation"' "$out" 0 $ec
 
+python3 -c "print('{\"default\":' + '[' * 200000 + ']' * 200000 + ',\"profiles\":{}}')" > "$T/profiles.json"
+ARGS="mode --json"; out=$(run CLAUDE_CODE_SESSION_ID=s9 ODD_ORCHESTRATOR_MODE=full-delegation); ec=$?
+expect "override survives profiles nested beyond the parser limit" '"mode": "full-delegation"' "$out" 0 $ec
+
 write "$TWO"
 mkdir -p "$T/sessions"
+python3 -c "print('{\"profile\":' + '9' * 5000 + '}')" > "$T/sessions/s11.json"
+ARGS="mode --json"; out=$(run CLAUDE_CODE_SESSION_ID=s11 ODD_ORCHESTRATOR_MODE=full-delegation); ec=$?
+expect "override survives a session binding with an oversized integer" '"mode": "full-delegation"' "$out" 0 $ec
+rm -f "$T/sessions/s11.json"
+
 printf '{"profile":"A"}' | iconv -f UTF-8 -t UTF-16 > "$T/sessions/s10.json"
 ARGS="show"; out=$(run CLAUDE_CODE_SESSION_ID=s10); ec=$?
 expect "non-UTF-8 session binding rejected" "unreadable session binding: not UTF-8" "$out" 2 $ec
