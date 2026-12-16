@@ -649,8 +649,13 @@ def _build_target(agent, model, effort, *, chat, hc_tid):
     return target
 
 
-def _role_agent_model(roles, role):
+def _role_agent_model(roles, role, author=None):
     """Agent and model a role would launch with, without probing the runtime."""
+    if author is not None:
+        agent, sep, model = author.partition("/")
+        if not agent.strip() or (sep and not model.strip()):
+            raise ProfileError(f"invalid --author '{author}': expected <agent>[/<model>]")
+        return agent, (model if sep else None)
     entry = roles.get(role)
     if entry is None and role.startswith("review-"):
         entry = roles.get("review")
@@ -659,30 +664,37 @@ def _role_agent_model(roles, role):
     return current_agent(), None
 
 
-def _evaluate_fallback(roles, role, primary_agent, primary_model, fb):
+def _writer_match_detail(writer_agent, writer_model, target_agent, target_model):
+    """Return 'matches writer (<agent> / <model>)' when target shares the writer identity, else None."""
+    if writer_agent is not None and target_agent == writer_agent and (
+        target_model == writer_model or target_model is None or writer_model is None
+    ):
+        return f"matches writer ({writer_agent} / {writer_model or 'agent default model'})"
+    return None
+
+
+def _evaluate_fallback(roles, role, primary_agent, primary_model, fb, *, author=None):
     fb_agent = fb.get("agent") or primary_agent
     fb_model, fb_effort = fb.get("model"), fb.get("effort")
     summary = {"agent": fb_agent, "model": fb_model, "effort": fb_effort}
     if (fb_agent, fb_model) == (primary_agent, primary_model):
         return {**summary, "usable": False, "reason": "same agent and model as primary"}
     if role in INDEPENDENT_ROLES:
-        writer_agent, writer_model = _role_agent_model(roles, "write")
+        writer_agent, writer_model = _role_agent_model(roles, "write", author=author)
         if writer_agent is None:
             return {**summary, "usable": False, "reason": "writer agent is unknown; cannot verify independence"}
-        if fb_agent == writer_agent and (fb_model == writer_model or fb_model is None or writer_model is None):
-            return {
-                **summary, "usable": False,
-                "reason": f"matches writer ({writer_agent} / {writer_model or 'agent default model'}); "
-                "independent role cannot use it",
-            }
+        if detail := _writer_match_detail(writer_agent, writer_model, fb_agent, fb_model):
+            return {**summary, "usable": False, "reason": f"{detail}; independent role cannot use it"}
     return {**summary, "usable": True}
 
 
-def resolve_role(doc, role, *, selection=None, _hc_tid=_UNSET, use_fallback=False):
+def resolve_role(doc, role, *, selection=None, _hc_tid=_UNSET, use_fallback=False, author=None):
     if role not in ROLES:
         raise ProfileError(f"unknown role '{role}' (known: {', '.join(ROLES)})")
     name, source = selected_profile(doc) if selection is None else selection
     roles = doc["profiles"].get(name, {}) if name else {}
+    if author is not None:
+        _role_agent_model(roles, "write", author=author)
     entry = roles.get(role)
     entry_role = role
     if role in OPTIONAL_ROLES and entry is None:
@@ -723,7 +735,7 @@ def resolve_role(doc, role, *, selection=None, _hc_tid=_UNSET, use_fallback=Fals
             f"cannot determine the agent for role '{role}': add it to the profile or set ODD_FLOW_AGENT"
         )
     fb = entry.get("fallback")
-    fb_summary = _evaluate_fallback(roles, role, agent, entry.get("model"), fb) if fb else None
+    fb_summary = _evaluate_fallback(roles, role, agent, entry.get("model"), fb, author=author) if fb else None
     if use_fallback:
         if fb_summary is None:
             raise ProfileError(f"role '{role}' has no fallback configured")
@@ -735,6 +747,11 @@ def resolve_role(doc, role, *, selection=None, _hc_tid=_UNSET, use_fallback=Fals
         target_agent, target_model, target_effort = (fb_summary[key] for key in ENTRY_FIELDS)
     else:
         target_agent, target_model, target_effort = agent, entry.get("model"), entry.get("effort")
+    independence_warning = None
+    if role in INDEPENDENT_ROLES and (name is not None or author is not None):
+        writer_agent, writer_model = _role_agent_model(roles, "write", author=author)
+        if detail := _writer_match_detail(writer_agent, writer_model, target_agent, target_model):
+            independence_warning = f"{detail}; role is not independent"
     target = _build_target(target_agent, target_model, target_effort, chat=chat, hc_tid=hc_tid)
     parts = [agent, entry.get("model") or "agent default model"]
     if entry.get("effort"):
@@ -777,6 +794,8 @@ def resolve_role(doc, role, *, selection=None, _hc_tid=_UNSET, use_fallback=Fals
         result["orca_chat"] = chat
     if hc_tid:
         result["hc_terminal"] = hc_tid
+    if independence_warning:
+        result["independence_warning"] = independence_warning
     if thread := t3_thread(hc_tid):
         result["t3_thread"] = thread
         if "t3_target" in target:
@@ -792,11 +811,13 @@ def fallback_text(fb):
 
 
 def cmd_resolve(args):
-    result = resolve_role(load_profiles(), args.role, use_fallback=args.fallback)
+    result = resolve_role(load_profiles(), args.role, use_fallback=args.fallback, author=args.author)
     if args.json:
         print(json.dumps(result))
     else:
         print(result["notice"])
+        if warning := result.get("independence_warning"):
+            print(f"warning: {warning}")
         if result["flags"]:
             print(" ".join(result["flags"]))
         if result["terminal_command"]:
@@ -868,6 +889,8 @@ def cmd_list(args):
 
 
 def cmd_show(args):
+    if args.author is not None:
+        _role_agent_model({}, "write", author=args.author)
     doc = load_profiles()
     var, _, _ = session_key()
     name, source = selected_profile(doc)
@@ -878,10 +901,12 @@ def cmd_show(args):
         hc_tid = hc_status()[0]
         roles = {}
         for role in shown_roles:
-            entry = resolve_role(doc, role, selection=(name, source), _hc_tid=hc_tid)
+            entry = resolve_role(doc, role, selection=(name, source), _hc_tid=hc_tid, author=args.author)
             roles[role] = {field: entry[field] for field in ENTRY_FIELDS}
             if "fallback" in entry:
                 roles[role]["fallback"] = entry["fallback"]
+            if "independence_warning" in entry:
+                roles[role]["independence_warning"] = entry["independence_warning"]
         payload = {
             "profile": name,
             "source": source,
@@ -907,14 +932,24 @@ def cmd_show(args):
     hc_tid = hc_state[0]
     for role in shown_roles:
         try:
-            resolved = resolve_role(doc, role, _hc_tid=hc_tid)
+            resolved = resolve_role(doc, role, _hc_tid=hc_tid, author=args.author)
             line = "  " + resolved["notice"].split(" | ", 1)[1]
             if fb := resolved.get("fallback"):
                 detail = fallback_text(fb) if fb["usable"] else f"{fallback_text(fb)} - unusable: {fb['reason']}"
                 line += f" (fallback: {detail})"
+            if warning := resolved.get("independence_warning"):
+                line += f" - warning: {warning}"
             print(line)
         except ProfileError as exc:
             print(f"  {role} -> error: {exc}")
+    for role in INDEPENDENT_ROLES:
+        if role not in shown_roles and role in profile_roles:
+            try:
+                resolved = resolve_role(doc, role, selection=(name, source), _hc_tid=hc_tid, author=args.author)
+                if warning := resolved.get("independence_warning"):
+                    print(f"  warning: {role} {warning}")
+            except ProfileError:
+                pass
     mode = resolve_mode(doc, name)[0]
     thread = t3_thread(hc_tid)
     print(orca_line(mode, has_hc=bool(hc_tid), has_t3=bool(thread)))
@@ -1961,6 +1996,7 @@ def main(argv=None):
     resolve.add_argument("role")
     resolve.add_argument("--json", action="store_true")
     resolve.add_argument("--fallback", action="store_true", help="resolve the role's configured fallback instead")
+    resolve.add_argument("--author", help="check independence against <agent>[/<model>] instead of write")
     resolve.set_defaults(func=cmd_resolve)
     use = sub.add_parser("use", help="bind a profile to this session")
     use.add_argument("name")
@@ -1971,6 +2007,7 @@ def main(argv=None):
     listing.set_defaults(func=cmd_list)
     show = sub.add_parser("show", help="show the active profile and every role")
     show.add_argument("--json", action="store_true")
+    show.add_argument("--author", help="check independence against <agent>[/<model>] instead of write")
     show.set_defaults(func=cmd_show)
     sub.add_parser("check", help="check profile agents and host readiness").set_defaults(func=cmd_check)
     disc = sub.add_parser("discover", help="list available agents and the models each one accepts")

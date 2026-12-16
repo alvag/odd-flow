@@ -74,11 +74,17 @@ text("list", b"bound: verify | mode: full-delegation\nminimal (default): write |
 (sessions / "thread.json").write_text('{"profile":"bound","mode":"organic"}')
 session = {"CODEX_THREAD_ID": "thread", "ORCA_TERMINAL_HANDLE": "term_json"}
 fallback = {"agent": "codex", "model": None, "effort": None}
+warn = "matches writer (codex / agent default model); role is not independent"
+warned_fallback = {**fallback, "independence_warning": warn}
 payload("show", {
     "profile": "bound", "source": "session (CODEX_THREAD_ID)", "session_key": "CODEX_THREAD_ID",
     "agent": "codex", "mode": "organic", "mode_source": "session (CODEX_THREAD_ID)",
     "rules": "references/mode-organic.md", "orca_terminal": "term_json",
-    "roles": {**dict.fromkeys(("explore", "write", "review", "refute"), fallback), **roles},
+    "roles": {
+        **dict.fromkeys(("explore", "write"), fallback),
+        **roles,
+        **dict.fromkeys(("review", "refute"), warned_fallback),
+    },
 }, **session)
 text("show", (
     b"profile: bound (session (CODEX_THREAD_ID)); session key: CODEX_THREAD_ID; agent: codex\n"
@@ -86,8 +92,8 @@ text("show", (
     b"  explore -> codex / agent default model (role not in profile)\n"
     b"  write -> codex / agent default model (role not in profile)\n"
     b"  verify -> claude / example / effort high\n"
-    b"  review -> codex / agent default model (role not in profile)\n"
-    b"  refute -> codex / agent default model (role not in profile)\n"
+    b"  review -> codex / agent default model (role not in profile) - warning: matches writer (codex / agent default model); role is not independent\n"
+    b"  refute -> codex / agent default model (role not in profile) - warning: matches writer (codex / agent default model); role is not independent\n"
     b"orca: terminal term_json; workers launch through Orca\n"
 ), **session)
 
@@ -170,11 +176,12 @@ ARGS="resolve review-second --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_PRO
 expect "saved review-second resolves its own entry" '"entry_role": "review-second", "agent": "claude", "model": "claude-sonnet-5-5", "effort": "medium"' "$out" 0 $ec
 ARGS="show"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_PROFILE=DUALS); ec=$?
 expect "show lists base review role" "  review -> codex / gpt-6.2-astra / effort high" "$out" 0 $ec
-if [[ "$out" == *review-second* ]]; then
+if grep -q '^  review-second ->' <<<"$out"; then
   fail=$((fail+1)); echo "FAIL show does not list review-second"; echo "$out"
 else
   pass=$((pass+1)); echo "PASS show does not list review-second"
 fi
+expect "show warns on matching review-second override" "  warning: review-second matches writer (claude / agent default model); role is not independent" "$out" 0 $ec
 printf '%s\n' '{"review-second":{"effort":"low"}}' > "$T/bad.json"
 before=$(sha256 < "$T/profiles.json")
 ARGS="save BADS --roles-file $T/bad.json --yes"; out=$(run CLAUDE_CODE_SESSION_ID=s1); ec=$?
