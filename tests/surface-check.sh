@@ -886,4 +886,75 @@ label='changed catches a same-size out-of-surface edit to a racily clean index e
 racy_ok() { [[ -n "$B9" && "$code" == 1 ]] && grep -Fxq keep.txt "$T/err"; }
 expect racy_ok
 
+# Newly embedded repository added after baseline is not entered by changed or pin.
+R10="$T/repo10"
+mkdir -p "$R10/allowed"
+git -C "$R10" init -q
+printf 'a\n' >"$R10/allowed/f"
+run_git_id "$R10" add -A
+run_git_id "$R10" commit -m init -q
+cat >"$T/r10_spec.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `allowed`
+EOF
+B10=$(cd "$R10" && python3 -I "$CLI" baseline 2>"$T/err")
+printf 'b\n' >>"$R10/allowed/f"
+mkdir -p "$R10/nested"
+git -C "$R10/nested" init -q
+printf 'seed\n' >"$R10/nested/seed"
+run_git_id "$R10/nested" add seed
+run_git_id "$R10/nested" commit -m seed -q
+git -C "$R10/nested" config filter.x.clean "touch '$T/r10_filter_ran'; cat"
+git -C "$R10/nested" config filter.x.smudge cat
+printf 'dirty.txt filter=x\n' >"$R10/nested/.gitattributes"
+printf 'dirty\n' >"$R10/nested/dirty.txt"
+rm -f "$T/r10_filter_ran"
+(cd "$R10" && python3 -I "$CLI" changed "$B10" "$native_t/r10_spec.md") >"$T/out" 2>"$T/err"
+code_c10=$?
+(cd "$R10" && python3 -I "$CLI" pin "$B10" "$native_t/r10_spec.md") >"$T/out_p10" 2>"$T/err_p10"
+code=$?
+label='changed and pin do not enter post-baseline embedded repository or run its filters'
+embedded_no_enter_ok() {
+  [[ "$code_c10" == 1 && "$code" == 1 && ! -e "$T/r10_filter_ran" && ! -s "$T/out_p10" ]] &&
+    [[ "$(tr -d '\r' <"$T/out")" == $'allowed/f\nnested' ]] &&
+    grep -Fxq 'nested' "$T/err" &&
+    grep -Fxq 'nested' "$T/err_p10"
+}
+expect embedded_no_enter_ok
+
+# Symlink-swapped submodule is not entered by changed or pin.
+if [[ -z "$windows" ]]; then
+  R11="$T/repo11"
+  mkdir -p "$R11"
+  git -C "$R11" init -q
+  printf 'root\n' >"$R11/main.py"
+  run_git_id "$R11" -c protocol.file.allow=always submodule add -q "$SUB_SRC" libs/sub
+  run_git_id "$R11" commit -m "add sub" -q
+  B11=$(cd "$R11" && python3 -I "$CLI" baseline 2>"$T/err")
+
+  EXT11="$T/ext11"
+  git clone -q "$SUB_SRC" "$EXT11"
+  git -C "$EXT11" config filter.x.clean "touch '$T/r11_filter_ran'; cat"
+  git -C "$EXT11" config filter.x.smudge cat
+  printf 'a.txt filter=x\n' >"$EXT11/.gitattributes"
+  printf 'swapped\n' >"$EXT11/a.txt"
+  rm -rf "$R11/libs/sub"
+  ln -s "$EXT11" "$R11/libs/sub"
+  rm -f "$T/r11_filter_ran"
+
+  (cd "$R11" && python3 -I "$CLI" changed "$B11" "$native_t/r6_outside_spec.md") >"$T/out" 2>"$T/err"
+  code_c11=$?
+  (cd "$R11" && python3 -I "$CLI" pin "$B11" "$native_t/r6_outside_spec.md") >"$T/out_p11" 2>"$T/err_p11"
+  code=$?
+  label='changed and pin do not follow a symlink-swapped submodule'
+  symlink_swap_ok() {
+    [[ "$code_c11" == 1 && "$code" == 1 && ! -e "$T/r11_filter_ran" && ! -s "$T/out_p11" ]] &&
+      [[ "$(tr -d '\r' <"$T/out")" == "libs/sub" ]] &&
+      grep -Fxq 'libs/sub' "$T/err"
+  }
+  expect symlink_swap_ok
+fi
+
 [ "$fail" -eq 0 ]

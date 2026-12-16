@@ -156,11 +156,11 @@ def _git_env():
     return env
 
 
-def _run_git(args, *, cwd, env, input_bytes=None):
+def _run_git(args, *, cwd, env, input_bytes=None, git_prefix=()):
     # Lazy imports: launch hooks load this module under win32-patched tests where subprocess/shutil/tempfile fail.
     import subprocess
 
-    return subprocess.run(["git", *args], cwd=cwd, env=env, input=input_bytes, capture_output=True)
+    return subprocess.run(["git", *git_prefix, *args], cwd=cwd, env=env, input=input_bytes, capture_output=True)
 
 
 def _git_top(env):
@@ -174,18 +174,18 @@ def _git_top(env):
     return top
 
 
-def _git_raw(args, *, top, env, input_bytes=None):
-    result = _run_git(args, cwd=top, env=env, input_bytes=input_bytes)
+def _git_raw(args, *, top, env, input_bytes=None, git_prefix=()):
+    result = _run_git(args, cwd=top, env=env, input_bytes=input_bytes, git_prefix=git_prefix)
     if result.returncode:
         detail = os.fsdecode(result.stderr).strip()
         raise SurfaceError(detail or f"git {args[0]} failed")
     return result.stdout
 
 
-def _resolve_optional_rev(rev, *, top, env):
+def _resolve_optional_rev(rev, *, top, env, git_prefix=()):
     if not rev or rev.startswith("-"):
         return None
-    result = _run_git(["rev-parse", "--verify", "--quiet", rev], cwd=top, env=env)
+    result = _run_git(["rev-parse", "--verify", "--quiet", rev], cwd=top, env=env, git_prefix=git_prefix)
     if result.returncode:
         return None
     return os.fsdecode(result.stdout).strip()
@@ -216,8 +216,8 @@ def _temp_dir():
     return tempfile.TemporaryDirectory()
 
 
-def _git_objects_dir(top, env):
-    raw = _git_raw(["rev-parse", "--git-path", "objects"], top=top, env=env)
+def _git_objects_dir(top, env, *, git_prefix=()):
+    raw = _git_raw(["rev-parse", "--git-path", "objects"], top=top, env=env, git_prefix=git_prefix)
     return os.path.abspath(str(Path(top) / os.fsdecode(raw).rstrip("\r\n")))
 
 
@@ -234,9 +234,9 @@ def _quote_alt_entry(path):
     return f'"{escaped}"'
 
 
-def _temp_object_env(top, env, obj_dir):
+def _temp_object_env(top, env, obj_dir, *, git_prefix=()):
     os.makedirs(obj_dir, exist_ok=True)
-    real_obj = _quote_alt_entry(_git_objects_dir(top, env))
+    real_obj = _quote_alt_entry(_git_objects_dir(top, env, git_prefix=git_prefix))
     existing_alts = env.get("GIT_ALTERNATE_OBJECT_DIRECTORIES", "")
     alts = os.pathsep.join([real_obj, existing_alts]) if existing_alts else real_obj
     return {
@@ -246,12 +246,12 @@ def _temp_object_env(top, env, obj_dir):
     }
 
 
-def _ls_tree_entries(tree_oid, *, top, env, recursive_trees=False):
+def _ls_tree_entries(tree_oid, *, top, env, recursive_trees=False, git_prefix=()):
     args = ["ls-tree", "-r", "-z"]
     if recursive_trees:
         args.append("-t")
     args.append(tree_oid)
-    raw = _git_raw(args, top=top, env=env)
+    raw = _git_raw(args, top=top, env=env, git_prefix=git_prefix)
     entries = []
     for record in raw.split(b"\0")[:-1]:
         meta, path = record.split(b"\t", 1)
@@ -292,26 +292,40 @@ def _copy_tree_objects(tree_oids, *, top, src_env, dst_env):
     _copy_objects("tree", all_trees, top=top, src_env=src_env, dst_env=dst_env)
 
 
-def _snapshot_tree(top, real_env, obj_env, tmpdir, *, ignored):
+def _snapshot_tree(top, real_env, obj_env, tmpdir, *, ignored, git_prefix=()):
     import shutil
 
     snap_index = os.path.join(tmpdir, "snap.index")
     idx_env = {**obj_env, "GIT_INDEX_FILE": snap_index}
-    idx_raw = _git_raw(["rev-parse", "--git-path", "index"], top=top, env=real_env)
+    idx_raw = _git_raw(["rev-parse", "--git-path", "index"], top=top, env=real_env, git_prefix=git_prefix)
     real_index = Path(top) / os.fsdecode(idx_raw).rstrip("\r\n")
     if real_index.is_file():
         shutil.copy2(real_index, snap_index)
-        written = _run_git(["write-tree"], cwd=top, env=idx_env)
+        written = _run_git(["write-tree"], cwd=top, env=idx_env, git_prefix=git_prefix)
         if written.returncode:
             detail = os.fsdecode(written.stderr).strip()
             raise SurfaceError(f"index has unmerged entries ({detail})" if detail else "index has unmerged entries")
         index_tree = os.fsdecode(written.stdout).strip()
     else:
-        if _resolve_optional_rev("HEAD", top=top, env=real_env) is not None:
-            _git_raw(["read-tree", "HEAD"], top=top, env=idx_env)
-        index_tree = os.fsdecode(_git_raw(["write-tree"], top=top, env=idx_env)).strip()
-    _git_raw(["add", "-A", "-f"] if ignored else ["add", "-A"], top=top, env=idx_env)
-    return os.fsdecode(_git_raw(["write-tree"], top=top, env=idx_env)).strip(), index_tree
+        if _resolve_optional_rev("HEAD", top=top, env=real_env, git_prefix=git_prefix) is not None:
+            _git_raw(["read-tree", "HEAD"], top=top, env=idx_env, git_prefix=git_prefix)
+        index_tree = os.fsdecode(_git_raw(["write-tree"], top=top, env=idx_env, git_prefix=git_prefix)).strip()
+    _git_raw(["add", "-A", "-f"] if ignored else ["add", "-A"], top=top, env=idx_env, git_prefix=git_prefix)
+    return os.fsdecode(_git_raw(["write-tree"], top=top, env=idx_env, git_prefix=git_prefix)).strip(), index_tree
+
+
+SUBMODULE_GIT_PREFIX = ("-c", "core.fsmonitor=false")
+
+
+def _has_symlink_component(top, rel_bytes):
+    cur = Path(top)
+    for part in os.fsdecode(rel_bytes).split("/"):
+        if not part or part == ".":
+            continue
+        cur = cur / part
+        if cur.is_symlink():
+            return True
+    return False
 
 
 def _submodule_env(base_env):
@@ -326,13 +340,13 @@ def _submodule_env(base_env):
     return {key: value for key, value in base_env.items() if key not in stripped}
 
 
-def _tree_state_diff(base_rev, target_tree, *, top, env):
+def _tree_state_diff(base_rev, target_tree, *, top, env, git_prefix=()):
     if base_rev is None:
         return {
             path.hex(): [os.fsdecode(mode), os.fsdecode(oid)]
-            for mode, _obj_type, oid, path in _ls_tree_entries(target_tree, top=top, env=env)
+            for mode, _obj_type, oid, path in _ls_tree_entries(target_tree, top=top, env=env, git_prefix=git_prefix)
         }
-    raw = _git_raw(["diff-tree", "-r", "-z", "--no-renames", "--raw", base_rev, target_tree], top=top, env=env)
+    raw = _git_raw(["diff-tree", "-r", "-z", "--no-renames", "--raw", base_rev, target_tree], top=top, env=env, git_prefix=git_prefix)
     fields = raw.split(b"\0")[:-1]
     diff = {}
     for i in range(0, len(fields), 2):
@@ -341,40 +355,73 @@ def _tree_state_diff(base_rev, target_tree, *, top, env):
     return diff
 
 
-def _collect_submodule_states(top, base_env, snap_tree, index_tree, obj_env, tmpdir, *, ignored, prefix=b""):
+def _collect_submodule_states(
+    top,
+    base_env,
+    snap_tree,
+    index_tree,
+    obj_env,
+    tmpdir,
+    *,
+    ignored,
+    prefix=b"",
+    allowed_gitlinks=None,
+    base_git_dirs=None,
+):
+    cur_git_prefix = SUBMODULE_GIT_PREFIX if prefix else ()
     gitlinks = sorted(
         {
             path
             for tree in (snap_tree, index_tree)
-            for mode, obj_type, _oid, path in _ls_tree_entries(tree, top=top, env=obj_env)
+            for mode, obj_type, _oid, path in _ls_tree_entries(tree, top=top, env=obj_env, git_prefix=cur_git_prefix)
             if mode == b"160000" and obj_type == b"commit"
         }
     )
     states = {}
     active = set()
+    redirected = set()
     sub_env = _submodule_env(base_env)
     for idx, sub_rel in enumerate(gitlinks):
         full_sub = prefix + sub_rel
         active.add(full_sub)
+        if allowed_gitlinks is not None and full_sub not in allowed_gitlinks:
+            continue
+        if _has_symlink_component(top, sub_rel):
+            continue
         sub_dir = os.path.join(top, os.fsdecode(sub_rel))
         if not os.path.isdir(sub_dir) or not os.path.exists(os.path.join(sub_dir, ".git")):
             continue
-        found = _run_git(["rev-parse", "--show-toplevel"], cwd=sub_dir, env=sub_env)
+        found = _run_git(["rev-parse", "--show-toplevel"], cwd=sub_dir, env=sub_env, git_prefix=SUBMODULE_GIT_PREFIX)
         if found.returncode:
             continue
         sub_top = os.fsdecode(found.stdout).rstrip("\r\n")
         if not sub_top or not os.path.samefile(sub_top, sub_dir):
             continue
+        git_dir_res = _run_git(["rev-parse", "--absolute-git-dir"], cwd=sub_top, env=sub_env, git_prefix=SUBMODULE_GIT_PREFIX)
+        if git_dir_res.returncode:
+            if base_git_dirs is not None:
+                redirected.add(full_sub)
+            continue
+        cur_git_dir = os.fsdecode(git_dir_res.stdout).rstrip("\r\n")
+        if base_git_dirs is not None and cur_git_dir != base_git_dirs.get(full_sub.hex()):
+            redirected.add(full_sub)
+            continue
         sub_tmp = os.path.join(tmpdir, f"sub_{idx}")
         os.makedirs(sub_tmp, exist_ok=True)
-        sub_obj_env = _temp_object_env(sub_top, sub_env, os.path.join(sub_tmp, "objects"))
-        sub_snap_tree, sub_index_tree = _snapshot_tree(sub_top, sub_env, sub_obj_env, sub_tmp, ignored=ignored)
-        sub_head = _resolve_optional_rev("HEAD", top=sub_top, env=sub_env)
-        snap_diff = _tree_state_diff(sub_head, sub_snap_tree, top=sub_top, env=sub_obj_env)
-        index_diff = _tree_state_diff(sub_head, sub_index_tree, top=sub_top, env=sub_obj_env)
-        if snap_diff or index_diff:
-            states[full_sub.hex()] = {"snap": snap_diff, "index": index_diff}
-        nested_states, nested_active = _collect_submodule_states(
+        sub_obj_env = _temp_object_env(sub_top, sub_env, os.path.join(sub_tmp, "objects"), git_prefix=SUBMODULE_GIT_PREFIX)
+        sub_snap_tree, sub_index_tree = _snapshot_tree(
+            sub_top, sub_env, sub_obj_env, sub_tmp, ignored=ignored, git_prefix=SUBMODULE_GIT_PREFIX
+        )
+        sub_head = _resolve_optional_rev("HEAD", top=sub_top, env=sub_env, git_prefix=SUBMODULE_GIT_PREFIX)
+        snap_diff = _tree_state_diff(sub_head, sub_snap_tree, top=sub_top, env=sub_obj_env, git_prefix=SUBMODULE_GIT_PREFIX)
+        index_diff = _tree_state_diff(sub_head, sub_index_tree, top=sub_top, env=sub_obj_env, git_prefix=SUBMODULE_GIT_PREFIX)
+        entry = {"git_dir": cur_git_dir}
+        if snap_diff:
+            entry["snap"] = snap_diff
+        if index_diff:
+            entry["index"] = index_diff
+        states[full_sub.hex()] = entry
+        nested_states, nested_active, nested_redirected = _collect_submodule_states(
             sub_top,
             sub_env,
             sub_snap_tree,
@@ -383,10 +430,13 @@ def _collect_submodule_states(top, base_env, snap_tree, index_tree, obj_env, tmp
             sub_tmp,
             ignored=ignored,
             prefix=full_sub + b"/",
+            allowed_gitlinks=allowed_gitlinks,
+            base_git_dirs=base_git_dirs,
         )
         states.update(nested_states)
         active.update(nested_active)
-    return states, active
+        redirected.update(nested_redirected)
+    return states, active, redirected
 
 
 IGNORED_TRAILER = "Surface-Ignored:"
@@ -444,7 +494,7 @@ def _cmd_baseline(args):
         # Keep baseline blobs in the store when HEAD is unborn (e.g. shadow repos) so git diff works.
         obj_env = _temp_object_env(top, env, os.path.join(tmpdir, "objects")) if head is not None else env
         snap_tree, index_tree = _snapshot_tree(top, env, obj_env, tmpdir, ignored=args.ignored)
-        sub_states, _ = _collect_submodule_states(top, env, snap_tree, index_tree, obj_env, tmpdir, ignored=args.ignored)
+        sub_states, _, _ = _collect_submodule_states(top, env, snap_tree, index_tree, obj_env, tmpdir, ignored=args.ignored)
         if head is not None:
             _copy_tree_objects([snap_tree, index_tree], top=top, src_env=obj_env, dst_env=env)
     parents = []
@@ -479,12 +529,32 @@ def _checked_snapshot(args, *, tmpdir, print_paths):
     changed_bytes = _diff_names(baseline, snap_tree, top=top, env=obj_env)
     if base_index is not None:
         changed_bytes = sorted(set(changed_bytes) | set(_diff_names(base_index, index_tree, top=top, env=obj_env)))
-    cur_sub_states, active_gitlinks = _collect_submodule_states(
-        top, env, snap_tree, index_tree, obj_env, tmpdir, ignored=args.ignored
+    baseline_gitlinks = {
+        path
+        for tree in (baseline, base_index)
+        if tree is not None
+        for mode, obj_type, _oid, path in _ls_tree_entries(tree, top=top, env=env)
+        if mode == b"160000" and obj_type == b"commit"
+    } | {bytes.fromhex(k) for k in base_sub_states}
+    base_git_dirs = {k: v.get("git_dir") for k, v in base_sub_states.items() if isinstance(v, dict)}
+    cur_sub_states, active_gitlinks, redirected_submodules = _collect_submodule_states(
+        top,
+        env,
+        snap_tree,
+        index_tree,
+        obj_env,
+        tmpdir,
+        ignored=args.ignored,
+        allowed_gitlinks=baseline_gitlinks,
+        base_git_dirs=base_git_dirs,
     )
+    if redirected_submodules:
+        changed_bytes = sorted(set(changed_bytes) | redirected_submodules)
     sub_changed = set()
     for sub_hex in set(base_sub_states) | set(cur_sub_states):
         sub_bytes = bytes.fromhex(sub_hex)
+        if sub_bytes in redirected_submodules or _has_symlink_component(top, sub_bytes):
+            continue
         if sub_hex not in cur_sub_states and sub_bytes not in active_gitlinks:
             continue
         base_entry = base_sub_states.get(sub_hex, {})
