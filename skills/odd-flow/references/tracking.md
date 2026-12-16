@@ -7,9 +7,9 @@ Create `odd/tasks/<feature-name>.md` from `assets/feature-doc-template.md` befor
 Fixed section order:
 
 1. Header, 2-4 lines: objective, branch, test runner, `Profile: <name>`.
-2. `## Specs`: numbered `S1..Sn`, quoting the user's strings, messages, commands and examples verbatim in their language. No unrequested requirement; mark assumptions as such.
+2. `## Specs`: numbered `S1..Sn`, quoting the user's strings, messages, commands and examples verbatim in their language (redact secrets: `delegation.md#what-the-parent-passes`). No unrequested requirement; mark assumptions as such.
 3. `## Tasks`: one line per task: stable ID, linked `S#`, route (one the active mode file names, plus trigger reason), status (`pending`, `in_progress`, `done`, `blocked`, `dropped`), commit or RED/GREEN evidence.
-4. `## Log`, last: `L1` is the original request verbatim; append dated verbatim corrections, evidence, decisions and next step.
+4. `## Log`, last: `L1` is the original request verbatim; append dated verbatim corrections, evidence, decisions and next step (redact secrets: `delegation.md#what-the-parent-passes`).
 
 ## Changes
 

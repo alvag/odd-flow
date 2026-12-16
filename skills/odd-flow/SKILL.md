@@ -17,7 +17,7 @@ metadata:
 1. Follow the active mode file, named by the `mode:` line of `scripts/profile.py show`: `references/mode-organic.md` or `references/mode-full-delegation.md`. Load only that one; a later `mode:` line for the other file replaces the earlier rules, including the session-start core block.
 2. Before every launch, resolve the role with `scripts/profile.py resolve <role>`; never reuse flags from memory. Print its `notice` line.
 3. If a launch fails because of the agent or model, report role, profile and error. Never switch model or agent on your own; only the Without Orca fallback and a configured role fallback on availability failure (`references/role-fallback.md`) may switch; the notice names it.
-4. Quote user requirements verbatim; hand work to workers by reference, never by paraphrase.
+4. Quote user requirements verbatim (redact secrets: `references/delegation.md`); hand work to workers by reference, never paraphrase.
 5. The parent owns git, commits and scratch cleanup. Workers never commit, stage, delete scratch or launch workers.
 6. `/odd-flow init`, `--profile-default`, `--profile-mode` and `--create-profile` never write before the user confirms the diff shown. Only `scripts/profile.py` writes the profiles file.
 
