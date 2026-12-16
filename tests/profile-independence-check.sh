@@ -201,11 +201,16 @@ assert code == 0 and not err, (code, err)
 assert "  review -> codex / g-a / effort high - warning: matches writer (codex / g-a)" in text_auth, text_auth
 assert "  warning: review-risk" not in text_auth and "  warning: review-second" not in text_auth, text_auth
 
-# Hidden-role ProfileError in show text is printed rather than swallowed
-setup({"write": WRITER, "verify": OTHER, "review": OTHER, "refute": OTHER, "review-risk": {"model": "m-only"}})
+# Hidden-role ProfileError in show text is printed rather than swallowed, and show --json omits that role with exit 0
+setup({"explore": OTHER, "write": WRITER, "verify": OTHER, "review": OTHER, "refute": OTHER, "review-second": {"model": "x"}})
 code, err_out, err_stderr = run("show", CLAUDE_CODE_SESSION_ID="", ORCA_PANE_KEY="tab:pane")
 assert code == 0 and not err_stderr, (code, err_out, err_stderr)
-assert "  review-risk -> error: cannot determine the agent for role 'review-risk'" in err_out, err_out
+assert "  review-second -> error: cannot determine the agent for role 'review-second'" in err_out, err_out
+hidden_err_json = show_json(CLAUDE_CODE_SESSION_ID="", ORCA_PANE_KEY="tab:pane")
+assert "independence_warnings" not in hidden_err_json and "review-second" not in hidden_err_json["roles"], hidden_err_json
+setup({"explore": OTHER, "write": WRITER, "verify": OTHER, "review": OTHER, "refute": OTHER, "review-risk": WRITER, "review-second": {"model": "x"}})
+mixed_err_json = show_json(CLAUDE_CODE_SESSION_ID="", ORCA_PANE_KEY="tab:pane")
+assert list(mixed_err_json.get("independence_warnings", {})) == ["review-risk"], mixed_err_json
 
 print("PASS profile independence checks")
 PY

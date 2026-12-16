@@ -911,9 +911,12 @@ def cmd_show(args):
         hidden_warnings = {}
         for role in INDEPENDENT_ROLES:
             if role not in shown_roles and role in profile_roles:
-                entry = resolve_role(doc, role, selection=(name, source), _hc_tid=hc_tid, author=args.author)
-                if "independence_warning" in entry:
-                    hidden_warnings[role] = entry["independence_warning"]
+                try:
+                    entry = resolve_role(doc, role, selection=(name, source), _hc_tid=hc_tid, author=args.author)
+                    if "independence_warning" in entry:
+                        hidden_warnings[role] = entry["independence_warning"]
+                except ProfileError:
+                    pass
         payload = {
             "profile": name,
             "source": source,
