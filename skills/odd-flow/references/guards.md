@@ -2,7 +2,7 @@
 
 Load when a hook guard denies or blocks a launch or edit, or treats a worker as the parent. The surface format rules are in [delegation.md](delegation.md#allowed-edit-surfaces).
 
-Hooks fail open everywhere: anything a hook cannot decide (unresolved mode, invalid `profiles.json`, missing or non-string path, unclassifiable patch target, non-literal or multi-command launch, missing or unreadable spec file, unreadable payload, or internal error) is allowed.
+Hooks fail open everywhere: anything a hook cannot decide (unresolved mode, invalid `profiles.json`, missing or non-string path, unclassifiable patch target, non-literal, directory-changing, or opaque launch, missing or unreadable spec file, unreadable payload, or internal error) is allowed.
 
 ## Worker prompt context
 
@@ -38,10 +38,12 @@ Checks parent `write_file`, `edit_file`, `write_to_file`, `replace_file_content`
 
 ## Writer launch admission
 
+`spec.py build --role write` (before minting a worker token or writing `--out`) and `pane.py open --spec-file` for writer specs (before any Orca call or pane/tab creation) reject an invalid surface first.
+
 In both modes across Claude Code, Codex and Antigravity, `PreToolUse` checks `## Allowed edit surfaces` only for literal writer briefs (`# Role: write`):
 
 - `Agent`/`Task`, `spawn_agent` (plaintext `message` or v1 text `items`), and `invoke_subagent` (`Prompt`): checks the prompt text directly.
 - T3 Code's `delegate_task` (`mcp__t3-code__delegate_task`, in Codex `mcp__t3_code__delegate_task` or `mcp__t3_code_direct__delegate_task`, `call_mcp_tool` with server `t3-code` in Antigravity): checks the `task` text; its `role` argument is ignored.
-- `Bash`, `PowerShell`, and `run_command`: only when a plain single command contains `orca orchestration worker-start` or `orca orchestration task-create` with one literal readable `--spec-file` path (bare or matching single/double quotes, without `$`, backtick, `*`, `?`, `~`, `%`, or line breaks), checks that file.
+- `Bash`, `PowerShell`, and `run_command`: splits commands on unquoted newlines, `;`, `&`, `|`, and parentheses (joining `\` line continuations), and checks every literal readable `--spec-file` path (bare or matching single/double quotes, without `$`, backtick, `*`, `?`, `~`, `%`, or line breaks) on any segment containing `orca orchestration worker-start` or `orca orchestration task-create`, denying on the first writer spec that fails `surface.check()`. Non-launch segments (such as `pane.py open`) are ignored unless the same path also appears on a launch segment.
 
-Non-literal paths, missing or unreadable files, inline `--spec` text, `worker-start --task`, multi-command lines, heredocs, and substitutions skip the check and are allowed.
+Non-literal paths, missing or unreadable files, inline `--spec` text, `worker-start --task`, directory changes (`cd`, `pushd`, `popd`, `Set-Location`, `sl`, `Push-Location`, `Pop-Location`, `chdir` anywhere in the command), heredocs (`<<`), and command substitutions (`$(`, backticks) skip the check and are allowed.

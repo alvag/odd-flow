@@ -8,12 +8,12 @@ Load when `profile.py show` or `resolve --json` reports `hc_terminal` and Orca i
 2. Write spec body from `assets/spec-template.md` (file tool, no heredocs) outside worktree (`$TMPDIR/odd-flow/<session>/<task-id>.body.md`); `python3 <skill-dir>/scripts/spec.py build --role <role> --body <body-file> --out <spec-file>` (`--role review` for `review-*`).
 3. Launch (macOS Antigravity: bypass the terminal sandbox):
    - Single: `python3 <skill-dir>/scripts/hc_worker.py launch --spec-file <spec-file> --name <worker-name> [--role <role>] --json` (pass `--role <role>` for `review-*` so `review-second` avoids `review`'s model).
-   - Batch: write JSON manifest (set `role` for `review-*`) and run `python3 <skill-dir>/scripts/hc_worker.py batch --manifest <manifest.json> --json` (checks specs, live names, disjoint writer surfaces per Git repo root—one writer batch per repo).
+   - Batch: write JSON manifest (set `role` for `review-*`) and run `python3 <skill-dir>/scripts/hc_worker.py batch --manifest <manifest.json> --json` (checks specs, live names, disjoint writer surfaces per Git repo root via `surface.py overlap`—one writer batch per repo).
    They check `## Allowed edit surfaces`, read `herdr.space`/`herdr.tab` from `$HC_TERMINAL_ID`, and place each worker as a split pane in the parent's tab up to 4 panes (`--max-tab-panes` / `ODD_FLOW_HC_MAX_TAB_PANES`, default 4)—stacking right then down via `herdr-app`, falling back to `hc` labels—before overflowing to `odd-workers-<parent>-<k>` in `herdr.space` (same cap; new tab in the space when `herdr.tab` is absent, hidden when `herdr.space` is absent; `--hidden` opts out), spawning the resolved agent (Codex `--no-daemon`) with `# Role: <role>`, `<spec-file>`, `<report-file>`, returning `terminal`/`report_file`.
 
 ## Dependent units
 
-Record dependencies inline as `(after T#)` in feature doc `## Tasks` `Route` column (no new state files) plus `in_progress` `terminal`/`report_file`. Start dependents once dependencies are `done` and surfaces stay disjoint from running writers; cite feature doc/commits in spec. Mark failed-dependency dependents `blocked (depends on T#)` unless relaunching; otherwise run sequentially.
+Record dependencies as `(after T#)` in feature doc `## Tasks` `Route` column (no new state files) plus `in_progress` `terminal`/`report_file`. Start dependents once dependencies are `done` and surfaces stay disjoint from running writers; cite feature doc/commits in spec. Mark failed-dependency dependents `blocked (depends on T#)` unless relaunching; otherwise run sequentially.
 
 ## Wait for completion
 
@@ -43,7 +43,7 @@ Run `hc wait <terminal> --json` or `hc wait --children any --json` — **one wai
 
 ## Release and cleanup
 
-Run `python3 <skill-dir>/scripts/hc_worker.py release <terminal> --json` (resolves address) to kill and remove it. Never stop/restart `hc` core and never kill or remove non-children. After failed/timed-out `launch`/`batch` or interrupted `release`, check `hc ls --all` for `parent` == `$HC_TERMINAL_ID` and its name or launched address, then `hc_worker.py release <address>` before retrying.
+Run `python3 <skill-dir>/scripts/hc_worker.py release <terminal> --json` (resolves address) to kill/remove it. Never stop/restart `hc` core and never kill or remove non-children. After failed/timed-out `launch`/`batch` or interrupted `release`, check `hc ls --all` for `parent` == `$HC_TERMINAL_ID` and its name or launched address, then `hc_worker.py release <address>` before retrying.
 
 ## Limits
 

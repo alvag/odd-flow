@@ -29,6 +29,7 @@ else:
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 sys.dont_write_bytecode = True
 from profile import PROMPT_ROLES, ROLES, ProfileError, configure_cli_output, load_profiles, orca_chat, orca_line, orca_terminal, resolve_role
+import surface
 
 
 SPLIT_HINT = "A pane may have opened. Check terminal list and close it."
@@ -409,6 +410,8 @@ def resolve_open_role(args):
 
 def open_pane(args):
     role_name = resolve_open_role(args)
+    if args.spec_file is not None and role_base(role_name) == "write":
+        surface.check(surface.read_spec(args.spec_file))
     parent = orca_terminal()
     chat = None if parent is not None else orca_chat()
     if parent is None and chat is None:
@@ -587,7 +590,7 @@ def main():
     args = parser.parse_args()
     try:
         result, role = open_pane(args)
-    except ProfileError as exc:
+    except (ProfileError, surface.SurfaceError) as exc:
         print(f"odd-flow: {exc}", file=sys.stderr)
         return 2
     except (OSError, RuntimeError) as exc:

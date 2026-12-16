@@ -28,7 +28,11 @@ LITERAL_SPEC_FILE = re.compile(
     r"(?:'([^'$`*?~%\r\n]+)'|\"([^\"$`*?~%\r\n]+)\"|([^\s'\"$`*?~%\r\n]+))"
     r"(?=[ \t]|\Z)"
 )
-UNSUPPORTED_LAUNCH_SYNTAX = ("\n", "\r", ";", "&", "|", "<<", "$(", "`")
+UNSUPPORTED_LAUNCH_SYNTAX = ("<<", "$(", "`")
+DIR_CHANGE = re.compile(
+    r"^[ \t]*(?:[{!][ \t]*)*(?:[A-Za-z_][A-Za-z0-9_]*=[^\s]*[ \t]+)*"
+    r"(?ai:cd|pushd|popd|set-location|sl|push-location|pop-location|chdir)(?:[ \t]|\Z)"
+)
 PATCH_HEADER = re.compile(r"\*\*\* (Add|Delete|Update) File: (.+)", re.DOTALL)
 # Match Rust str::trim, not Python's extra ASCII record separators.
 PATCH_WHITESPACE = " \t\n\r\v\f\x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
@@ -792,6 +796,89 @@ def check_writer_brief(surface, text, source=None):
     return None
 
 
+def split_command_segments(command):
+    segments = []
+    buf = []
+    quote = None
+    i = 0
+    n = len(command)
+    while i < n:
+        ch = command[i]
+        if quote is None:
+            if ch == "\\" and i + 1 < n:
+                nxt = command[i + 1]
+                if nxt == "\n":
+                    i += 2
+                    continue
+                if nxt == "\r" and i + 2 < n and command[i + 2] == "\n":
+                    i += 3
+                    continue
+            if ch in ("'", '"'):
+                quote = ch
+                buf.append(ch)
+            elif ch in ("\n", "\r", ";", "&", "|", "(", ")"):
+                if buf:
+                    segments.append("".join(buf))
+                    buf.clear()
+            else:
+                buf.append(ch)
+        elif quote == "'":
+            buf.append(ch)
+            if ch == "'":
+                quote = None
+        else:
+            if ch == "\\" and i + 1 < n:
+                nxt = command[i + 1]
+                if nxt == "\n":
+                    i += 2
+                    continue
+                if nxt == "\r" and i + 2 < n and command[i + 2] == "\n":
+                    i += 3
+                    continue
+                if nxt in ('"', "\\"):
+                    buf.append(ch)
+                    buf.append(nxt)
+                    i += 2
+                    continue
+            buf.append(ch)
+            if ch == '"':
+                quote = None
+        i += 1
+    if buf:
+        segments.append("".join(buf))
+    return segments
+
+
+def check_launch_command(command, cwd):
+    if any(sep in command for sep in UNSUPPORTED_LAUNCH_SYNTAX):
+        return None
+    segments = split_command_segments(command)
+    if any(DIR_CHANGE.match(segment) for segment in segments):
+        return None
+    surface = None
+    for segment in segments:
+        if not LAUNCH_COMMAND.search(segment):
+            continue
+        matches = LITERAL_SPEC_FILE.findall(segment)
+        if not matches:
+            continue
+        if surface is None:
+            try:
+                surface = load_surface()
+            except Exception:
+                return None
+        for groups in matches:
+            raw_path = next(group for group in groups if group)
+            try:
+                spec = surface.read_spec(Path(cwd) / raw_path)
+            except Exception:
+                continue
+            reason = check_writer_brief(surface, spec, f"spec file {raw_path!r}")
+            if reason:
+                return reason
+    return None
+
+
 def denial_reason(payload):
     tool = payload.get("tool_name")
     tool_input = payload.get("tool_input")
@@ -812,21 +899,10 @@ def denial_reason(payload):
         command = tool_input.get("command")
         if not isinstance(command, str):
             return None
-        if any(sep in command for sep in UNSUPPORTED_LAUNCH_SYNTAX):
-            return None
-        if not LAUNCH_COMMAND.search(command) or command.count("--spec-file") != 1:
-            return None
-        matches = LITERAL_SPEC_FILE.findall(command)
-        if len(matches) != 1:
-            return None
-        raw_path = next(group for group in matches[0] if group)
         try:
-            surface = load_surface()
-            cwd = payload.get("cwd") or os.getcwd()
-            spec = surface.read_spec(Path(cwd) / raw_path)
+            return check_launch_command(command, payload.get("cwd") or os.getcwd())
         except Exception:
             return None
-        return check_writer_brief(surface, spec, f"spec file {raw_path!r}")
     return None
 
 

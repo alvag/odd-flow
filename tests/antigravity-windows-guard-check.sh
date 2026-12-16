@@ -80,10 +80,13 @@ class WindowsGuardCheck(unittest.TestCase):
     def test_invalid_spec_paths(self):
         self.check(launch + r"specs\invalid.md", "deny", "invalid.md", "../bad")
 
-    def test_multi_command_and_non_literal_allow(self):
+    def test_multi_command_denies(self):
         for separator in (";", "|", "&&", "||", "\n", "\r\n"):
             with self.subTest(separator=separator):
-                self.check(relative + separator + launch + r"specs\invalid.md")
+                self.check(relative + separator + launch + r"specs\invalid.md", "deny", "invalid.md", "../bad")
+
+    def test_directory_change_allows(self):
+        self.check(r"Set-Location sub; " + launch + r"specs\invalid.md")
 
     def test_unsupported_syntax_allows(self):
         base = launch + "its.md"

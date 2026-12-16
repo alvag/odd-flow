@@ -59,6 +59,12 @@ mkspec w-sub-a write "skills/a/*.py"
 mkspec w-sub-b write "skills/b/*.py"
 mkspec w-case write "Skills/A.py"
 mkspec w-bslash write 'skills\a.py'
+mkspec w-dyn-id write 'app/users/[id]/page.tsx'
+mkspec w-dyn-list write 'app/users/list/page.tsx'
+mkspec w-dyn-i write 'app/users/i/page.tsx'
+mkspec w-ext-py write 'skills/a.py'
+mkspec w-ext-md write 'skills/a.md'
+mkspec w-linked-py write 'linked-skills/a.py'
 
 cat >"$T/hc-bin/hc" <<'SH'
 #!/bin/sh
@@ -648,6 +654,11 @@ mf("overlap-dir", [w("w-dir", "ov-d1"), w("w-a", "ov-d2")])
 mf("overlap-glob", [w("w-glob-py", "ov-g1"), w("w-glob-md", "ov-g2")])
 mf("overlap-case", [w("w-a", "ov-c1"), w("w-case", "ov-c2")])
 mf("overlap-bslash", [w("w-a", "ov-b1"), w("w-bslash", "ov-b2")])
+mf("dyn-route-list", [w("w-dyn-id", "dr-1"), w("w-dyn-list", "dr-2")])
+mf("dyn-route-i", [w("w-dyn-id", "dri-1"), w("w-dyn-i", "dri-2")])
+mf("disjoint-ext-glob", [w("w-glob-py", "eg-1"), w("w-ext-md", "eg-2")])
+mf("overlap-glob-file", [w("w-glob-py", "ogf-1"), w("w-ext-py", "ogf-2")])
+mf("overlap-symlink", [w("w-linked-py", "os-1"), w("w-ext-py", "os-2")])
 PY
 
 # Tab layout: parent tab cap, overflow tabs, ODD_FLOW_HC_MAX_TAB_PANES and --max-tab-panes
@@ -772,7 +783,7 @@ hc_ls_names='["b2-2"]' reject "batch rejects a live terminal name collision" 2 "
   batch --manifest "$T/manifests/two-explore.json" --cwd "$T/work" --json
 
 # Batch: writer surfaces must be disjoint per Git root
-for ok_case in "non-writer-and-writer|nw-2" "disjoint-globs|dg-2"; do
+for ok_case in "non-writer-and-writer|nw-2" "disjoint-globs|dg-2" "dyn-route-list|dr-2" "dyn-route-i|dri-2" "disjoint-ext-glob|eg-2"; do
   IFS='|' read -r mfile want_sub <<<"$ok_case"
   out=$(rt batch --manifest "$T/manifests/$mfile.json" --cwd "$T/work" --json)
   ec=$?
@@ -782,7 +793,8 @@ for ocase in \
   "overlap-dir|ov-d1|ov-d2|skills" \
   "overlap-glob|ov-g1|ov-g2|skills/*.py" \
   "overlap-case|ov-c1|ov-c2|Skills/A.py" \
-  'overlap-bslash|ov-b1|ov-b2|skills\\a.py'; do
+  'overlap-bslash|ov-b1|ov-b2|skills\\a.py' \
+  "overlap-glob-file|ogf-1|ogf-2|skills/*.py"; do
   IFS='|' read -r mfile n1 n2 e1 <<<"$ocase"
   out=$(rt batch --manifest "$T/manifests/$mfile.json" --cwd "$T/work" --json)
   ec=$?
@@ -791,6 +803,16 @@ for ocase in \
   done
   assert_zero_run_calls "batch $mfile makes zero hc run calls"
 done
+if [[ "$platform" != win32 ]]; then
+  mkdir -p "$T/symwork/skills"
+  ln -s skills "$T/symwork/linked-skills"
+  out=$(rt batch --manifest "$T/manifests/overlap-symlink.json" --cwd "$T/symwork" --json)
+  ec=$?
+  for want_sub in "os-1" "os-2" "linked-skills/a.py"; do
+    assert_exit_and_contains "batch rejects overlap-symlink (names $want_sub)" 2 "$ec" "$want_sub" "$out"
+  done
+  assert_zero_run_calls "batch overlap-symlink makes zero hc run calls"
+fi
 
 run_isolated_git() {
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \

@@ -35,7 +35,7 @@ Resolve the Orca executable as the installed `orchestration` skill says (`ORCA_C
 
 ## Several workers
 
-Start a parallel batch in one shell command per `orchestration`'s `references/parallel-start.md`; serial launches void the parallel-writer reason. Each worker runs `pane.py open` and launch steps sequentially in its own background group.
+Before parallel writers in one worktree, run `python3 -I <skill-dir>/scripts/surface.py overlap <writer-spec>...`; on exit 1, run them sequentially. Start a parallel batch in one shell command per `orchestration`'s `references/parallel-start.md`; serial launches void the parallel-writer reason. Each worker runs `pane.py open` and launch steps sequentially in its own background group.
 
 ## When Orca wakes you
 

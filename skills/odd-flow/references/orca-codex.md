@@ -4,7 +4,7 @@ Load when the resolved agent is `codex`. It adds to [orca-dispatch.md](orca-disp
 
 ## Pointer spec
 
-On Windows, pass `task-create --spec-file` a separate pointer spec instead of the full spec (a long brief can lose the Enter keystroke). It contains only these parts, in order:
+On Windows, pass `task-create --spec-file` a separate pointer spec instead of the full spec (a long brief can lose the Enter keystroke). Running `spec.py build --target-agent codex --pointer-out <file>` produces it alongside the full spec. It contains only these parts, in order:
 
 - The full spec's first line (`# Role: <role>`).
 - One line telling the worker to read the whole file at the full spec's resolved literal path before anything else and follow it as its task spec.
