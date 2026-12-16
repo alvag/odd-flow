@@ -2,6 +2,7 @@
 
 Objective: <one line>. Branch: `<branch>`. Runner: `<test command>`.
 Profile: `<profile name or none>`.
+Candidates: <verified candidate commits, oldest first, each in backticks, or none>.
 
 ## Specs
 
