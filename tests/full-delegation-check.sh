@@ -114,8 +114,16 @@ out=$(hook prompt-submit.py "$sid" CLAUDE_PLUGIN_DATA="$data" | ctx)
 [[ "$out" == "$switch_line" ]] && ok "Claude organic switch emits exactly the notice" || ko "Claude organic switch emits exactly the notice" "$out"
 out=$(hook prompt-submit.py "$sid" CLAUDE_PLUGIN_DATA="$data")
 [[ -z "$out" ]] && ok "Claude organic notice does not repeat" || ko "Claude organic notice does not repeat" "$out"
-out=$(hook prompt-submit.py '{"session_id":"worker","prompt":"hi"}' ODD_ORCHESTRATOR_MODE=organic CLAUDE_PLUGIN_DATA="$data")
-[[ -z "$out" ]] && ok "Claude worker gets no mode-change notice" || ko "Claude worker gets no mode-change notice" "$out"
+worker_line="You are a dispatched worker. Follow your spec's role rules, not the coordinator rules from session start."
+out=$(hook prompt-submit.py '{"session_id":"worker","prompt":"hi"}' ODD_ORCHESTRATOR_MODE=organic CLAUDE_PLUGIN_DATA="$data" | ctx)
+[[ "$out" == "$worker_line" ]] && ok "Claude organic worker gets the worker line, not a mode-change notice" || ko "Claude organic worker gets the worker line, not a mode-change notice" "$out"
+for mode in organic full-delegation; do
+  for source in resume compact; do
+    out=$(hook session-start.py "{\"source\":\"$source\",\"session_id\":\"worker\"}" ODD_ORCHESTRATOR_MODE=$mode CLAUDE_PLUGIN_DATA="$data" | ctx)
+    [[ "$out" == "You are a dispatched worker. Re-read your spec and follow its role rules." ]] \
+      && ok "Claude $mode $source of a marked worker gives only the worker reminder" || ko "Claude $mode $source of a marked worker gives only the worker reminder" "${out:0:200}"
+  done
+done
 out=$(hook prompt-submit.py "$sid" ODD_ORCHESTRATOR_MODE=full-delegation CLAUDE_PLUGIN_DATA="$data" | ctx)
 back_line='odd-flow mode changed to full-delegation (env ODD_ORCHESTRATOR_MODE); the session-start organic rules no longer apply. Rules: skills/odd-flow/references/mode-full-delegation.md.'
 [[ "$out" == "$back_line" ]] && ok "Claude full switch emits exactly the notice" || ko "Claude full switch emits exactly the notice" "$out"

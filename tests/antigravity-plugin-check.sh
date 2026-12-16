@@ -134,6 +134,24 @@ class AntigravityPluginCheck(unittest.TestCase):
         )
         self.assertEqual(prompt(0), [])
 
+    def test_marked_worker_gets_worker_context_in_both_modes(self):
+        hook_env = dict(env, PLUGIN_DATA=str(scratch / "worker-data"))
+        session = "agy-marked-worker"
+        worker_line = ("You are a dispatched worker. Follow your spec's role rules, "
+                       "not the coordinator rules from session start.")
+        reminder = "You are a dispatched worker. Re-read your spec and follow its role rules."
+        for mode in ("organic", "full-delegation"):
+            with self.subTest(mode=mode):
+                mode_env = dict(hook_env, ODD_ORCHESTRATOR_MODE=mode)
+                steps = self.run_hook(json.dumps({
+                    "conversationId": session, "invocationNum": 0, "lastUserInput": "# Role: write",
+                }), mode_env, script="prompt-submit.py")
+                self.assertEqual(self.message(steps), worker_line)
+                for source in ("resume", "compact"):
+                    text = self.message(self.run_hook(
+                        json.dumps({"conversationId": session, "source": source}), mode_env))
+                    self.assertEqual(text, reminder)
+
     def test_first_prompt_worker_marker(self):
         tokens = scratch / "worker-tokens"
         if os.name == "nt":

@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""UserPromptSubmit hook: on every prompt, restate full delegation to the coordinator or give the worker role context.
+"""UserPromptSubmit hook: give a marked worker its role line on every prompt and a parent a mode-change notice.
 
 The SessionStart core block is fixed for the whole session. A parent gets a one-time notice
-when its mode changes; otherwise organic sessions get no additional context. Always exits 0:
-a failure here never blocks a prompt.
+when its mode changes and no other context. Always exits 0: a failure here never blocks a prompt.
 """
 
 import hashlib
@@ -369,13 +368,9 @@ def mode_change_notice(session_id, state):
 
 
 def prompt_context(session_id):
-    state = mode_state(session_id)
-    full = state.get("mode") == "full-delegation"
     if is_worker_session(session_id):
-        return (
-            "You are a dispatched worker. Follow your spec's role rules, not the coordinator rules from session start."
-        ) if full else ""
-    return mode_change_notice(session_id, state)
+        return "You are a dispatched worker. Follow your spec's role rules, not the coordinator rules from session start."
+    return mode_change_notice(session_id, mode_state(session_id))
 
 
 def antigravity_main():

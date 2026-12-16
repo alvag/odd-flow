@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """SessionStart hook: inject the odd-flow core block and the active profile into the session context.
 
+A session the prompt hook already marked as a worker (on resume, clear or compaction) gets only a
+short worker reminder instead.
+
 The core block follows the session's orchestrator mode: `core-block.md` for organic,
 `core-block-full-delegation.md` for full delegation. A mode that cannot be resolved
 loads the organic block and says so, so the session still starts with ODD rules.
@@ -39,6 +42,7 @@ LOAD_ERROR_STAMP = b"load-error\n"
 BUDGET_NOTE = ("odd-flow: session-state cleanup stopped at its time budget; "
                "it resumes from the next folder on the next start.")
 LOAD_ERROR_NOTE = "odd-flow: session-state cleanup skipped because profile.py failed to load."
+WORKER_REMINDER = "You are a dispatched worker. Re-read your spec and follow its role rules."
 
 
 def read_payload():
@@ -284,19 +288,33 @@ def cleanup_session_state(data):
         return None  # Cleanup must not change the SessionStart response.
 
 
-def update_session_state(session_id, mode):
+def prompt_helpers():
     try:
         # The hooks run with Python -I, which leaves the script directory off sys.path.
-        # Load the sibling without running its CLI to share its data directory and hash.
+        # Load the sibling without running its CLI to share its data directory, hash and worker marker.
         sibling = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prompt-submit.py")
-        helpers = runpy.run_path(sibling)
-    except (OSError, ValueError):
-        return None
+        return runpy.run_path(sibling)
+    except Exception:
+        return None  # Without the helpers the session keeps the coordinator context.
+
+
+def is_worker(helpers, session_id):
     try:
-        marker = helpers["session_marker"](session_id, "session-modes")
-        helpers["record_session_mode"](marker, mode)
-    except (OSError, ValueError):
-        pass  # A missing or unwritable marker must not suppress the core block.
+        return helpers is not None and helpers["is_worker_session"](session_id)
+    except Exception:
+        return False
+
+
+def update_session_state(helpers, session_id, mode):
+    """Record the parent's mode (None for a worker) and return the cleanup note."""
+    if helpers is None:
+        return None
+    if mode is not None:
+        try:
+            marker = helpers["session_marker"](session_id, "session-modes")
+            helpers["record_session_mode"](marker, mode)
+        except (OSError, ValueError):
+            pass  # A missing or unwritable marker must not suppress the core block.
     return cleanup_session_state(os.environ.get(helpers["DATA_VAR"]))
 
 
@@ -326,18 +344,24 @@ def main():
     payload = read_payload()
     source = payload.get("source") or "unknown"
     session_id = payload.get("conversationId" if ANTIGRAVITY else "session_id")
-    env = profile_env(session_id)
-    mode, note = session_mode(env)
-    parts = [core_block(mode)]
-    if note:
-        parts.append(note)
-    parts.append(
-        f"### odd-flow session state (SessionStart source: {source})\n\n"
-        f"Active odd-flow profile, resolved by `skills/odd-flow/scripts/profile.py show`:\n\n"
-        f"```\n{profile_state(env)}\n```"
-    )
+    helpers = prompt_helpers()
+    if is_worker(helpers, session_id):
+        # A resumed or compacted worker must not receive the coordinator rules.
+        mode = None
+        parts = [WORKER_REMINDER]
+    else:
+        env = profile_env(session_id)
+        mode, note = session_mode(env)
+        parts = [core_block(mode)]
+        if note:
+            parts.append(note)
+        parts.append(
+            f"### odd-flow session state (SessionStart source: {source})\n\n"
+            f"Active odd-flow profile, resolved by `skills/odd-flow/scripts/profile.py show`:\n\n"
+            f"```\n{profile_state(env)}\n```"
+        )
     try:
-        cleanup_note = update_session_state(session_id, mode)
+        cleanup_note = update_session_state(helpers, session_id, mode)
     except Exception:
         cleanup_note = None  # Cleanup must not suppress the context.
     if cleanup_note:
