@@ -112,7 +112,7 @@ def ancestor_runtimes():
         if os.name != "nt":
             try:
                 listing = subprocess.run(["ps", "-ww", "-A", "-o", "pid=,ppid=,command="], capture_output=True,
-                                         text=True, errors="replace", timeout=5, check=True).stdout
+                                         text=True, errors="replace", timeout=2, check=True).stdout
             except (OSError, subprocess.SubprocessError):
                 listing = ""
             table = {}
