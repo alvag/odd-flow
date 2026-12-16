@@ -283,6 +283,27 @@ class CodexPreToolUseCheck(unittest.TestCase):
                 self.check(tool, {"role": "write"}, session=session)
                 self.check(tool, {"task": [writer]}, session=session)
 
+    def test_denied_hunk_survives_later_resolution_error(self):
+        runner = ("import pathlib, runpy, sys; from unittest.mock import patch\n"
+                  "s, f = sys.argv[1:]; sys.argv = [s, '--runtime', 'codex']; orig = pathlib.Path.resolve\n"
+                  "def flaky(p, *a, **kw):\n"
+                  "    if p.name == f: raise RuntimeError('boom')\n"
+                  "    return orig(p, *a, **kw)\n"
+                  "with patch.object(pathlib.Path, 'resolve', flaky): sys.exit(runpy.run_path(s, run_name='__main__')['main']())\n")
+        def run_flaky(body):
+            p = {"hook_event_name": "PreToolUse", "tool_name": "apply_patch", "session_id": "parent",
+                 "cwd": str(workspace / "src"), "tool_input": {"command": f"*** Begin Patch\n{body}\n*** End Patch\n"}}
+            return subprocess.run([sys.executable, "-I", "-c", runner, str(root / "scripts/pre-tool-use.py"), "broken.py"],
+                                  input=json.dumps(p), cwd=scratch, env=env, capture_output=True, text=True, timeout=10)
+        for body in ("*** Add File: code.py\n+x\n*** Update File: broken.py\n@@\n-a\n+b",
+                     "*** Update File: broken.py\n@@\n-a\n+b\n*** Add File: code.py\n+x"):
+            res = run_flaky(body)
+            self.assertEqual((res.returncode, res.stderr), (0, ""))
+            out = json.loads(res.stdout)["hookSpecificOutput"]
+            self.assertEqual((out["permissionDecision"], "code.py" in out["permissionDecisionReason"]), ("deny", True))
+        allowed = run_flaky("*** Add File: ../odd/tasks/new.md\n+x\n*** Update File: broken.py\n@@\n-a\n+b")
+        self.assertEqual((allowed.returncode, allowed.stderr, allowed.stdout), (0, "", ""))
+
 
 unittest.main(verbosity=2)
 PY

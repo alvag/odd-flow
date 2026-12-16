@@ -138,21 +138,21 @@ def active_scratch_roots(payload=None):
 
 
 def git_toplevel(directory, *, deadline, cache):
-    """Return the resolved Git top level for directory within deadline, or None."""
+    """Return (status, resolved_top) where status is 'repo', 'not_repo', or 'failed'."""
     import subprocess
 
     try:
         if not directory.is_dir():
-            return None
+            return "failed", None
         key = directory.resolve()
     except (OSError, ValueError, RuntimeError):
-        return None
+        return "failed", None
     if key in cache:
         return cache[key]
     remaining = deadline - time.monotonic()
     if remaining <= 0:
-        cache[key] = None
-        return None
+        cache[key] = ("failed", None)
+        return cache[key]
     try:
         git = run_git(
             ["rev-parse", "--show-toplevel"],
@@ -161,28 +161,42 @@ def git_toplevel(directory, *, deadline, cache):
             timeout=min(2.0, remaining),
         )
         if git.returncode != 0:
-            cache[key] = None
-            return None
-        toplevel = git.stdout.decode("utf-8").rstrip("\r\n")
-        if not toplevel:
-            cache[key] = None
-            return None
-        result = Path(toplevel).resolve()
+            result = ("not_repo", None)
+        else:
+            toplevel = git.stdout.decode("utf-8").rstrip("\r\n")
+            result = ("repo", Path(toplevel).resolve()) if toplevel else ("failed", None)
     except (OSError, ValueError, RuntimeError, UnicodeDecodeError, subprocess.TimeoutExpired):
-        result = None
+        result = ("failed", None)
     cache[key] = result
     return result
 
 
-def keep_root_candidate(cand_resolved, toplevel, scratch_roots):
-    """Drop a scratch candidate unless its own Git top level sits inside that scratch root."""
+def has_git_entry_below(path, scratch_root):
+    """Return True when path or an ancestor strictly below scratch_root has a .git entry."""
+    cur = path
+    while cur != scratch_root and cur != cur.parent:
+        try:
+            os.lstat(cur / ".git")
+            return True
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        except OSError:
+            return True
+        cur = cur.parent
+    return False
+
+
+def keep_root_candidate(cand_resolved, status, toplevel, scratch_roots):
+    """Drop a scratch candidate only when outside/root Git or confirmed non-repo without .git below scratch."""
     for sr in scratch_roots:
         try:
-            if workspace_spelling(cand_resolved, sr).is_relative_to(sr):
-                if toplevel is None:
-                    return None
-                spelled_top = workspace_spelling(toplevel, sr)
-                if spelled_top == sr or not spelled_top.is_relative_to(sr):
+            spelled_cand = workspace_spelling(cand_resolved, sr)
+            if spelled_cand.is_relative_to(sr):
+                if status == "repo":
+                    spelled_top = workspace_spelling(toplevel, sr)
+                    if spelled_top == sr or not spelled_top.is_relative_to(sr):
+                        return None
+                elif status == "not_repo" and not has_git_entry_below(spelled_cand, sr):
                     return None
         except OSError:
             continue
@@ -229,15 +243,22 @@ def workspace_roots(cwd, workspace_paths=(), scratch_roots=()):
     deadline = time.monotonic() + ROOT_DISCOVERY_BUDGET_SECONDS
     git_cache = {}
     roots = []
+    git_roots = []
+    cwd_fallback = None
 
     if cwd is not None:
         try:
             cwd_resolved = cwd.resolve()
-            cwd_top = git_toplevel(cwd, deadline=deadline, cache=git_cache)
-            if cwd_top is not None:
-                kept = keep_root_candidate(cwd_resolved, cwd_top, scratch_roots)
-                if kept is not None:
+            cwd_status, cwd_top = git_toplevel(cwd, deadline=deadline, cache=git_cache)
+            kept = keep_root_candidate(cwd_resolved, cwd_status, cwd_top, scratch_roots)
+            if kept is not None:
+                if cwd_status == "repo":
                     roots.append(kept)
+                    git_roots.append(kept)
+                elif any(workspace_spelling(cwd_resolved, sr).is_relative_to(sr) for sr in scratch_roots):
+                    roots.append(kept)
+                else:
+                    cwd_fallback = kept
         except (OSError, ValueError, RuntimeError):
             pass
 
@@ -247,10 +268,12 @@ def workspace_roots(cwd, workspace_paths=(), scratch_roots=()):
             has_workspace_dir = True
             try:
                 cand_resolved = cand.resolve()
-                top = git_toplevel(cand, deadline=deadline, cache=git_cache)
-                kept = keep_root_candidate(cand_resolved, top, scratch_roots)
+                status, top = git_toplevel(cand, deadline=deadline, cache=git_cache)
+                kept = keep_root_candidate(cand_resolved, status, top, scratch_roots)
                 if kept is not None:
                     roots.append(kept)
+                    if status == "repo":
+                        git_roots.append(kept)
             except (OSError, ValueError, RuntimeError):
                 continue
 
@@ -260,20 +283,21 @@ def workspace_roots(cwd, workspace_paths=(), scratch_roots=()):
             try:
                 proj = Path(project_dir)
                 proj_resolved = proj.resolve()
-                proj_top = git_toplevel(proj, deadline=deadline, cache=git_cache)
-                kept = keep_root_candidate(proj_resolved, proj_top, scratch_roots)
+                proj_status, proj_top = git_toplevel(proj, deadline=deadline, cache=git_cache)
+                kept = keep_root_candidate(proj_resolved, proj_status, proj_top, scratch_roots)
                 if kept is not None:
                     roots.append(kept)
+                    if proj_status == "repo":
+                        git_roots.append(kept)
             except (OSError, ValueError, RuntimeError):
                 pass
-        if not roots and cwd is not None and not (ANTIGRAVITY and has_workspace_dir):
-            try:
-                kept = keep_root_candidate(cwd.resolve(), None, scratch_roots)
-                if kept is not None:
-                    roots.append(kept)
-            except (OSError, ValueError, RuntimeError):
-                pass
+        if not roots and cwd_fallback is not None and not (ANTIGRAVITY and has_workspace_dir):
+            roots.append(cwd_fallback)
 
+    roots = [
+        r for r in roots
+        if r in git_roots or not any(workspace_spelling(r, g).is_relative_to(g) for g in git_roots)
+    ]
     return dedupe_roots(roots)
 
 
@@ -333,21 +357,29 @@ def target_decision(path, roots, temp_roots, scratch_roots=(), env_root=None):
 def edit_decision_for_candidates(candidates, roots, temp_roots, scratch_roots, env_root, *, ask_decision):
     conflict_state = conflict_check_state()
     evaluated = []
+    had_error = False
     for target, base in candidates:
-        target_path = edit_target(base, target)
-        # resolve() follows links before '..' while tools can collapse '..' first, so '..' disables scratch exemption.
-        active_scratch = () if ".." in (base / target).parts else scratch_roots
-        paths = edit_paths(target_path)
-        decisions = [
-            target_decision(path, roots, temp_roots, active_scratch, env_root)
-            for path in paths
-        ]
+        try:
+            target_path = edit_target(base, target)
+            # resolve() follows links before '..' while tools can collapse '..' first, so '..' disables scratch exemption.
+            active_scratch = () if ".." in (base / target).parts else scratch_roots
+            paths = edit_paths(target_path)
+            decisions = [
+                target_decision(path, roots, temp_roots, active_scratch, env_root)
+                for path in paths
+            ]
+        except Exception:
+            had_error = True
+            continue
         evaluated.append((target, target_path, decisions))
 
     for target, target_path, decisions in evaluated:
         if "deny" in decisions:
             if not conflict_resolution_allowed(target_path, state=conflict_state):
                 return "deny", parent_edit_reason(target)
+
+    if had_error:
+        return None, None
 
     for target, _target_path, decisions in evaluated:
         if "deny" in decisions:

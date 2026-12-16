@@ -601,6 +601,66 @@ class PreToolUseCheck(unittest.TestCase):
             finally:
                 locked.chmod(0o700)
 
+    def fake_git_env(self, name, body=None, base_env=env):
+        bin_dir = scratch / name; bin_dir.mkdir(exist_ok=True)
+        if body is None:
+            py3 = bin_dir / ("python3.exe" if os.name == "nt" else "python3")
+            if not py3.exists(): (shutil.copy2 if symlink_skip else os.symlink)(sys.executable, py3)
+            return dict(base_env, PATH=str(bin_dir))
+        script = bin_dir / "git"; script.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8"); script.chmod(0o755)
+        return dict(base_env, PATH=f"{bin_dir}{os.pathsep}{base_env['PATH']}")
+
+    def test_multiroot_denied_target_survives_later_resolution_error(self):
+        other_ws = scratch / "other-ws"; other_ws.mkdir(exist_ok=True)
+        runner = ("import pathlib, runpy, sys; from unittest.mock import patch\n"
+                  "s, d = sys.argv[1:]; sys.argv = [s, '--runtime', 'antigravity']; orig = pathlib.Path.resolve\n"
+                  "def flaky(p, *a, **kw):\n"
+                  "    if pathlib.Path(d) in p.parents: raise RuntimeError('boom')\n"
+                  "    return orig(p, *a, **kw)\n"
+                  "with patch.object(pathlib.Path, 'resolve', flaky): runpy.run_path(s, run_name='__main__')\n")
+        def run_flaky(path_arg):
+            p = {"toolCall": {"id": "call-1", "name": "write_file", "args": {"Path": path_arg}},
+                 "conversationId": "parent", "workspacePaths": [str(workspace), str(other_ws)], "hookEventName": "PreToolUse"}
+            res = subprocess.run([sys.executable, "-I", "-c", runner, str(root / "scripts/pre-tool-use.py"), str(other_ws)],
+                                 input=json.dumps(p), cwd=root, env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual((res.returncode, res.stderr), (0, ""), res)
+            return json.loads(res.stdout)
+        denied = run_flaky("src/x.py")
+        self.assertEqual((denied["decision"], "bounded writer" in denied["reason"]), ("deny", True))
+        self.assertEqual(run_flaky("odd/tasks/t.md"), {"decision": "allow"})
+        if not symlink_skip:
+            ext_link = workspace / "odd/tasks/err_ext.md"
+            if not ext_link.is_symlink(): ext_link.symlink_to("/odd-flow-fixture-external/denied.txt")
+            self.assertEqual(run_flaky("odd/tasks/err_ext.md"), {"decision": "allow"})
+
+    def test_scratch_clone_stays_guarded_on_git_lookup_failures(self):
+        orca_scratch = scratch / "orca-scratch-git-fail"; cloned, plain = orca_scratch / "cloned", orca_scratch / "plain"
+        (cloned / "src").mkdir(parents=True, exist_ok=True); plain.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "-q", str(cloned)], env=env, check=True)
+        s_env = dict(env, ORCA_CHAT_SCRATCH_DIR=str(orca_scratch))
+        exit_128_env = self.fake_git_env("git-128", "exit 128", s_env)
+        for label, h_env in (("missing", self.fake_git_env("empty-bin", None, s_env)), ("exit128", exit_128_env),
+                             ("bad_utf8", self.fake_git_env("git-bad-utf8", "printf '\\377\\n'", s_env)),
+                             ("timeout", self.fake_git_env("git-timeout", "exec sleep 3", s_env))):
+            with self.subTest(failure=label):
+                self.check_isolated("write_file", {"Path": "src/a.py"}, "deny", "bounded writer",
+                                    hook_env=h_env, cwd=str(cloned), workspacePaths=[str(cloned)])
+        self.check_isolated("write_file", {"Path": str(plain / "notes.md")}, "allow",
+                            hook_env=exit_128_env, omit_cwd=True, workspacePaths=[str(plain), str(workspace)])
+        d1, d2 = scratch / "slow-d1", scratch / "slow-d2"; d1.mkdir(exist_ok=True); d2.mkdir(exist_ok=True)
+        exhaust_env = self.fake_git_env(
+            "git-exhaust", f'if [ "$2" = "{d1}" ] || [ "$2" = "{d2}" ]; then exec sleep 3; fi\nexec "{shutil.which("git", path=env["PATH"])}" "$@"', s_env)
+        self.check_isolated("write_file", {"Path": str(cloned / "src/a.py")}, "deny", "bounded writer",
+                            hook_env=exhaust_env, cwd=str(d1), workspacePaths=[str(d2), str(cloned)])
+
+    def test_timed_out_nested_folder_does_not_create_tasks_exemption(self):
+        module = workspace / "module"; (module / "odd/tasks").mkdir(parents=True, exist_ok=True)
+        for label, action in (("exit128", "exit 128"), ("timeout", "exec sleep 3")):
+            with self.subTest(failure=label):
+                h_env = self.fake_git_env(f"git-mod-{label}", f'if [ "$2" = "{module}" ]; then {action}; fi\nexec "{shutil.which("git", path=env["PATH"])}" "$@"')
+                self.check("write_file", {"Path": "module/odd/tasks/x.md"}, "deny", "bounded writer",
+                           hook_env=h_env, cwd=str(workspace), workspacePaths=[str(module)])
+
 
 unittest.main(verbosity=2)
 PY
