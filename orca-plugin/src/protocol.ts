@@ -59,12 +59,16 @@ export type WorkerRow = {
   startedAt: number | null
   endedAt: number | null
 }
-export type Attention = { label: string; since: number | null }
+export type Attention = { label: string; since: number | null; terminalId?: string }
 export type Dashboard = {
-  terminalId: string
+  key: string
   attention: Attention[]
   feature: FeatureDoc | null
   errors: Partial<Record<'feature' | 'workspace' | 'workers', string>>
+}
+
+export function dashboardKey(row: Pick<Agent, 'terminalId' | 'agent' | 'sessionId'>): string {
+  return row.terminalId || `chat:${row.agent}:${row.sessionId}`
 }
 
 export type State = {
@@ -87,6 +91,7 @@ declare module 'orca' {
     use: { input: SessionTarget & { profile: string }; output: MutationResult }
     sessionMode: { input: SessionTarget & { mode: Mode }; output: MutationResult }
     clear: { input: SessionTarget; output: MutationResult }
+    focusTerminal: { input: { terminalId: string }; output: { error?: string } }
   }
   interface PluginPanelEvents {
     state: State

@@ -11,8 +11,8 @@ import { attentionItems, featureOwners, hiddenDashboardWork, isActiveDispatch, p
   workerRows, type FeatureOwnership, type RawDispatch, type RawRun, type RawTask } from './dashboard'
 import { commandWithWorkerEngramDisabled } from './launch-hook'
 import { isMainSessionSpec, promptWithWorkerMarker, windowsTokenDirectoryChecker } from './prompt-hook'
-import { isAgentKind, isMode, type Agent, type AgentRow, type Dashboard, type OddState, type ProfileList,
-  type MutationResult, type Script, type SessionTarget, type State } from './protocol'
+import { dashboardKey, isAgentKind, isMode, type Agent, type AgentRow, type Dashboard, type OddState,
+  type ProfileList, type MutationResult, type Script, type SessionTarget, type State } from './protocol'
 import { isFile, resolveScript } from './script'
 
 const SESSION_VARIABLE = {
@@ -48,6 +48,8 @@ const LOG_KEY_LIMIT = 128
 const LOG_HOST_REASON_LIMIT = 256
 const SESSION_UUID = /[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/i
 const PROFILE_UPGRADE_PREFIX = 'odd-flow 0.3.0 or newer is required (found '
+const TOP_LEVEL_CHAT_WORKERS_NOTE =
+  'Orca does not record which runs this chat session owns, so Needs you lists only this session; workers that need you still raise desktop alerts.'
 type Env = Record<string, string | undefined>
 type Mutation = 'use' | 'session-mode' | 'clear'
 type Status = Omit<HostMethods['statusBar.update']['params'], 'id'> & { text: string; tooltip: string }
@@ -55,6 +57,7 @@ type StatusDispatch = {
   dispatchId: string
   taskId?: string | null
   terminal?: string | null
+  workspace?: string | null
   state?: string
   agent?: string | null
   attention?: string[]
@@ -63,13 +66,14 @@ type CachedDispatch = {
   dispatchId: string
   taskId: string | null
   terminal: string | null
+  workspace: string | null
   state: string | null
   agent: string | null
   attention: string[] | undefined
 }
 type ResolvedTask = { status: 'resolved'; isMain: boolean; title: string }
-type TaskClassification = ResolvedTask | { status: 'missing' }
 type LookupFailure = { status: 'permanent_failed' } | { status: 'transient_failed'; attempts: number; nextRetryAt: number }
+type TaskClassification = ResolvedTask | LookupFailure
 type DispatchRunRecord = { status: 'resolved'; runId: string } | LookupFailure
 type StatusSnapshot = { snapshot: State; activeDispatches?: StatusDispatch[] }
 type MutationOutcome = MutationResult | { openPanel: true }
@@ -322,22 +326,37 @@ function tooltipLines(first: string, second?: string, limit = STATUS_TOOLTIP_LIM
   return `${ellipsize(first, firstLimit)}\n${ellipsize(second, budget - firstLimit)}`
 }
 
-function workerAttention(agents: AgentRow[], activeDispatches: StatusDispatch[]): BlockedAlertCandidate[] {
+function workerAttention(
+  agents: AgentRow[],
+  activeDispatches: StatusDispatch[],
+  taskCache: ReadonlyMap<string, TaskClassification>
+): BlockedAlertCandidate[] {
   const workers: BlockedAlertCandidate[] = []
   const byTerminal = new Map(agents.flatMap((agent) => agent.terminalId ? [[agent.terminalId, agent]] : []))
   const seenTerminals = new Set<string>()
-  for (const { dispatchId, terminal, agent, attention } of activeDispatches) {
-    if (!terminal) continue
-    const row = byTerminal.get(terminal)
-    if (!row || !row.isWorker) continue
-    const state = seenTerminals.has(terminal) ? undefined : row.state
-    seenTerminals.add(terminal)
+  for (const { dispatchId, taskId, terminal, agent, attention } of activeDispatches) {
     const flags = Array.isArray(attention) ? attention : undefined
-    if (!isNeedsHumanState(state) && !hasWorkerAttention(flags)) continue
+    const row = terminal ? byTerminal.get(terminal) : undefined
+    if (terminal && row) {
+      if (!row.isWorker) continue
+      const state = seenTerminals.has(terminal) ? undefined : row.state
+      seenTerminals.add(terminal)
+      if (!isNeedsHumanState(state) && !hasWorkerAttention(flags)) continue
+      workers.push({
+        dispatchId, state, stateStartedAt: row.stateStartedAt, attention: flags,
+        title: row.task?.title || row.title || 'Worker',
+        agent: typeof agent === 'string' && agent ? agent : row.agent
+      })
+      continue
+    }
+    if (!hasWorkerAttention(flags)) continue
+    const classified = taskId ? taskCache.get(taskId) : undefined
+    if (classified?.status === 'resolved' && classified.isMain) continue
     workers.push({
-      dispatchId, state, stateStartedAt: row.stateStartedAt, attention: flags,
-      title: row.task?.title || row.title || 'Worker',
-      agent: typeof agent === 'string' && agent ? agent : row.agent
+      dispatchId,
+      attention: flags,
+      title: (classified?.status === 'resolved' ? classified.title : '') || 'Worker',
+      agent: typeof agent === 'string' && agent ? agent : null
     })
   }
   return workers
@@ -584,7 +603,7 @@ export function createWorker({
           const { stdout } = await runExecutable(executable, argv, cliEnv, signal, timeout)
           const page = dispatchPage(stdout)
           for (const row of page.workers) {
-            const { dispatchId, taskId, terminal, state, agent, attention } = row
+            const { dispatchId, taskId, terminal, workspace, state, agent, attention } = row
             if (knownIds.has(dispatchId)) reachedKnownPage = true
             unseenActive.delete(dispatchId)
             if (includeAttention && !cursor) head.add(dispatchId)
@@ -592,6 +611,7 @@ export function createWorker({
               dispatchId,
               taskId: isValidOrcaId(taskId) ? taskId.trim() : null,
               terminal: terminal ?? null,
+              workspace: typeof workspace === 'string' ? workspace : null,
               state: typeof state === 'string' ? state : null,
               agent: typeof agent === 'string' ? agent : null,
               attention: Array.isArray(attention) ? attention : undefined
@@ -697,14 +717,21 @@ export function createWorker({
           return
         }
         runLookupCache.delete(runId)
+        const seenIds = new Set<string>()
         for (const row of page.rows) {
           if (typeof row?.id !== 'string' || !row.id.trim()) continue
-          taskCache.set(row.id.trim(), typeof row.spec === 'string'
-            ? { status: 'resolved', isMain: isMainSessionSpec(row.spec), title: taskTitle(row, row.spec) }
-            : { status: 'missing' })
+          const id = row.id.trim()
+          seenIds.add(id)
+          if (typeof row.spec === 'string') {
+            taskCache.set(id, { status: 'resolved', isMain: isMainSessionSpec(row.spec), title: taskTitle(row, row.spec) })
+          } else if (taskCache.get(id)?.status !== 'resolved' && (!taskCache.has(id) || initialTaskIds.has(id))) {
+            recordTransientFailure(taskCache, id)
+          }
         }
         for (const requestedId of initialTaskIds) {
-          if (!taskCache.has(requestedId)) taskCache.set(requestedId, { status: 'missing' })
+          if (!seenIds.has(requestedId) && taskCache.get(requestedId)?.status !== 'resolved') {
+            recordTransientFailure(taskCache, requestedId)
+          }
         }
       })
     }
@@ -712,7 +739,8 @@ export function createWorker({
     async function classifyAgents(
       agents: readonly (Omit<Agent, 'sessionId'> & { sessionId?: string | null })[],
       dispatches: ReadonlyMap<string, CachedDispatch>,
-      signal: AbortSignal
+      signal: AbortSignal,
+      includeAttention = false
     ): Promise<boolean[]> {
       const focusTerminals = new Set(agents.flatMap(({ terminalId }) => terminalId != null ? [terminalId] : []))
       const hasTaskChat = agents.some((row) => row.terminalId === null && row.task != null)
@@ -732,13 +760,17 @@ export function createWorker({
           chatCandidates.push(dispatch)
           if (hasTaskChat) isRelevant = true
         }
+        if (includeAttention && dispatch.state != null && isActiveDispatch(dispatch.state) &&
+            hasWorkerAttention(dispatch.attention)) {
+          isRelevant = true
+        }
         if (isRelevant) relevant.push(dispatch)
       }
 
       const now = Date.now()
       const needShow = new Set<string>()
       for (const dispatch of relevant) {
-        if (!dispatch.taskId || taskCache.has(dispatch.taskId) || !isValidOrcaId(dispatch.dispatchId)) continue
+        if (!dispatch.taskId || !canAttemptLookup(taskCache.get(dispatch.taskId), now) || !isValidOrcaId(dispatch.dispatchId)) continue
         if (inFlightShows.has(dispatch.dispatchId) || canAttemptLookup(dispatchRunCache.get(dispatch.dispatchId), now)) {
           needShow.add(dispatch.dispatchId)
         }
@@ -760,7 +792,7 @@ export function createWorker({
       const afterShowNow = Date.now()
       const needTasksByRun = new Map<string, Set<string>>()
       for (const dispatch of relevant) {
-        if (!dispatch.taskId || taskCache.has(dispatch.taskId)) continue
+        if (!dispatch.taskId || !canAttemptLookup(taskCache.get(dispatch.taskId), afterShowNow)) continue
         const runEntry = dispatchRunCache.get(dispatch.dispatchId)
         if (runEntry?.status !== 'resolved') continue
         const { runId } = runEntry
@@ -804,7 +836,11 @@ export function createWorker({
       return ellipsize(command ? `${command}: ${cleaned}` : cleaned, 160)
     }
 
-    async function dashboardRuns(coordinatorIds: Set<string>, signal: AbortSignal) {
+    async function dashboardRuns(
+      coordinatorIds: Set<string>,
+      ownRunCoordinators: ReadonlyMap<string, ReadonlySet<string>>,
+      signal: AbortSignal
+    ) {
       const runs: RawRun[] = []
       const tasks: RawTask[] = []
       const dispatches: RawDispatch[] = []
@@ -838,12 +874,27 @@ export function createWorker({
           cursors.add(cursor)
           args = [...RUN_LIST, '--cursor', cursor]
         }
+        const activeKnownRuns = new Set<string>()
+        for (const dispatch of cachedDispatches.values()) {
+          if (dispatch.state == null || !isActiveDispatch(dispatch.state)) continue
+          const entry = dispatchRunCache.get(dispatch.dispatchId)
+          if (entry?.status === 'resolved') activeKnownRuns.add(entry.runId)
+        }
         const selected = new Set<string>()
-        const owned = [...new Map(listed.filter(({ coordinator_handle }) =>
-          coordinator_handle != null && coordinatorIds.has(coordinator_handle)).map((row) => [row.id, row])).values()]
+        const owned = [...new Map(listed.filter((row) =>
+          (row.coordinator_handle != null && coordinatorIds.has(row.coordinator_handle)) ||
+          ownRunCoordinators.has(row.id)
+        ).map((row) => [row.id, row])).values()]
           .sort((a, b) => (parseOrcaTime(b.created_at) ?? -Infinity) - (parseOrcaTime(a.created_at) ?? -Infinity))
         for (const coordinator of coordinatorIds) {
           for (const row of owned.filter((run) => run.coordinator_handle === coordinator).slice(0, DASHBOARD_RUN_LIMIT)) {
+            selected.add(row.id)
+          }
+        }
+        for (const row of owned) {
+          if (ownRunCoordinators.has(row.id) ||
+              runCache.get(row.id)?.dispatches.some(({ state }) => isActiveDispatch(state)) ||
+              activeKnownRuns.has(row.id)) {
             selected.add(row.id)
           }
         }
@@ -868,13 +919,19 @@ export function createWorker({
           if (!runTasks || !runWorkers || runWorkers.some(({ state }) => isActiveDispatch(state))) unsettledRunIds.add(id)
           const data = { tasks: runTasks ?? [], dispatches: runWorkers ?? [] }
           if (runTasks && runWorkers) runCache.set(id, data)
-          else if (row.coordinator_handle && !failed.has(row.coordinator_handle)) {
+          else {
             const detail = taskResult.status === 'rejected'
               ? formatWorkerError('task-list', taskResult.reason)
               : workerResult.status === 'rejected'
                 ? formatWorkerError('worker-list', workerResult.reason)
                 : 'Unknown error.'
-            failed.set(row.coordinator_handle, detail)
+            const affected = new Set(ownRunCoordinators.get(id))
+            if (row.coordinator_handle && coordinatorIds.has(row.coordinator_handle)) {
+              affected.add(row.coordinator_handle)
+            }
+            for (const coordinator of affected) {
+              if (!failed.has(coordinator)) failed.set(coordinator, detail)
+            }
           }
           return { row, data }
         }))
@@ -966,10 +1023,32 @@ export function createWorker({
       }
     }
 
+    function resolveChatCoordinator(
+      row: AgentRow & SessionTarget, focusedRoot: string | undefined
+    ): { coordinatorId: string; ownRunId: string; ownDispatchId: string } | null {
+      if (!focusedRoot || row.task == null) return null
+      const rowTitle = normalizeTitle(row.task.title)
+      if (!rowTitle) return null
+      let match: CachedDispatch | undefined
+      for (const dispatch of cachedDispatches.values()) {
+        if (!isChatCandidateDispatch(dispatch)) continue
+        const classified = dispatch.taskId ? taskCache.get(dispatch.taskId) : undefined
+        if (classified?.status !== 'resolved' || !classified.isMain) continue
+        if (classified.title !== rowTitle && ellipsize(classified.title, 80) !== rowTitle) continue
+        if (dispatchRoot(dispatch.workspace) !== focusedRoot) continue
+        if (match) return null
+        match = dispatch
+      }
+      if (!match?.terminal) return null
+      const runEntry = dispatchRunCache.get(match.dispatchId)
+      if (runEntry?.status !== 'resolved') return null
+      return { coordinatorId: match.terminal, ownRunId: runEntry.runId, ownDispatchId: match.dispatchId }
+    }
+
     async function dashboardsFor(
       snapshot: State, sessionBoundaries: ReadonlyMap<string, number>, signal: AbortSignal
     ): Promise<Record<string, Dashboard>> {
-      const rows = coordinators(snapshot).filter((row): row is typeof row & { terminalId: string } => !!row.terminalId)
+      const rows = coordinators(snapshot)
       if (!rows.length) return {}
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(DASHBOARD_TIMEOUT_MS)])
       const workspaces = new Map<string, ReturnType<typeof workspaceData>>()
@@ -982,42 +1061,87 @@ export function createWorker({
         }
         return data
       }
-      const [workspace, sources] = await Promise.all([
-        workspaceRoot(deadline).then((workspace) => {
-          if (workspace.root) void loadWorkspace(workspace.root, workspace.branch)
-          return workspace
-        }),
-        dashboardRuns(new Set(rows.map(({ terminalId }) => terminalId)), deadline)
-      ])
+      const workspace = await workspaceRoot(deadline)
+      if (workspace.root) void loadWorkspace(workspace.root, workspace.branch)
+
+      const resolvedByRow = new Map<AgentRow & SessionTarget, { coordinatorId: string } | null>()
+      const coordinatorIds = new Set<string>()
+      const ownRunCoordinators = new Map<string, Set<string>>()
+      const ownChatDispatchIds = new Set<string>()
+      for (const row of rows) {
+        if (row.terminalId) {
+          resolvedByRow.set(row, { coordinatorId: row.terminalId })
+          coordinatorIds.add(row.terminalId)
+          continue
+        }
+        const chat = resolveChatCoordinator(row, workspace.root)
+        if (!chat) {
+          resolvedByRow.set(row, null)
+          continue
+        }
+        resolvedByRow.set(row, { coordinatorId: chat.coordinatorId })
+        coordinatorIds.add(chat.coordinatorId)
+        ownChatDispatchIds.add(chat.ownDispatchId)
+        const set = ownRunCoordinators.get(chat.ownRunId) ?? new Set<string>()
+        set.add(chat.coordinatorId)
+        ownRunCoordinators.set(chat.ownRunId, set)
+      }
+
+      const sources = coordinatorIds.size > 0
+        ? await dashboardRuns(coordinatorIds, ownRunCoordinators, deadline)
+        : {
+            runs: [] as RawRun[], tasks: [] as RawTask[], dispatches: [] as RawDispatch[],
+            unsettledRunIds: new Set<string>(), failed: new Map<string, string>(), listError: undefined as string | undefined
+          }
       const { runs, tasks, dispatches, unsettledRunIds, failed, listError } = sources
       const hidden = hiddenDashboardWork(runs, tasks, dispatches, Date.now(), unsettledRunIds)
-      const openSessions = rows.map(({ terminalId }) => terminalId)
+      const openSessions = [...coordinatorIds]
       const nonWorkerTerminals = new Set(
         snapshot.agents.flatMap((agent) => !agent.isWorker && agent.terminalId != null ? [agent.terminalId] : [])
       )
-      const nonWorkerDispatchIds = new Set(
-        dispatches.flatMap((dispatch) =>
+      const nonWorkerDispatchIds = new Set([
+        ...ownChatDispatchIds,
+        ...dispatches.flatMap((dispatch) =>
           dispatch.terminal != null && nonWorkerTerminals.has(dispatch.terminal) ? [dispatch.dispatchId] : [])
-      )
+      ])
       const entries = await Promise.all(rows.map(async (row): Promise<[string, Dashboard]> => {
-        const terminalId = row.terminalId
-        const sessionBoundary = sessionBoundaries.get(terminalId)
-        const { workers, workspaceCandidates } = workerRows({
-          dispatches, tasks, agents: snapshot.agents, coordinator: terminalId, runs, hidden, sessionBoundary
-        })
-        const attentionWorkers = workers.filter(({ dispatchId }) => !nonWorkerDispatchIds.has(dispatchId))
-        const dashboard: Dashboard = {
-          terminalId, attention: attentionItems(row, attentionWorkers), feature: null, errors: {}
+        const key = dashboardKey(row)
+        const resolved = resolvedByRow.get(row) ?? null
+        let dashboard: Dashboard
+        let root: string | undefined
+        let ownershipSession: string
+
+        if (!resolved) {
+          dashboard = {
+            key,
+            attention: attentionItems(row, []),
+            feature: null,
+            errors: { workers: TOP_LEVEL_CHAT_WORKERS_NOTE }
+          }
+          root = workspace.root
+          ownershipSession = ''
+        } else {
+          const { coordinatorId } = resolved
+          const sessionBoundary = sessionBoundaries.get(coordinatorId)
+          const { workers, workspaceCandidates } = workerRows({
+            dispatches, tasks, agents: snapshot.agents, coordinator: coordinatorId, runs, hidden, sessionBoundary
+          })
+          const attentionWorkers = workers.filter(({ dispatchId }) => !nonWorkerDispatchIds.has(dispatchId))
+          dashboard = {
+            key, attention: attentionItems(row, attentionWorkers), feature: null, errors: {}
+          }
+          const workerError = listError ?? failed.get(coordinatorId)
+          if (workerError) {
+            dashboard.errors.workers = `Could not load all Orca work for this session; Needs you may be incomplete: ${workerError}`
+          }
+          root = workspace.root ?? (!workspace.remote ? [...workspaceCandidates]
+            .map(dispatchRoot).find((path) => path !== undefined) : undefined)
+          ownershipSession = coordinatorId
         }
-        const workerError = listError ?? failed.get(terminalId)
-        if (workerError) {
-          dashboard.errors.workers = `Could not load all Orca work for this session; Needs you may be incomplete: ${workerError}`
-        }
-        const root = workspace.root ?? (!workspace.remote ? [...workspaceCandidates]
-          .map(dispatchRoot).find((path) => path !== undefined) : undefined)
+
         if (!root) {
           dashboard.errors.workspace = 'Workspace path is unavailable.'
-          return [terminalId, dashboard]
+          return [key, dashboard]
         }
         const featureSource = await loadWorkspace(root, workspace.branch)
         if (featureSource) {
@@ -1029,12 +1153,12 @@ export function createWorker({
             ownershipByRoot.set(root, owners)
           }
           dashboard.feature = selectFeatureDoc(featureSource.docs, featureSource.branch, {
-            owners, session: terminalId
+            owners, session: ownershipSession
           })
         } else {
           dashboard.errors.feature = 'Could not read feature documents for this workspace.'
         }
-        return [terminalId, dashboard]
+        return [key, dashboard]
       }))
       return Object.fromEntries(entries)
     }
@@ -1053,7 +1177,7 @@ export function createWorker({
         }))
         const workerFlags = typeof dispatches === 'string'
           ? undefined
-          : await classifyAgents(listedAgents, dispatches.dispatches, signal)
+          : await classifyAgents(listedAgents, dispatches.dispatches, signal, includeAttention)
         const [profiles, agents] = await Promise.all([
           includeProfiles && !workerCheckError && 'path' in script
             ? readJson<ProfileList>(run, script.path, 'list', cleanEnv, signal) : null,
@@ -1078,6 +1202,7 @@ export function createWorker({
 
     const lifetime = new AbortController()
     const blockedAlerts = createBlockedAlertTracker()
+    let focusedTerminalWaits = new Set<string>()
     let panelOpenError: string | undefined
     let refreshing: Promise<void> | undefined
     let refreshAgain = false
@@ -1145,7 +1270,7 @@ export function createWorker({
             const { agents, error, workerCheckError } = current.snapshot
             const rows = coordinators(current.snapshot)
             const complete = !error && !workerCheckError && activeDispatches !== undefined
-            const workers = complete && rows.length ? workerAttention(agents, activeDispatches) : []
+            const workers = complete ? workerAttention(agents, activeDispatches, taskCache) : []
             const status = statusFor(current.snapshot, rows, workers, panelOpenError)
             try {
               await orca.host.call('statusBar.update', {
@@ -1159,10 +1284,20 @@ export function createWorker({
               const visibleWorkerTerminals = new Set(
                 agents.flatMap((row) => row.terminalId !== null && row.isWorker === true ? [row.terminalId] : [])
               )
+              const waitingDispatchIds = new Set(
+                workers.filter((worker) => isNeedsHumanState(worker.state)).map(({ dispatchId }) => dispatchId)
+              )
               const retain = new Set<string>()
+              const nextTerminalWaits = new Set<string>()
               for (const { dispatchId, terminal } of activeDispatches) {
-                if (!rows.length || !terminal || !visibleWorkerTerminals.has(terminal)) retain.add(dispatchId)
+                if (waitingDispatchIds.has(dispatchId)) {
+                  nextTerminalWaits.add(dispatchId)
+                } else if (focusedTerminalWaits.has(dispatchId) && (!terminal || !visibleWorkerTerminals.has(terminal))) {
+                  nextTerminalWaits.add(dispatchId)
+                  retain.add(dispatchId)
+                }
               }
+              focusedTerminalWaits = nextTerminalWaits
               const notifications = blockedAlerts.update(workers, undefined, retain)
               if (notifications.length) {
                 void deliverBlockedAlerts(orca.host, notifications, {
@@ -1306,6 +1441,51 @@ export function createWorker({
       }
     }
 
+    function cliFailureMessage(error: unknown): string {
+      if (error && typeof error === 'object' && 'stdout' in error && typeof error.stdout === 'string') {
+        try {
+          const parsed = JSON.parse(error.stdout)
+          if (parsed?.ok === false && typeof parsed?.error?.message === 'string' && parsed.error.message.trim()) {
+            return parsed.error.message.trim()
+          }
+        } catch {
+          // Fall through to stderr/message.
+        }
+      }
+      return message(error)
+    }
+
+    async function focusTerminal(input: unknown, signal: AbortSignal): Promise<{ error?: string }> {
+      if (!input || typeof input !== 'object') return { error: 'Invalid terminal focus request.' }
+      const { terminalId } = input as Record<string, unknown>
+      if (!isValidOrcaId(terminalId)) return { error: 'A valid terminal ID is required.' }
+      try {
+        const { agents } = await getAgents(signal)
+        const matches = agents.flatMap((row, index) => (row.terminalId === terminalId ? [{ row, index }] : []))
+        if (!matches.length) {
+          return { error: 'This terminal is not reported in the focused workspace.' }
+        }
+        const dispatches = await getDispatches(signal)
+        if (typeof dispatches === 'string') {
+          return { error: dispatches }
+        }
+        const workerFlags = await classifyAgents(agents, dispatches.dispatches, signal)
+        if (!matches.some(({ row, index }) => workerFlags[index] && isNeedsHumanState(row.state))) {
+          return { error: 'Only waiting or blocked worker terminals can be focused.' }
+        }
+        const cliEnv = isolatedEnv()
+        const executable = await resolveOrca(cliEnv)
+        if (!executable) return { error: 'Orca executable not found.' }
+        const { stdout } = await runExecutable(
+          executable, ['terminal', 'switch', '--terminal', terminalId, '--json'], cliEnv, signal, TIMEOUT_MS
+        )
+        pluginResult(stdout)
+        return {}
+      } catch (cause) {
+        return { error: `Could not switch terminal: ${cliFailureMessage(cause)}` }
+      }
+    }
+
     orca.panels.handle('state', (_input, { signal }) => {
       panelLoaded = true
       return state(signal)
@@ -1313,6 +1493,7 @@ export function createWorker({
     orca.panels.handle('use', (input, { signal }) => mutate('use', input, signal))
     orca.panels.handle('sessionMode', (input, { signal }) => mutate('session-mode', input, signal))
     orca.panels.handle('clear', (input, { signal }) => mutate('clear', input, signal))
+    orca.panels.handle('focusTerminal', (input, { signal }) => focusTerminal(input, signal))
     orca.commands.register('odd-flow.openProfiles', (_args, { signal }) =>
       loggedCommand('odd-flow.openProfiles', signal, (trace) => openPanel(signal, trace)))
     orca.commands.register('odd-flow.toggleMode', (_args, { signal }) =>

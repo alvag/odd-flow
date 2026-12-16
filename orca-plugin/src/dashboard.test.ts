@@ -118,7 +118,7 @@ test('only alerting agent states add attention to active dispatches', () => {
     ['waiting', true, true], ['ready', true, false], ['ready', true, false], ['succeeded', false, false]
   ])
   assert.deepEqual(attentionItems(agent('coordinator', 'working'), workers), [
-    { label: 'Task waiting', since: 123 }
+    { label: 'Task waiting', since: 123, terminalId: 'waiting' }
   ])
 })
 
@@ -199,7 +199,7 @@ test('raises attention for a blocked coordinator and blocked active workers only
   const alerts = attentionItems(agent('coordinator', 'blocked'), workers)
   assert.deepEqual(alerts, [
     { label: 'This session is blocked', since: 123 },
-    { label: 'Task active — codex/gpt-6-luna', since: 123 }
+    { label: 'Task active — codex/gpt-6-luna', since: 123, terminalId: 'active' }
   ])
   assert.deepEqual(attentionItems(agent('coordinator', 'waiting'), workers), alerts.slice(1))
 })
@@ -245,8 +245,8 @@ test('uses the blocked time for a blocked worker and the work start for other at
     agent('blocked', 'blocked'), { ...agent('without-time', 'blocked'), stateStartedAt: undefined }
   ])
   assert.deepEqual(attentionItems(agent('coordinator', 'waiting'), workers), [
-    { label: 'Task blocked', since: 123 },
-    { label: 'Task without-time', since: Date.UTC(2026, 10, 25, 15, 56, 54) },
+    { label: 'Task blocked', since: 123, terminalId: 'blocked' },
+    { label: 'Task without-time', since: Date.UTC(2026, 10, 25, 15, 56, 54), terminalId: 'without-time' },
     { label: 'Task input', since: Date.UTC(2026, 10, 25, 15, 56, 54) }
   ])
   assert.equal(workers[0].startedAt, Date.UTC(2026, 10, 25, 15, 56, 54))
@@ -337,4 +337,29 @@ test('a cited path that is only a prefix of another path does not match', () => 
   const owners = featureOwners({ docs, tasks, runs, openSessions: ['s1', 's2'], hidden: noneHidden })
   assert.equal(selectFeatureDoc(docs, 'feat/orca-profile-plugin', { owners, session: 's1' })?.path, 'odd/tasks/a.md-plan.md')
   assert.equal(selectFeatureDoc(docs, 'feat/orca-profile-plugin', { owners, session: 's2' })?.path, 'odd/tasks/a.md')
+})
+
+test('sets terminalId on Needs you items only for waiting or blocked focused terminal workers', () => {
+  const workers = rows([
+    dispatch('waiting-term'),
+    dispatch('flag-only', { attention: ['escalation'] }),
+    dispatch('chat-worker', { terminal: 'structworker_1', attention: ['escalation'] })
+  ], [
+    task('waiting-term'),
+    task('flag-only'),
+    task('chat-worker')
+  ], [
+    agent('waiting-term', 'waiting'),
+    agent('flag-only', 'working')
+  ])
+  const items = attentionItems(agent('coordinator', 'blocked'), workers)
+  assert.deepEqual(items, [
+    { label: 'This session is blocked', since: 123 },
+    { label: 'Task waiting-term', since: 123, terminalId: 'waiting-term' },
+    { label: 'Task flag-only', since: Date.UTC(2026, 10, 25, 15, 56, 54) },
+    { label: 'Task chat-worker', since: Date.UTC(2026, 10, 25, 15, 56, 54) }
+  ])
+  for (const item of [items[0], items[2], items[3]]) {
+    assert.equal('terminalId' in item, false)
+  }
 })

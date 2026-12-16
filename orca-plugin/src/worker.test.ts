@@ -1923,7 +1923,7 @@ test('attaches a dashboard per coordinator', async (t) => {
     assert.deepEqual(Object.keys(state.dashboards ?? {}).sort(), ['claude', 'codex'])
     assert.equal(state.agents[0].stateStartedAt, timestamp)
     const dashboard = state.dashboards?.codex
-    assert.equal(dashboard?.terminalId, 'codex')
+    assert.equal(dashboard?.key, 'codex')
     assert.equal(dashboard?.feature?.path, 'odd/tasks/dashboard.md')
     assert.deepEqual(dashboard?.feature?.tasks, [{ id: 'T2', work: 'Gather sources', status: 'in_progress' }])
     assert.deepEqual(dashboard?.attention, [
@@ -2667,7 +2667,7 @@ test('alerts for pending worker attention until the existing scan reports it res
 test("keeps today's status when nothing needs the user", async () => {
   const fixture = await controlsFixture(() => [agent('codex'), { ...dispatched, state: 'working' }], {
     runExecutable: async () => cliOk({ workers: [
-      { dispatchId: 'other-workspace', terminal: 'elsewhere', state: 'ready', attention: ['input'] },
+      { dispatchId: 'other-workspace', terminal: 'elsewhere', state: 'ready', attention: ['unverifiable'] },
       { dispatchId: 'active', terminal: dispatched.terminalId, state: 'ready',
         attention: ['unverifiable', 'root_completion'] },
       ...['succeeded', 'failed', 'cancelled', 'lost'].map((state) => ({
@@ -3270,11 +3270,10 @@ test('fails closed on permanent and transient lookup failures, respects backoff 
   let now = 1_000_000
   t.mock.method(Date, 'now', () => now)
 
-  // Permanent negatives: run_not_found/dispatch_not_found on worker-show, missing runId, task absent from valid task-list, run_not_found on task-list.
+  // Permanent negatives: run_not_found/dispatch_not_found on worker-show, missing runId, run_not_found on task-list.
   const permAgents: (Agent & { stateStartedAt: number })[] = [
     { terminalId: 't-show-not-found', title: 'A', agent: 'claude', sessionId: 's-1', state: 'waiting', stateStartedAt: 0 },
     { terminalId: 't-missing-run', title: 'B', agent: 'claude', sessionId: 's-2', state: 'waiting', stateStartedAt: 0 },
-    { terminalId: 't-absent-task', title: 'C', agent: 'claude', sessionId: 's-3', state: 'waiting', stateStartedAt: 0 },
     { terminalId: 't-list-not-found', title: 'D', agent: 'claude', sessionId: 's-4', state: 'waiting', stateStartedAt: 0 },
     { terminalId: 't-dispatch-not-found', title: 'E', agent: 'claude', sessionId: 's-5', state: 'waiting', stateStartedAt: 0 }
   ]
@@ -3284,7 +3283,6 @@ test('fails closed on permanent and transient lookup failures, respects backoff 
       showError: Object.assign(new Error('not found'), { stdout: JSON.stringify({ ok: false, error: { code: 'run_not_found' } }) })
     },
     { dispatchId: 'd-no-run', taskId: 'task-2', terminal: 't-missing-run', showError: cliOk({ dispatchId: 'd-no-run', runId: null }) },
-    { dispatchId: 'd-absent', taskId: 'task-absent', runId: 'r-valid', terminal: 't-absent-task' },
     {
       dispatchId: 'd-list-nf', taskId: 'task-4', runId: 'r-nf', terminal: 't-list-not-found',
       taskListError: Object.assign(new Error('not found'), { stdout: JSON.stringify({ ok: false, error: { code: 'run_not_found' } }) })
@@ -3300,7 +3298,7 @@ test('fails closed on permanent and transient lookup failures, respects backoff 
   })
   try {
     const first = await permFixture.worker.request('state')
-    assert.deepEqual(first.agents.map((row) => row.isWorker), [true, true, true, true, true])
+    assert.deepEqual(first.agents.map((row) => row.isWorker), [true, true, true, true])
     for (const row of permAgents) {
       assert.match((await permFixture.worker.request('clear', { agent: 'claude', sessionId: row.sessionId! })).error ?? '', /worker/i)
     }
@@ -3694,11 +3692,12 @@ test('hides a chat whose active dispatch lookup fails while keeping a resolved c
   }
 })
 
-test('caches task-list rows with missing or non-string spec as unresolved without retrying', async (t) => {
+test('retries absent tasks and non-string-spec rows with bounded backoff while failing closed', async (t) => {
   let now = 1_000_000
   t.mock.method(Date, 'now', () => now)
 
   const agents: (Agent & { stateStartedAt: number })[] = [
+    { terminalId: 't-absent', title: 'Absent', agent: 'claude', sessionId: 's-absent', state: 'waiting', stateStartedAt: 0 },
     { terminalId: 't-omitted', title: 'Omitted', agent: 'claude', sessionId: 's-omitted', state: 'waiting', stateStartedAt: 0 },
     { terminalId: 't-null', title: 'Null', agent: 'claude', sessionId: 's-null', state: 'waiting', stateStartedAt: 0 },
     { terminalId: 't-num', title: 'Num', agent: 'claude', sessionId: 's-num', state: 'waiting', stateStartedAt: 0 },
@@ -3706,6 +3705,7 @@ test('caches task-list rows with missing or non-string spec as unresolved withou
     { terminalId: null, title: null, agent: 'codex', sessionId: 's-chat-null', state: 'waiting', stateStartedAt: 0, task: { title: 'Chat null' } }
   ]
   const dispatches: FakeDispatchRecord[] = [
+    { dispatchId: 'd-absent', taskId: 'task-absent', runId: 'r-spec', terminal: 't-absent', state: 'running' },
     { dispatchId: 'd-omitted', taskId: 'task-omitted', runId: 'r-spec', terminal: 't-omitted', state: 'running' },
     { dispatchId: 'd-null', taskId: 'task-null', runId: 'r-spec', terminal: 't-null', state: 'running' },
     { dispatchId: 'd-num', taskId: 'task-num', runId: 'r-spec', terminal: 't-num', state: 'running' },
@@ -3726,9 +3726,11 @@ test('caches task-list rows with missing or non-string spec as unresolved withou
     run: async (argv, childEnv) => { pythonCommands.push(argv[2]); return fakeRun(argv, childEnv) }
   })
   try {
+    // Attempt 1 at t=1_000_000
     const state = await fixture.worker.request('state')
-    assert.deepEqual(state.agents.map((row) => row.isWorker), [true, true, true, true, true])
-    assert.deepEqual(state.agents.map((row) => row.odd), [null, null, null, null, null])
+    assert.deepEqual(state.agents.map((row) => row.isWorker), [true, true, true, true, true, true])
+    assert.deepEqual(state.agents.map((row) => row.odd), [null, null, null, null, null, null])
+    assert.equal(calls.filter((argv) => argv[1] === 'task-list').length, 1)
 
     pythonCommands.length = 0
     for (const row of agents) {
@@ -3739,8 +3741,37 @@ test('caches task-list rows with missing or non-string spec as unresolved withou
     }
     assert.deepEqual(pythonCommands, [])
 
+    // Within 30s backoff: no task-list retry.
     calls.length = 0
-    now += 120_000
+    now += 15_000
+    await fixture.tick()
+    assert.deepEqual(calls, [workerListArgv])
+
+    // Attempt 2 at +30s: still unresolved, still fails closed.
+    calls.length = 0
+    now += 15_000
+    await fixture.tick()
+    assert.equal(calls.filter((argv) => argv[1] === 'task-list').length, 1)
+    assert.equal(calls.filter((argv) => argv[1] === 'worker-show').length, 0)
+
+    // Within 60s backoff after attempt 2: no task-list retry.
+    calls.length = 0
+    now += 30_000
+    await fixture.tick()
+    assert.deepEqual(calls, [workerListArgv])
+
+    // Attempt 3 at +60s: still unresolved -> reaches max 3 attempts.
+    calls.length = 0
+    now += 30_000
+    await fixture.tick()
+    assert.equal(calls.filter((argv) => argv[1] === 'task-list').length, 1)
+
+    const stillWorker = await fixture.worker.request('state')
+    assert.deepEqual(stillWorker.agents.map((row) => row.isWorker), [true, true, true, true, true, true])
+
+    // Never retries task-list after the third attempt.
+    calls.length = 0
+    now += 600_000
     await fixture.tick()
     assert.deepEqual(calls, [workerListArgv])
   } finally {
@@ -4122,5 +4153,810 @@ test('keeps reused terminals hidden in both dispatch orders', async () => {
     assert.deepEqual(pythonCommands, [])
   } finally {
     await fixture.worker.deactivate()
+  }
+})
+
+test('flips a missing or non-string-spec task to a main session after backoff without restarting the worker', async (t) => {
+  let now = 2_000_000
+  t.mock.method(Date, 'now', () => now)
+
+  const agents: (Agent & { stateStartedAt: number })[] = [
+    { terminalId: 'term-absent', title: 'Absent main', agent: 'claude', sessionId: 'sid-absent', state: 'waiting', stateStartedAt: 0 },
+    { terminalId: 'term-null-spec', title: 'Null spec main', agent: 'codex', sessionId: 'sid-null-spec', state: 'waiting', stateStartedAt: 0 }
+  ]
+  const dispatches: FakeDispatchRecord[] = [
+    { dispatchId: 'd-absent', taskId: 'task-absent', runId: 'r-recover', terminal: 'term-absent', state: 'running' },
+    { dispatchId: 'd-null-spec', taskId: 'task-null-spec', runId: 'r-recover', terminal: 'term-null-spec', state: 'running' }
+  ]
+  let tasks: FakeTaskRecord[] = [
+    { id: 'task-null-spec', runId: 'r-recover', task_title: 'Null spec main', spec: null }
+  ]
+  const calls: string[][] = []
+  const fixture = await controlsFixture(() => agents, {
+    runExecutable: createDispatchClassifierCli(() => dispatches, () => tasks, calls)
+  })
+  try {
+    const initial = await fixture.worker.request('state')
+    assert.deepEqual(initial.agents.map((row) => row.isWorker), [true, true])
+
+    tasks = [
+      { id: 'task-absent', runId: 'r-recover', task_title: 'Absent main', spec: '# odd-flow: main\nMain 1' },
+      { id: 'task-null-spec', runId: 'r-recover', task_title: 'Null spec main', spec: '# odd-flow: main\nMain 2' }
+    ]
+
+    // Within 30s backoff they stay classified as workers.
+    now += 15_000
+    const beforeBackoff = await fixture.worker.request('state')
+    assert.deepEqual(beforeBackoff.agents.map((row) => row.isWorker), [true, true])
+
+    // After 30s backoff task-list refreshes and flips both rows to sessions.
+    now += 15_000
+    const recovered = await fixture.worker.request('state')
+    assert.deepEqual(recovered.agents.map((row) => row.isWorker), [undefined, undefined])
+    assert.deepEqual(recovered.agents.map((row) => row.odd), [show, show])
+    assert.ok((await fixture.worker.request('clear', { agent: 'claude', sessionId: 'sid-absent' })).state)
+    assert.ok((await fixture.worker.request('clear', { agent: 'codex', sessionId: 'sid-null-spec' })).state)
+
+    // Once resolved, later refreshes do not re-query task-list for those tasks.
+    calls.length = 0
+    now += 120_000
+    await fixture.tick()
+    assert.deepEqual(calls, [workerListArgv])
+  } finally {
+    await fixture.worker.deactivate()
+  }
+})
+
+test('refreshes an older cached active run beyond the cap until settled, then stops refreshing it', async (t) => {
+  const root = await temp(t)
+  const ownedDoc = await scriptAt(join(root, 'odd/tasks/owned.md'))
+  await writeFile(ownedDoc, '# Owned\n\nBranch: `feature/dashboard`\n\n## Tasks\n| ID | Work | Status |\n| --- | --- | --- |\n| T1 | Old work | done |\n')
+  const branchDoc = await scriptAt(join(root, 'odd/tasks/branch.md'))
+  await writeFile(branchDoc, '# Branch\n\nBranch: `feature/dashboard`\n\n## Tasks\n| ID | Work | Status |\n| --- | --- | --- |\n| T1 | Branch work | pending |\n')
+
+  const nowMs = Date.now()
+  const oldTime = new Date(nowMs - 13 * 60 * 60 * 1000).toISOString()
+  const recentBase = nowMs - 2 * 60 * 60 * 1000
+  const runs = Array.from({ length: 10 }, (_, index) => ({
+    id: `run_${index}`,
+    objective: `Run ${index}`,
+    coordinator_handle: 'codex',
+    created_at: index === 0 ? oldTime : new Date(recentBase + index * 60_000).toISOString()
+  }))
+
+  let includeExtraRuns = false
+  let olderSettled = false
+  const calls: string[][] = []
+  const worker = await fixture({ profileScript: currentScript }, [agent('codex')], {
+    runExecutable: async (executable, argv) => {
+      calls.push([...argv])
+      if (executable === 'git') return { stdout: 'feature/dashboard\n', stderr: '' }
+      if (argv[1] === 'worker-list' && !argv.includes('--run')) return cliOk({ workers: [] })
+      if (argv[1] === 'run-list') {
+        const extra = includeExtraRuns
+          ? [
+              { id: 'run_10', objective: 'New 10', coordinator_handle: 'codex', created_at: new Date(recentBase + 20 * 60_000).toISOString() },
+              { id: 'run_11', objective: 'New 11', coordinator_handle: 'codex', created_at: new Date(recentBase + 21 * 60_000).toISOString() }
+            ]
+          : []
+        return cliOk({ runs: [...extra, ...runs], nextCursor: null })
+      }
+      const run = argv[argv.indexOf('--run') + 1]
+      if (argv[1] === 'task-list') {
+        const isOld = run === 'run_0'
+        return cliOk({
+          runId: run,
+          tasks: [{
+            id: `task_${run}`, parent_id: null, created_by_terminal_handle: 'codex',
+            task_title: `Task ${run}`, display_name: `Task ${run}`,
+            spec: isOld ? 'Spec: odd/tasks/owned.md' : taskSpecMarker,
+            status: 'completed', created_at: oldTime, completed_at: oldTime, run_id: run, result: null
+          }]
+        })
+      }
+      const oldActive = run === 'run_0' && !olderSettled
+      return cliOk({
+        workers: [{
+          dispatchId: `ctx_${run}`, taskId: `task_${run}`,
+          state: oldActive ? 'running' : 'succeeded',
+          liveness: 'unverifiable',
+          terminal: `t_${run}`, terminalState: 'retained', workspace: `ws::${root}`, host: 'local',
+          attention: [oldActive ? 'input' : 'unverifiable']
+        }],
+        scope: { run, source: 'flag' }
+      })
+    }
+  }, {
+    'agents.list': { agents: [agent('codex')] },
+    'workspace.readContext': { workspaceId: 'focus', branch: 'feature/dashboard', displayName: 'Dashboard', terminals: [{ id: 'codex' }] },
+    'workspace.list': {
+      workspaces: [{ id: 'focus', kind: 'worktree', name: 'Dashboard', path: root, branch: 'feature/dashboard', hostId: 'local' }],
+      truncated: false
+    }
+  })
+  try {
+    const first = await worker.request('state')
+    assert.deepEqual(first.dashboards?.codex.attention.map(({ label }) => label), ['Task run_0'])
+    assert.equal(first.dashboards?.codex.feature?.path, 'odd/tasks/owned.md')
+
+    // Push run_0 past the 10-run cap and settle its dispatch.
+    includeExtraRuns = true
+    olderSettled = true
+    calls.length = 0
+    const second = await worker.request('state')
+    assert.deepEqual(second.dashboards?.codex.attention, [])
+    assert.equal(second.dashboards?.codex.feature?.path, 'odd/tasks/branch.md')
+    assert.ok(calls.some((argv) => argv[1] === 'task-list' && argv.includes('run_0')))
+
+    // Once settled, run_0 stays capped and is not refreshed again.
+    calls.length = 0
+    const third = await worker.request('state')
+    assert.deepEqual(third.dashboards?.codex.attention, [])
+    assert.equal(calls.some((argv) => argv.includes('run_0')), false)
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('cold-loads an older active run beyond the cap when known from the global worker-list', async (t) => {
+  const root = await temp(t)
+  const started = new Date().toISOString()
+  const runs = Array.from({ length: 12 }, (_, index) => ({
+    id: `run_${index}`,
+    objective: `Run ${index}`,
+    coordinator_handle: 'codex',
+    created_at: new Date(Date.parse(started) + index * 60_000).toISOString()
+  }))
+  const olderWorker: Agent & { stateStartedAt: number } = {
+    terminalId: 't_old',
+    title: 'Older worker',
+    agent: 'claude',
+    sessionId: 'sid-old',
+    state: 'waiting',
+    stateStartedAt: Date.parse(started)
+  }
+  const calls: string[][] = []
+  const worker = await fixture({ profileScript: currentScript }, [agent('codex'), olderWorker], {
+    runExecutable: async (executable, argv) => {
+      calls.push([...argv])
+      if (executable === 'git') return { stdout: 'feature/dashboard\n', stderr: '' }
+      if (argv[1] === 'worker-list' && !argv.includes('--run')) {
+        return cliOk({
+          workers: [{
+            dispatchId: 'ctx_old',
+            taskId: 'task_old',
+            terminal: 't_old',
+            state: 'running',
+            agent: 'claude/sonnet',
+            attention: ['input']
+          }],
+          nextCursor: null
+        })
+      }
+      if (argv[1] === 'worker-show') {
+        return cliOk({ dispatchId: 'ctx_old', taskId: 'task_old', runId: 'run_0' })
+      }
+      if (argv[1] === 'run-list') {
+        return cliOk({ runs, nextCursor: null })
+      }
+      const run = argv[argv.indexOf('--run') + 1]
+      if (argv[1] === 'task-list') {
+        return cliOk({
+          runId: run,
+          tasks: run === 'run_0'
+            ? [{
+                id: 'task_old', parent_id: null, created_by_terminal_handle: 'codex',
+                task_title: 'Older active task', display_name: 'Older active task', spec: '# Role: write\nDo work',
+                status: 'dispatched', created_at: started, completed_at: null, run_id: 'run_0', result: null
+              }]
+            : [{
+                id: `task_${run}`, parent_id: null, created_by_terminal_handle: 'codex',
+                task_title: `Task ${run}`, display_name: `Task ${run}`, spec: taskSpecMarker,
+                status: 'completed', created_at: started, completed_at: started, run_id: run, result: null
+              }]
+        })
+      }
+      return cliOk({
+        workers: run === 'run_0'
+          ? [{
+              dispatchId: 'ctx_old', taskId: 'task_old', state: 'running', liveness: 'unverifiable',
+              terminal: 't_old', terminalState: 'retained', workspace: `ws::${root}`, host: 'local',
+              agent: 'claude/sonnet', attention: ['input']
+            }]
+          : [],
+        scope: { run, source: 'flag' }
+      })
+    }
+  }, {
+    'agents.list': { agents: [agent('codex'), olderWorker] },
+    'workspace.readContext': { workspaceId: 'focus', branch: 'feature/dashboard', displayName: 'Dashboard', terminals: [{ id: 'codex' }] },
+    'workspace.list': {
+      workspaces: [{ id: 'focus', kind: 'worktree', name: 'Dashboard', path: root, branch: 'feature/dashboard', hostId: 'local' }],
+      truncated: false
+    }
+  })
+  try {
+    const state = await worker.request('state')
+    assert.deepEqual(state.dashboards?.codex.errors, {})
+    assert.deepEqual(state.dashboards?.codex.attention.map(({ label }) => label), ['Older active task — claude/sonnet'])
+    // Older settled run beyond the cap (run_1) is not refreshed.
+    assert.equal(calls.some((argv) => argv.includes('run_1')), false)
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('alerts once and updates status for an escalated structured chat worker, and shows input attention without alerting', async () => {
+  let attention: string[] = []
+  const dispatches = (): FakeDispatchRecord[] => [{
+    dispatchId: 'd-chat',
+    taskId: 't-chat',
+    runId: 'r-chat',
+    terminal: 'structworker_chat1',
+    state: 'running',
+    agent: 'claude/sonnet',
+    attention
+  }]
+  const tasks: FakeTaskRecord[] = [{
+    id: 't-chat',
+    runId: 'r-chat',
+    task_title: 'Audit chat alerts',
+    spec: '# Role: write\nInspect alerts'
+  }]
+  const fixture = await controlsFixture(() => [agent('codex')], {
+    capabilities: notificationCapabilities,
+    runExecutable: createDispatchClassifierCli(dispatches, () => tasks, [])
+  })
+  try {
+    await fixture.tick()
+    assert.equal(fixture.status()?.text, 'odd: test · organic')
+    assert.equal(fixture.worker.host.callsOf('notifications.show').length, 0)
+
+    attention = ['input']
+    await fixture.tick()
+    assert.equal(fixture.status()?.text, 'odd: ⚠ needs you')
+    assert.equal(fixture.status()?.tooltip, 'Audit chat alerts — claude/sonnet')
+    assert.equal(fixture.worker.host.callsOf('notifications.show').length, 0)
+
+    attention = ['escalation']
+    await fixture.tick()
+    assert.equal(fixture.status()?.text, 'odd: ⚠ needs you')
+    assert.equal(fixture.status()?.tooltip, 'Audit chat alerts — claude/sonnet')
+    assert.deepEqual(fixture.worker.host.callsOf('notifications.show'), [
+      { title: 'Worker needs you', body: 'Audit chat alerts — claude/sonnet, escalated' }
+    ])
+
+    await fixture.tick()
+    assert.equal(fixture.worker.host.callsOf('notifications.show').length, 1)
+
+    attention = []
+    await fixture.tick()
+    assert.equal(fixture.status()?.text, 'odd: test · organic')
+
+    attention = ['escalation']
+    await fixture.tick()
+    assert.equal(fixture.worker.host.callsOf('notifications.show').length, 2)
+  } finally {
+    await fixture.worker.deactivate()
+  }
+})
+
+test('alerts for an escalated off-focus terminal worker with its resolved title and falls back to Worker when unresolved', async () => {
+  let childAttention: string[] = []
+  let noTaskAttention: string[] = []
+  const dispatches = (): FakeDispatchRecord[] => [
+    {
+      dispatchId: 'd-child',
+      taskId: 't-child',
+      runId: 'r-child',
+      terminal: 'term-child-worktree',
+      state: 'running',
+      agent: 'codex/gpt',
+      attention: childAttention
+    },
+    {
+      dispatchId: 'd-notask',
+      taskId: null,
+      terminal: 'term-other-worktree',
+      state: 'running',
+      agent: 'claude/haiku',
+      attention: noTaskAttention
+    }
+  ]
+  const tasks: FakeTaskRecord[] = [{
+    id: 't-child',
+    runId: 'r-child',
+    task_title: 'Child worktree fix',
+    spec: '# Role: write\nFix'
+  }]
+  const fixture = await controlsFixture(() => [agent('codex')], {
+    capabilities: notificationCapabilities,
+    runExecutable: createDispatchClassifierCli(dispatches, () => tasks, [])
+  })
+  try {
+    await fixture.tick()
+    assert.equal(fixture.status()?.text, 'odd: test · organic')
+    assert.equal(fixture.worker.host.callsOf('notifications.show').length, 0)
+
+    childAttention = ['escalation']
+    noTaskAttention = ['escalation']
+    await fixture.tick()
+    await nextTurn()
+    assert.equal(fixture.status()?.text, 'odd: ⚠ needs you')
+    assert.equal(fixture.status()?.tooltip, 'Child worktree fix — codex/gpt\nWorker — claude/haiku')
+    assert.deepEqual(fixture.worker.host.callsOf('notifications.show'), [
+      { title: 'Worker needs you', body: 'Child worktree fix — codex/gpt, escalated' },
+      { title: 'Worker needs you', body: 'Worker — claude/haiku, escalated' }
+    ])
+
+    await fixture.tick()
+    await nextTurn()
+    assert.equal(fixture.worker.host.callsOf('notifications.show').length, 2)
+
+    childAttention = []
+    await fixture.tick()
+    childAttention = ['escalation']
+    await fixture.tick()
+    await nextTurn()
+    assert.equal(fixture.worker.host.callsOf('notifications.show').length, 3)
+  } finally {
+    await fixture.worker.deactivate()
+  }
+})
+
+test('alerts for an escalated chat worker with no coordinator in focus while keeping the status bar hidden', async () => {
+  let attention: string[] = []
+  const dispatches = (): FakeDispatchRecord[] => [{
+    dispatchId: 'd-alone',
+    taskId: 't-alone',
+    runId: 'r-alone',
+    terminal: 'structworker_alone',
+    state: 'running',
+    agent: 'claude/sonnet',
+    attention
+  }]
+  const tasks: FakeTaskRecord[] = [{
+    id: 't-alone',
+    runId: 'r-alone',
+    task_title: 'Background chat work',
+    spec: '# Role: write\nWork'
+  }]
+  const fixture = await controlsFixture(() => [], {
+    capabilities: notificationCapabilities,
+    runExecutable: createDispatchClassifierCli(dispatches, () => tasks, [])
+  })
+  try {
+    await fixture.tick()
+    assert.equal(fixture.status()?.visible, false)
+    assert.equal(fixture.worker.host.callsOf('notifications.show').length, 0)
+
+    attention = ['escalation']
+    await fixture.tick()
+    assert.equal(fixture.status()?.visible, false)
+    assert.deepEqual(fixture.worker.host.callsOf('notifications.show'), [
+      { title: 'Worker needs you', body: 'Background chat work — claude/sonnet, escalated' }
+    ])
+
+    await fixture.tick()
+    assert.equal(fixture.status()?.visible, false)
+    assert.equal(fixture.worker.host.callsOf('notifications.show').length, 1)
+  } finally {
+    await fixture.worker.deactivate()
+  }
+})
+
+test('skips an active # odd-flow: main chat dispatch with escalation from worker alerts and status', async () => {
+  let attention: string[] = []
+  const dispatches = (): FakeDispatchRecord[] => [
+    {
+      dispatchId: 'd-main-chat',
+      taskId: 't-main-chat',
+      runId: 'r-main-chat',
+      terminal: 'structworker_main',
+      state: 'running',
+      agent: 'claude/opus',
+      attention
+    },
+    {
+      dispatchId: 'd-main-null',
+      taskId: 't-main-null',
+      runId: 'r-main-chat',
+      terminal: null,
+      state: 'running',
+      agent: 'codex/gpt',
+      attention
+    }
+  ]
+  const tasks: FakeTaskRecord[] = [
+    {
+      id: 't-main-chat',
+      runId: 'r-main-chat',
+      task_title: 'Main chat coordinator',
+      spec: '# odd-flow: main\nCoordinate'
+    },
+    {
+      id: 't-main-null',
+      runId: 'r-main-chat',
+      task_title: 'Null terminal main',
+      spec: '# odd-flow: main\nCoordinate'
+    }
+  ]
+  const fixture = await controlsFixture(() => [agent('codex')], {
+    capabilities: notificationCapabilities,
+    runExecutable: createDispatchClassifierCli(dispatches, () => tasks, [])
+  })
+  try {
+    await fixture.tick()
+    attention = ['escalation']
+    await fixture.tick()
+    assert.equal(fixture.status()?.text, 'odd: test · organic')
+    assert.equal(fixture.worker.host.callsOf('notifications.show').length, 0)
+  } finally {
+    await fixture.worker.deactivate()
+  }
+})
+
+test('gives a dispatched chat coordinator a dashboard with its workers, cited feature doc, and no self-dispatch', async (t) => {
+  const root = await temp(t)
+  const doc = await scriptAt(join(root, 'odd/tasks/chat-coord.md'))
+  await writeFile(doc, '# Chat coordinator\n\nBranch: `other-branch`\n\n## Tasks\n| ID | Work | Status |\n| --- | --- | --- |\n| 1 | Ship feature | in_progress |\n')
+  const started = '2026-12-10T10:00:00Z'
+  const startedAt = Date.parse(started)
+  const chatCoordinator: Agent & { stateStartedAt: number } = {
+    terminalId: null,
+    title: null,
+    agent: 'claude',
+    sessionId: 'chat-coord-sid',
+    state: 'working',
+    stateStartedAt: startedAt,
+    task: { title: 'odd-flow: main' }
+  }
+  const worker = await fixture({ profileScript: currentScript }, [chatCoordinator], {
+    runExecutable: async (executable, argv) => {
+      if (executable === 'git') return { stdout: 'main\n', stderr: '' }
+      if (argv[1] === 'worker-list' && !argv.includes('--run')) {
+        return cliOk({
+          workers: [
+            {
+              dispatchId: 'd-self',
+              taskId: 't-self',
+              state: 'running',
+              terminal: 'structworker_main',
+              agent: 'claude/opus',
+              workspace: `ws::${root}`,
+              attention: ['input']
+            },
+            {
+              dispatchId: 'd-worker',
+              taskId: 't-worker',
+              state: 'running',
+              terminal: 'structworker_worker',
+              agent: 'codex/gpt',
+              workspace: `ws::${root}`,
+              attention: ['escalation']
+            }
+          ]
+        })
+      }
+      if (argv[1] === 'worker-show') {
+        const dispatchId = argv[argv.indexOf('--dispatch') + 1]
+        return cliOk({ dispatchId, taskId: dispatchId === 'd-self' ? 't-self' : 't-worker', runId: 'r-parent' })
+      }
+      if (argv[1] === 'run-list') {
+        return cliOk({ runs: [{ id: 'r-parent', objective: 'Parent', coordinator_handle: null, created_at: started }] })
+      }
+      const run = argv[argv.indexOf('--run') + 1]
+      if (argv[1] === 'task-list') {
+        assert.equal(run, 'r-parent')
+        return cliOk({
+          runId: 'r-parent',
+          tasks: [
+            {
+              id: 't-self',
+              task_title: 'odd-flow: main',
+              status: 'dispatched',
+              created_at: started,
+              completed_at: null,
+              created_by_terminal_handle: 'term-parent',
+              run_id: 'r-parent',
+              result: null,
+              spec: '# odd-flow: main\nCoordinate work'
+            },
+            {
+              id: 't-worker',
+              task_title: 'Implement chat dashboard',
+              status: 'dispatched',
+              created_at: started,
+              completed_at: null,
+              created_by_terminal_handle: 'structworker_main',
+              run_id: 'r-parent',
+              result: null,
+              spec: 'Spec: odd/tasks/chat-coord.md\nImplement'
+            }
+          ]
+        })
+      }
+      return cliOk({
+        scope: { run, source: 'flag' },
+        workers: [
+          {
+            dispatchId: 'd-self',
+            taskId: 't-self',
+            state: 'running',
+            terminal: 'structworker_main',
+            agent: 'claude/opus',
+            workspace: `ws::${root}`,
+            attention: ['input']
+          },
+          {
+            dispatchId: 'd-worker',
+            taskId: 't-worker',
+            state: 'running',
+            terminal: 'structworker_worker',
+            agent: 'codex/gpt',
+            workspace: `ws::${root}`,
+            attention: ['escalation']
+          }
+        ]
+      })
+    }
+  }, {
+    'agents.list': { agents: [chatCoordinator] },
+    'workspace.readContext': { workspaceId: 'focus', branch: 'main', displayName: 'Main', terminals: [] },
+    'workspace.list': {
+      workspaces: [{ id: 'focus', kind: 'worktree', name: 'Main', path: root, branch: 'main', hostId: 'local' }],
+      truncated: false
+    }
+  })
+  try {
+    const state = await worker.request('state')
+    const dashboard = state.dashboards?.['chat:claude:chat-coord-sid'] as (Record<string, unknown> | undefined)
+    assert.ok(dashboard, 'chat coordinator should have a dashboard under chat:claude:chat-coord-sid')
+    assert.equal(dashboard.key, 'chat:claude:chat-coord-sid')
+    assert.deepEqual(dashboard.attention, [
+      { label: 'Implement chat dashboard — codex/gpt', since: startedAt }
+    ])
+    assert.equal((dashboard.feature as { path?: string } | null)?.path, 'odd/tasks/chat-coord.md')
+    assert.deepEqual(dashboard.errors, {})
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('leaves a dispatched chat coordinator unresolved with no worker rows and the note when two same-title main dispatches match', async (t) => {
+  const root = await temp(t)
+  const doc = await scriptAt(join(root, 'odd/tasks/branch.md'))
+  await writeFile(doc, '# Branch doc\n\nBranch: `main`\n\n## Tasks\n| ID | Work | Status |\n| --- | --- | --- |\n| 1 | Work | pending |\n')
+  const started = '2026-12-10T10:00:00Z'
+  const chatCoordinator: Agent & { stateStartedAt: number } = {
+    terminalId: null,
+    title: null,
+    agent: 'claude',
+    sessionId: 'chat-ambig-sid',
+    state: 'working',
+    stateStartedAt: Date.parse(started),
+    task: { title: 'odd-flow: main' }
+  }
+  const worker = await fixture({ profileScript: currentScript }, [chatCoordinator], {
+    runExecutable: async (executable, argv) => {
+      if (executable === 'git') return { stdout: 'main\n', stderr: '' }
+      if (argv[1] === 'worker-list' && !argv.includes('--run')) {
+        return cliOk({
+          workers: [
+            {
+              dispatchId: 'd-one',
+              taskId: 't-one',
+              state: 'running',
+              terminal: 'structworker_one',
+              agent: 'claude/opus',
+              workspace: `ws::${root}`
+            },
+            {
+              dispatchId: 'd-two',
+              taskId: 't-two',
+              state: 'running',
+              terminal: 'structworker_two',
+              agent: 'claude/opus',
+              workspace: `ws::${root}`
+            }
+          ]
+        })
+      }
+      if (argv[1] === 'worker-show') {
+        const dispatchId = argv[argv.indexOf('--dispatch') + 1]
+        return cliOk({ dispatchId, taskId: dispatchId === 'd-one' ? 't-one' : 't-two', runId: 'r-ambig' })
+      }
+      if (argv[1] === 'run-list') {
+        return cliOk({ runs: [{ id: 'r-ambig', objective: 'Ambig', coordinator_handle: null, created_at: started }] })
+      }
+      if (argv[1] === 'task-list') {
+        return cliOk({
+          runId: 'r-ambig',
+          tasks: [
+            {
+              id: 't-one',
+              task_title: 'odd-flow: main',
+              status: 'dispatched',
+              created_at: started,
+              completed_at: null,
+              created_by_terminal_handle: null,
+              run_id: 'r-ambig',
+              result: null,
+              spec: '# odd-flow: main\nFirst'
+            },
+            {
+              id: 't-two',
+              task_title: 'odd-flow: main',
+              status: 'dispatched',
+              created_at: started,
+              completed_at: null,
+              created_by_terminal_handle: null,
+              run_id: 'r-ambig',
+              result: null,
+              spec: '# odd-flow: main\nSecond'
+            }
+          ]
+        })
+      }
+      return cliOk({ workers: [], scope: { run: 'r-ambig', source: 'flag' } })
+    }
+  }, {
+    'agents.list': { agents: [chatCoordinator] },
+    'workspace.readContext': { workspaceId: 'focus', branch: 'main', displayName: 'Main', terminals: [] },
+    'workspace.list': {
+      workspaces: [{ id: 'focus', kind: 'worktree', name: 'Main', path: root, branch: 'main', hostId: 'local' }],
+      truncated: false
+    }
+  })
+  try {
+    const state = await worker.request('state')
+    const dashboard = state.dashboards?.['chat:claude:chat-ambig-sid'] as (Record<string, unknown> | undefined)
+    assert.ok(dashboard, 'ambiguous chat coordinator should still get a fallback dashboard')
+    assert.equal(dashboard.key, 'chat:claude:chat-ambig-sid')
+    assert.deepEqual(dashboard.attention, [])
+    assert.equal((dashboard.feature as { path?: string } | null)?.path, 'odd/tasks/branch.md')
+    assert.deepEqual(dashboard.errors, {
+      workers: 'Orca does not record which runs this chat session owns, so Needs you lists only this session; workers that need you still raise desktop alerts.'
+    })
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('gives a blocked top-level chat coordinator a dashboard with its blocked state, branch feature doc, and the note', async (t) => {
+  const root = await temp(t)
+  const doc = await scriptAt(join(root, 'odd/tasks/top-level.md'))
+  await writeFile(doc, '# Top-level doc\n\nBranch: `main`\n\n## Tasks\n| ID | Work | Status |\n| --- | --- | --- |\n| 1 | Work | in_progress |\n')
+  const blockedAt = Date.parse('2026-12-10T10:05:00Z')
+  const topChat: Agent & { stateStartedAt: number } = {
+    terminalId: null,
+    title: 'Top-level chat',
+    agent: 'claude',
+    sessionId: 'chat-top-sid',
+    state: 'blocked',
+    stateStartedAt: blockedAt
+  }
+  const worker = await fixture({ profileScript: currentScript }, [topChat], {
+    runExecutable: async (executable, argv) => {
+      if (executable === 'git') return { stdout: 'main\n', stderr: '' }
+      if (argv[1] === 'run-list') return cliOk({ runs: [] })
+      return dispatches()
+    }
+  }, {
+    'agents.list': { agents: [topChat] },
+    'workspace.readContext': { workspaceId: 'focus', branch: 'main', displayName: 'Main', terminals: [] },
+    'workspace.list': {
+      workspaces: [{ id: 'focus', kind: 'worktree', name: 'Main', path: root, branch: 'main', hostId: 'local' }],
+      truncated: false
+    }
+  })
+  try {
+    const state = await worker.request('state')
+    const dashboard = state.dashboards?.['chat:claude:chat-top-sid'] as (Record<string, unknown> | undefined)
+    assert.ok(dashboard, 'top-level chat coordinator should have a dashboard')
+    assert.equal(dashboard.key, 'chat:claude:chat-top-sid')
+    assert.deepEqual(dashboard.attention, [{ label: 'This session is blocked', since: blockedAt }])
+    assert.equal((dashboard.feature as { path?: string } | null)?.path, 'odd/tasks/top-level.md')
+    assert.deepEqual(dashboard.errors, {
+      workers: 'Orca does not record which runs this chat session owns, so Needs you lists only this session; workers that need you still raise desktop alerts.'
+    })
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('focusTerminal switches only to a listed waiting or blocked worker terminal and re-checks freshly', async () => {
+  const cliCalls: (readonly string[])[] = []
+  let workerState: Agent['state'] = 'waiting'
+  let listWorkers = true
+  let workerCheckFails = false
+  let switchError = false
+
+  const worker = await fixture({ profileScript: currentScript }, [], {
+    runExecutable: async (executable, argv, cliEnv, _signal, timeout) => {
+      assert.equal(executable, fakeOrca)
+      cliCalls.push([...argv])
+      if (argv[0] === 'orchestration' && argv[1] === 'worker-list') {
+        if (workerCheckFails) throw new Error('worker-list offline')
+        return cliOk({
+          workers: [
+            { dispatchId: 'd-worker', taskId: 't-worker', terminal: 'term-worker', state: 'running' },
+            { dispatchId: 'd-main', taskId: 't-main', terminal: 'term-coord', state: 'running' }
+          ]
+        })
+      }
+      if (argv[0] === 'orchestration' && argv[1] === 'worker-show') {
+        const dispatchId = argv[argv.indexOf('--dispatch') + 1]
+        return cliOk({ dispatchId, taskId: dispatchId === 'd-main' ? 't-main' : 't-worker', runId: 'r-focus' })
+      }
+      if (argv[0] === 'orchestration' && argv[1] === 'task-list') {
+        return cliOk({
+          runId: 'r-focus',
+          tasks: [
+            {
+              id: 't-main', task_title: 'Main', status: 'dispatched', created_at: '2026-12-10T10:00:00Z',
+              completed_at: null, created_by_terminal_handle: null, run_id: 'r-focus', result: null,
+              spec: '# odd-flow: main\nCoord'
+            },
+            {
+              id: 't-worker', task_title: 'Worker', status: 'dispatched', created_at: '2026-12-10T10:00:00Z',
+              completed_at: null, created_by_terminal_handle: 'term-coord', run_id: 'r-focus', result: null,
+              spec: '# Role: write\nWork'
+            }
+          ]
+        })
+      }
+      if (argv[0] === 'terminal' && argv[1] === 'switch') {
+        assert.deepEqual(cliEnv, { ODD_FLOW_HOME: '/keep' })
+        assert.equal(timeout, 5000)
+        if (switchError) return { stdout: JSON.stringify({ ok: false, error: { message: 'Terminal vanished' } }), stderr: '' }
+        return cliOk({ switched: true })
+      }
+      return cliOk({ runs: [] })
+    }
+  }, {
+    'agents.list': () => ({
+      agents: [
+        { ...agent('claude', 'coord-sid'), terminalId: 'term-coord', state: 'blocked' },
+        ...(listWorkers ? [{ ...agent('codex', 'worker-sid'), terminalId: 'term-worker', state: workerState }] : [])
+      ]
+    })
+  })
+
+  const requestFocus = (terminalId: string) =>
+    (worker.request as (name: string, input: unknown) => Promise<{ error?: string }>)('focusTerminal', { terminalId })
+
+  try {
+    assert.deepEqual(await requestFocus('term-worker'), {})
+    assert.deepEqual(
+      cliCalls.filter((argv) => argv[0] === 'terminal'),
+      [['terminal', 'switch', '--terminal', 'term-worker', '--json']]
+    )
+
+    switchError = true
+    assert.deepEqual(await requestFocus('term-worker'), { error: 'Could not switch terminal: Terminal vanished' })
+    switchError = false
+
+    cliCalls.length = 0
+    for (const [label, setup, id] of [
+      ['unlisted terminal', () => { listWorkers = false }, 'term-worker'],
+      ['working worker', () => { listWorkers = true; workerState = 'working' }, 'term-worker'],
+      ['coordinator terminal', () => { workerState = 'blocked' }, 'term-coord'],
+      ['leading dash id', () => {}, '-help'],
+      ['unavailable worker check', () => { workerCheckFails = true }, 'term-worker']
+    ] as const) {
+      setup()
+      const res = await requestFocus(id)
+      assert.ok(res.error, `${label} should be rejected with an error`)
+      assert.deepEqual(
+        cliCalls.filter((argv) => argv[0] === 'terminal'),
+        [],
+        `${label} must not run terminal switch`
+      )
+    }
+
+    assert.equal(worker.logs.some((line) => line.includes('term-worker') || line.includes('term-coord')), false)
+  } finally {
+    await worker.deactivate()
   }
 })

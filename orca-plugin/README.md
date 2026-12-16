@@ -337,7 +337,13 @@ items across all sessions so blocked agents in other tabs remain visible.
 
 Each coordinator's dashboard starts with **Needs you** when the session is
 blocked or an active worker is waiting, blocked, has a pending question, or
-has escalated. If loading Orca runs, tasks, or workers fails for the shown
+has escalated. Clicking a **Needs you** item for a waiting or blocked terminal
+worker switches Orca to that worker's terminal with `orca terminal switch`.
+Before running the command, the plugin re-checks on every click against a
+strict allow-list: only a valid terminal ID currently reported in the focused
+workspace as a worker in `waiting` or `blocked` state is accepted, and an
+unavailable worker check refuses without switching. Chat workers and flag-only
+items stay non-clickable. If loading Orca runs, tasks, or workers fails for the shown
 session, **Needs you** shows an error line warning that attention items may be
 incomplete. An idle or turn-finished session instead shows **waiting for you** on its session
 card. The card also shows the effective profile, role routing, and mode, with
@@ -395,8 +401,17 @@ for a `# odd-flow: main` first non-empty line, matching `scripts/prompt-submit.p
 (case-sensitive, surrounding whitespace allowed, CRLF/LF and leading blank
 lines allowed, UTF-8 BOM rejected). Dispatched terminal and chat sessions whose
 spec starts with `# odd-flow: main` are treated as sessions—showing profile
-and mode controls, status bar state, and **ODD Flow: Toggle mode** (chat rows
-still omit dashboards when `terminalId` is null). Ordinary Orca workers and
+and mode controls, status bar state, **ODD Flow: Toggle mode**, and
+dashboards. When a dispatched chat coordinator resolves to a unique active
+`# odd-flow: main` chat dispatch in the focused workspace, its dashboard
+tracks workers created by that dispatch's `structworker_*` handle and its
+cited or branch-matched feature tasks (without listing its own dispatch under
+**Needs you**). Top-level chat coordinators (without a task) and chat
+coordinators whose dispatch join is unresolved or ambiguous show only their
+own blocked state under **Needs you**, branch-matched **Feature tasks**
+(skipping documents owned by other open coordinators), and a short note that
+Orca does not record which runs the chat session owns while workers that need
+you still raise desktop alerts. Ordinary Orca workers and
 role workers without `# odd-flow: main` stay hidden and immutable. Terminal
 dispatches require every dispatch on that terminal to start with
 `# odd-flow: main`, failing closed across all dispatches on that terminal for
@@ -416,9 +431,10 @@ chat stays hidden if its lookup fails, its dispatch is no longer active while
 Windows terminals for agents other than Codex, the panel
 reads `task.spec` directly and can still show a `# odd-flow: main` terminal
 session even though the odd-flow prompt hook sees only a pointer prompt and
-treats the session as a worker. Lookups are cached in memory (with permanent
-negatives never retried and transient errors retried up to a small cap with
-backoff). If the `worker-list` check fails, the panel shows the error and
+treats the session as a worker. Lookups are cached in memory (resolved
+classifications and permanent negative errors such as missing runs or
+dispatches are never retried, while missing or non-string-spec tasks and
+transient lookup errors are retried up to a small cap with backoff). If the `worker-list` check fails, the panel shows the error and
 leaves only the title lines; the worker blocks profile reads and binding
 changes rather than guessing.
 
@@ -432,15 +448,24 @@ sends a prompt, or launches an agent.
 
 In the focused workspace, ODD Flow sends a desktop notification when an active
 worker enters `waiting` or `blocked`, or when its dispatch reports
-`escalation`. Each wait episode alerts once; a worker that resumes and later
-needs attention can alert again. The first refresh records existing waits
-without notifying. If `notifications:show` is unavailable or denied, the
-panel still lists the workers under **Needs you**.
+`escalation`. Active local worker dispatches without a focused terminal row—such
+as structured chat workers (`structworker_*` or no terminal) and workers running
+in another workspace, including child worktrees—also send desktop notifications
+on `escalation` even when no coordinator row is in focus, and appear in the
+`odd: ⚠ needs you` status item when a coordinator is in focus. Dispatches
+classified as `# odd-flow: main` sessions are skipped, and titles come from the
+resolved task lookup with `Worker` as a fallback. Without a coordinator row in
+focus, the status item stays hidden. Each wait episode alerts once; a worker
+that resumes and later needs attention can alert again. The first refresh
+records existing waits without notifying. If `notifications:show` is unavailable
+or denied, the panel still lists the workers under **Needs you**.
 
 A dispatch that reports `input` sends no desktop notification unless the worker
 also meets one of the conditions above. A worker's question goes to its parent
 session first. When the parent session needs you, its own waiting state shows
-in Orca. The panel and status item still show the worker as needing attention.
+in Orca. When a coordinator is in focus, the status item still shows the worker
+as needing attention (for both focused and off-focus or chat workers), and the
+panel lists the coordinator's workers under **Needs you**.
 
 ## Status bar and mode shortcut
 
@@ -550,9 +575,13 @@ typechecking.
 
 The worker invokes Orca and Python directly with argument arrays, without
 a shell. The dispatch page cache, per-dispatch `runId` cache (`worker-show`),
-and permanent per-task classification cache (`task-list --full`) live in the
-worker process; concurrent lookups are deduplicated, and transient lookup
-failures use bounded backoff retries. A cold scan reads
+and per-task classification cache (`task-list --full`, permanent once resolved)
+live in the worker process; concurrent lookups are deduplicated, permanent
+negative lookup errors (`run_not_found`, `dispatch_not_found`, or a missing
+`runId`) are not retried, and transient lookup failures plus missing or
+non-string-spec tasks use bounded backoff retries. Older dashboard runs beyond
+the recent-run cap are also refreshed while cached as unsettled or when a
+resolved active dispatch points to them. A cold scan reads
 all pages; later scans start at the newest page and stop after processing a
 page with a known dispatch ID. Each page has up to five seconds, with a
 60-second cap per scan. Failed scans do not advance the cache; restarting

@@ -126,6 +126,7 @@ function makeHost(handlers: {
   use?: (input: unknown) => MutationResult | Promise<MutationResult>
   sessionMode?: (input: unknown) => MutationResult | Promise<MutationResult>
   clear?: (input: unknown) => MutationResult | Promise<MutationResult>
+  focusTerminal?: (input: unknown) => { error?: string } | Promise<{ error?: string }>
 }) {
   const listeners = new Map<string, Set<(payload: unknown) => unknown>>()
   const posted = new Set<(state: State) => void>()
@@ -142,6 +143,7 @@ function makeHost(handlers: {
         if (name === 'use') return handlers.use!(input)
         if (name === 'sessionMode') return handlers.sessionMode!(input)
         if (name === 'clear') return handlers.clear!(input)
+        if (name === 'focusTerminal') return handlers.focusTerminal!(input)
         throw new Error(`Unexpected request: ${name}`)
       }) as FrameHost['plugin']['request'],
       on: ((event: string, handler: (state: State) => void) => {
@@ -637,5 +639,42 @@ test('does not disable session controls during a background refresh when no muta
 
   releaseRefresh(twoSessionState())
   await handle.settled()
+  handle.dispose()
+})
+
+test('sends focusTerminal on clicking a terminal Needs you item and displays returned errors', async () => {
+  const calls: unknown[] = []
+  let reply: { error?: string } = {}
+  const state = baseState()
+  state.dashboards = {
+    one: {
+      key: 'one',
+      attention: [{ label: 'Worker wait', since: 1_000, terminalId: 'term-worker-1' } as never],
+      feature: null,
+      errors: {}
+    }
+  }
+  const root = new FakeElement()
+  const { host } = makeHost({
+    state: () => state,
+    focusTerminal: (input) => {
+      calls.push(input)
+      return reply
+    }
+  })
+  const handle = mountPanel(root as unknown as HTMLElement, host, { intervalMs: 0 })
+  await handle.settled()
+
+  root.dispatch('click', fakeTarget({ action: 'focusTerminal', terminal: 'term-worker-1' }))
+  await handle.settled()
+  assert.deepEqual(calls, [{ terminalId: 'term-worker-1' }])
+  assert.ok(!/error-text/.test(root.innerHTML), 'successful focusTerminal must not show an error')
+
+  reply = { error: 'Could not switch terminal: offline <x>' }
+  root.dispatch('click', fakeTarget({ action: 'focusTerminal', terminal: 'term-worker-1' }))
+  await handle.settled()
+  assert.deepEqual(calls, [{ terminalId: 'term-worker-1' }, { terminalId: 'term-worker-1' }])
+  assert.match(root.innerHTML, /class="error-text" data-tone="danger">Could not switch terminal: offline &lt;x&gt;</)
+
   handle.dispose()
 })
