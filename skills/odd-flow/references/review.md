@@ -10,7 +10,10 @@ Verification checks the request; review is an adversarial outside view of an alr
 
 ## Candidate
 
-Run formatters, then pin before launching: base commit, candidate commit and changed paths. Reviewers read `git diff <base>..<candidate>`, never the live worktree.
+Pin `base commit`, `candidate commit` and changed paths before launching; reviewers read `git diff <base>..<candidate>`, never the live worktree. Branch on the request type:
+
+- **Standalone read-only review** (review asked without authorizing changes; `odd-protocol.md` step 1 keeps it read-only): run no formatter or other mutating command; pin what exists (committed range, or for uncommitted changes a snapshot pinned without touching the worktree, index or branch, e.g. `surface.py pin`). Apply only steps 1-2 of [Reducing findings](#reducing-findings) and return the reduced findings to the person: skip correction and validation `verify` (steps 3-4), and in dual review skip correction rounds and re-checks ([Dual review](#dual-review) steps 1-3). Any fix needs the person's authorization first.
+- **Authorized implementation**: formatters run before the `verify` pin (in full delegation the writer runs them before returning, since the parent does not edit), and `review` reads that verified pin; never reformat after `verify`. When review runs without a prior `verify` (ordinary review requested on an authorized change), formatters run before pinning once.
 
 ## Lenses
 
@@ -38,7 +41,7 @@ Triggers: [When](#when). Give a one-line forecast as a notice, then launch: both
 
 Pin the change as in [Candidate](#candidate). Launch both reviewers concurrently via `scripts/spec.py` (`review`) with `Mode: dual`, the pinned candidate, criteria, and assigned ID prefix (`D1` for `review`, `D2` for `review-second`). Each covers all four lenses in one sweep and reports once without seeing the other's output.
 
-Merge the reports. Apply step 1 of [Reducing findings](#reducing-findings). A candidate-caused `BLOCKER` or `CRITICAL` is corroborated if both reviewers report the same defect at the same location. Corroborated findings skip `refute`. Send single-source blocking findings to one `refute` batch and apply step 2 of Reducing findings to that batch, including its outcome rules and its limit on parent-run `refute`. The dual steps below replace only steps 3 and 4 (correction and validation).
+Merge the reports. Apply step 1 of [Reducing findings](#reducing-findings). A candidate-caused `BLOCKER` or `CRITICAL` is corroborated if both reviewers report the same defect at the same location. Corroborated findings skip `refute`. Send single-source blocking findings to one `refute` batch and apply step 2 of Reducing findings to that batch, including its outcome rules and its limit on parent-run `refute`. The dual steps below replace only steps 3 and 4 (correction and validation). Skip steps 1-3 on a standalone read-only review ([Candidate](#candidate)).
 
 1. If a correction is needed, round 1 is the ordinary bounded correction, with the active mode's writer route and line bound. Then launch both reviewers as new workers in `Mode: re-check` with only the corrected finding rows and the correction diff. They return `verified | corroborated | regression` for each corrected ID and add no findings.
 2. A missing or `unavailable` re-check result escalates to the user. `corroborated` or `regression` allows one more bounded correction and scoped re-check. At most two correction rounds; escalate survivors to the user.
