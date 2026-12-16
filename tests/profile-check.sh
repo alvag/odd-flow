@@ -301,6 +301,30 @@ done
 ARGS="resolve advise --json"; out=$(chat_run ORCA_TERMINAL_HANDLE=structworker_abc ODD_PROFILE=plain); ec=$?
 expect "dispatched chat: unconfigured advise stays skipped" '"flags": [], "notice": "profile: plain (env ODD_PROFILE) | advise -> unset (skip)", "launch": null, "terminal_command": null, "orca_terminal": null, "split_command": null, "orca_chat": "chat_abc"' "$out" 0 $ec
 
+ARGS="resolve --help"; out=$(run CLAUDE_CODE_SESSION_ID=s1); ec=$?
+expect "resolve --help documents --terminal" "--terminal" "$out" 0 $ec
+
+ARGS="resolve write --terminal --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$DC" ORCA_STRUCTURED_SESSION=1 ORCA_AGENT_SESSION_ID=chat_abc); ec=$?
+expect "resolve --terminal rejects claude role" "role 'write' has no terminal launcher command (claude on $platform); only Codex on Windows uses one" "$out" 2 $ec
+
+ARGS="resolve advise --terminal --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$DC" ODD_PROFILE=plain); ec=$?
+expect "resolve --terminal rejects unconfigured advise" "role 'advise' has no terminal launcher command" "$out" 2 $ec
+
+ARGS="resolve advise --terminal --fallback --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_FLOW_HOME="$DC" ODD_PROFILE=plain); ec=$?
+expect "resolve --terminal --fallback keeps advise unconfigured message" "role 'advise' is not configured in profile 'plain'" "$out" 2 $ec
+
+ARGS="resolve verify --terminal --json"; out=$(chat_run ORCA_TERMINAL_HANDLE=structworker_abc); ec=$?
+if [[ "$platform" == win32 ]]; then
+  expect "resolve --terminal in chat on Windows builds codex launcher" '"launch": "terminal"' "$out" 0 $ec
+  expect "resolve --terminal in chat on Windows keeps orca_chat" '"orca_chat": "chat_abc"' "$out" 0 $ec
+  expect "resolve --terminal in chat on Windows runs codex-worker.ps1" "codex-worker.ps1' 'gpt-6.2-astra' 'high'" "$out" 0 $ec
+else
+  expect "resolve --terminal rejects codex outside Windows" "role 'verify' has no terminal launcher command (codex on $platform); only Codex on Windows uses one" "$out" 2 $ec
+fi
+
+ARGS="resolve verify --json"; base_chat=$(chat_run ORCA_TERMINAL_HANDLE=structworker_abc); ec=$?
+expect "resolve without --terminal in dispatched chat stays worker-start" "$chat_launch" "$base_chat" 0 $ec
+
 for role in write explore; do
   ARGS="resolve $role --json"; out=$(chat_run); ec=$?
   expect "user-opened chat: resolve $role has no split command" "$chat_launch" "$out" 0 $ec
@@ -1394,10 +1418,17 @@ else:
     assert used["launch"] == "worker-start"
 chat = ok("verify", "--fallback", ORCA_STRUCTURED_SESSION="1", ORCA_AGENT_SESSION_ID="chat_1")
 assert chat["orca_chat"] == "chat_1" and chat["split_command"] is None
+if sys.platform == "win32":
+    term_fb = ok("verify", "--fallback", "--terminal", ORCA_STRUCTURED_SESSION="1", ORCA_AGENT_SESSION_ID="chat_1")
+    assert term_fb["launch"] == "terminal" and "'g-b'" in term_fb["terminal_command"] and term_fb["orca_chat"] == "chat_1", term_fb
+    assert term_fb["used_fallback"] is True and term_fb["primary"] == PRIMARY
+else:
+    refused("verify", "--fallback", "--terminal", text=f"role 'verify' has no terminal launcher command (codex on {sys.platform})", ORCA_STRUCTURED_SESSION="1", ORCA_AGENT_SESSION_ID="chat_1")
 claude_fb = {"agent": "claude", "model": "m-fb", "effort": "low"}
 setup({"write": {"agent": "codex"}, "verify": {**PRIMARY, "fallback": claude_fb}})
 split = ok("verify", "--fallback")["split_command"]
 assert split.startswith("claude --model 'm-fb' --effort 'low' --settings "), split
+refused("verify", "--fallback", "--terminal", text=f"role 'verify' has no terminal launcher command (claude on {sys.platform})")
 t3 = ok("verify", "--fallback", T3CODE_THREAD_ID="thread-1", CLAUDE_CODE_SESSION_ID="", CODEX_THREAD_ID="c1")
 assert t3["t3_target"] == {"driverKind": "claudeAgent", "model": "m-fb", "options": {"effort": "low"}}, t3["t3_target"]
 assert "t3_target" not in t3.get("fallback", {})

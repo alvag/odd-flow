@@ -621,16 +621,17 @@ def terminal_command(agent, model, effort):
 SPLIT_CLIS = {"claude": "claude", "antigravity": "agy"}
 
 
-def _build_target(agent, model, effort, *, chat, hc_tid):
+def _build_target(agent, model, effort, *, chat, hc_tid, terminal=False):
     """Launch fields shared by a role's primary entry and its fallback."""
     flags = ["--agent", agent]
     if model:
         flags += ["--model", model]
         if effort:
             flags += ["--effort", effort]
-    command = None if chat else terminal_command(agent, model, effort if model else None)
+    non_chat = terminal or not chat
+    command = terminal_command(agent, model, effort if model else None) if non_chat else None
     split_command = command
-    if not chat and agent in SPLIT_CLIS:
+    if non_chat and agent in SPLIT_CLIS:
         split_command = SPLIT_CLIS[agent]
         if model:
             split_command += f" --model {launch_arg('model', model)}"
@@ -689,7 +690,7 @@ def _evaluate_fallback(roles, role, primary_agent, primary_model, fb, *, author=
     return {**summary, "usable": True}
 
 
-def resolve_role(doc, role, *, selection=None, _hc_tid=_UNSET, use_fallback=False, author=None):
+def resolve_role(doc, role, *, selection=None, _hc_tid=_UNSET, use_fallback=False, author=None, terminal=False):
     if role not in ROLES:
         raise ProfileError(f"unknown role '{role}' (known: {', '.join(ROLES)})")
     name, source = selected_profile(doc) if selection is None else selection
@@ -701,6 +702,10 @@ def resolve_role(doc, role, *, selection=None, _hc_tid=_UNSET, use_fallback=Fals
     if role in OPTIONAL_ROLES and entry is None:
         if use_fallback:
             raise ProfileError(f"role '{role}' is not configured in profile '{name or 'none'}'")
+        if terminal:
+            raise ProfileError(
+                f"role '{role}' has no terminal launcher command (not configured in profile '{name or 'none'}'); only Codex on Windows uses one"
+            )
         chat = orca_chat()
         hc_tid = hc_terminal() if _hc_tid is _UNSET else _hc_tid
         result = {
@@ -753,7 +758,11 @@ def resolve_role(doc, role, *, selection=None, _hc_tid=_UNSET, use_fallback=Fals
         writer_agent, writer_model = _role_agent_model(roles, "write", author=author)
         if detail := _writer_match_detail(writer_agent, writer_model, target_agent, target_model):
             independence_warning = f"{detail}; role is not independent"
-    target = _build_target(target_agent, target_model, target_effort, chat=chat, hc_tid=hc_tid)
+    target = _build_target(target_agent, target_model, target_effort, chat=chat, hc_tid=hc_tid, terminal=terminal)
+    if terminal and not target["terminal_command"]:
+        raise ProfileError(
+            f"role '{role}' has no terminal launcher command ({target_agent} on {sys.platform}); only Codex on Windows uses one"
+        )
     parts = [agent, entry.get("model") or "agent default model"]
     if entry.get("effort"):
         parts.append(f"effort {entry['effort']}")
@@ -812,7 +821,9 @@ def fallback_text(fb):
 
 
 def cmd_resolve(args):
-    result = resolve_role(load_profiles(), args.role, use_fallback=args.fallback, author=args.author)
+    result = resolve_role(
+        load_profiles(), args.role, use_fallback=args.fallback, author=args.author, terminal=args.terminal
+    )
     if args.json:
         print(json.dumps(result))
     else:
@@ -2009,6 +2020,11 @@ def main(argv=None):
     resolve.add_argument("--json", action="store_true")
     resolve.add_argument("--fallback", action="store_true", help="resolve the role's configured fallback instead")
     resolve.add_argument("--author", help="check independence against <agent>[/<model>] instead of write")
+    resolve.add_argument(
+        "--terminal",
+        action="store_true",
+        help="build the terminal launcher even in an Orca chat; exit 2 when the role has none",
+    )
     resolve.set_defaults(func=cmd_resolve)
     use = sub.add_parser("use", help="bind a profile to this session")
     use.add_argument("name")

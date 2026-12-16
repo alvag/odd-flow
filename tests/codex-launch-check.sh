@@ -261,5 +261,129 @@ if [[ "$PLATFORM" == win32 ]]; then
   fi
 fi
 
+# --terminal in an Orca structured chat: resolves Windows Codex launcher, rejects non-Codex/non-win32, composes with --fallback and --author.
+cat >"$T/chat-fb.json" <<'JSON'
+{"profiles": {"p": {
+  "write": {"agent": "claude", "model": "m-write", "effort": "high"},
+  "explore": {"agent": "codex", "model": "gpt-6-luna", "effort": "medium"},
+  "verify": {"agent": "claude", "model": "m-v", "fallback": {"agent": "codex", "model": "gpt-6-astra", "effort": "high"}},
+  "review": {"agent": "codex", "model": "gpt-6-luna", "fallback": {"agent": "claude", "model": "m-fb"}},
+  "refute": {"agent": "codex", "model": "gpt-6-luna", "fallback": {"agent": "codex", "model": "gpt-6-astra"}}
+}}}
+JSON
+if env -i HOME="$T" PATH="$PATH" ODD_FLOW_HOME="$T" CLAUDE_CODE_SESSION_ID=s1 ODD_PROFILE=p \
+  python3 -I - "$DP" "$T" <<'PY'
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import sys
+from pathlib import Path
+
+dp, scratch = sys.argv[1:]
+spec = importlib.util.spec_from_file_location("odd_flow_profile", dp)
+profile = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(profile)
+pscmd = "powershell -NoProfile -ExecutionPolicy Bypass -File " + (
+    "'" + profile.CODEX_LAUNCHER_WINDOWS.replace("'", "''") + "'"
+)
+
+def call(platform, argv, **env_extra):
+    old_plat = sys.platform
+    old_env = os.environ.copy()
+    out, err = io.StringIO(), io.StringIO()
+    try:
+        sys.platform = platform
+        os.environ.update({"ORCA_STRUCTURED_SESSION": "1", "ORCA_AGENT_SESSION_ID": "chat_abc", **env_extra})
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            ec = profile.main(argv)
+    finally:
+        sys.platform = old_plat
+        os.environ.clear()
+        os.environ.update(old_env)
+    return ec, out.getvalue(), err.getvalue()
+
+# Default chat resolve without --terminal stays worker-start with null commands even on win32.
+ec, out, err = call("win32", ["resolve", "explore", "--json"])
+assert ec == 0 and not err, (ec, out, err)
+d = json.loads(out)
+assert d["launch"] == "worker-start" and d["terminal_command"] is None and d["split_command"] is None and d["orca_chat"] == "chat_abc", d
+
+# --terminal in win32 chat resolves codex launcher and preserves chat fields.
+ec, out, err = call("win32", ["resolve", "explore", "--terminal", "--json"])
+assert ec == 0 and not err, (ec, out, err)
+d = json.loads(out)
+want_cmd = f"{pscmd} 'gpt-6-luna' 'medium'"
+assert d["launch"] == "terminal" and d["terminal_command"] == want_cmd and d["split_command"] == want_cmd, d
+assert d["orca_chat"] == "chat_abc" and d["flags"] == ["--agent", "codex", "--model", "gpt-6-luna", "--effort", "medium"], d
+
+ec, out, err = call("win32", ["resolve", "write", "--terminal", "--json"])
+assert ec == 0 and not err, (ec, out, err)
+d = json.loads(out)
+assert d["launch"] == "terminal" and d["terminal_command"] == pscmd and d["orca_chat"] == "chat_abc", d
+
+# --terminal in dispatched chat (synthetic structworker_ handle) on win32 also resolves launcher.
+ec, out, err = call("win32", ["resolve", "explore", "--terminal", "--json"], ORCA_TERMINAL_HANDLE="structworker_1")
+assert ec == 0 and not err, (ec, out, err)
+d = json.loads(out)
+assert d["launch"] == "terminal" and d["terminal_command"] == want_cmd and d["orca_chat"] == "chat_abc" and d["orca_terminal"] is None, d
+
+# --terminal outside win32 or on non-Codex exits 2 with empty stdout and clear error.
+for plat, role, agent in (
+    ("darwin", "explore", "codex"),
+    ("linux", "explore", "codex"),
+    ("win32", "verify", "claude"),
+    ("win32", "review", "antigravity"),
+):
+    ec, out, err = call(plat, ["resolve", role, "--terminal", "--json"])
+    assert ec == 2 and out == "", (plat, role, ec, out, err)
+    assert role in err and agent in err and plat in err and "terminal launcher command" in err, (plat, role, err)
+
+# --terminal + --fallback + --author composition on win32.
+fb_home = Path(scratch) / "chat-fb-home"
+fb_home.mkdir(exist_ok=True)
+fb_home.joinpath("profiles.json").write_text(Path(scratch, "chat-fb.json").read_text())
+
+ec, out, err = call("win32", ["resolve", "verify", "--terminal", "--fallback", "--json"], ODD_FLOW_HOME=str(fb_home))
+assert ec == 0 and not err, (ec, out, err)
+d = json.loads(out)
+want_fb = f"{pscmd} 'gpt-6-astra' 'high'"
+assert d["launch"] == "terminal" and d["terminal_command"] == want_fb and d["used_fallback"] is True, d
+assert d["primary"] == {"agent": "claude", "model": "m-v", "effort": None} and d["orca_chat"] == "chat_abc", d
+
+ec, out, err = call("win32", ["resolve", "refute", "--terminal", "--fallback", "--author", "claude/m-write", "--json"], ODD_FLOW_HOME=str(fb_home))
+assert ec == 0 and not err, (ec, out, err)
+d = json.loads(out)
+assert d["launch"] == "terminal" and d["terminal_command"] == f"{pscmd} 'gpt-6-astra'", d
+
+# --fallback errors keep precedence over --terminal errors.
+ec, out, err = call("win32", ["resolve", "explore", "--terminal", "--fallback", "--json"], ODD_FLOW_HOME=str(fb_home))
+assert ec == 2 and out == "" and "role 'explore' has no fallback configured" in err, (ec, out, err)
+
+ec, out, err = call("win32", ["resolve", "verify", "--terminal", "--fallback", "--author", "codex/gpt-6-astra", "--json"], ODD_FLOW_HOME=str(fb_home))
+assert ec == 2 and out == "" and "fallback for 'verify' cannot be used: matches writer" in err, (ec, out, err)
+
+# Non-Codex fallback with --terminal exits 2 naming role and fallback agent.
+ec, out, err = call("win32", ["resolve", "review", "--terminal", "--fallback", "--json"], ODD_FLOW_HOME=str(fb_home))
+assert ec == 2 and out == "" and "review" in err and "claude" in err and "terminal launcher command" in err, (ec, out, err)
+PY
+then pass=$((pass+1)); echo "PASS --terminal launcher resolution in chat, fallback, author and rejection"
+else fail=$((fail+1)); echo "FAIL --terminal launcher resolution in chat, fallback, author or rejection"
+fi
+
+# Documented CMD=$(...) && ORCA terminal create chain never runs the create step when resolve --terminal fails.
+rm -f "$T/created-marker" "$T/cmd-err"
+env -i HOME="$T" PATH="$PATH" ODD_FLOW_HOME="$T" CLAUDE_CODE_SESSION_ID=s1 ODD_PROFILE=p \
+  ORCA_STRUCTURED_SESSION=1 ORCA_AGENT_SESSION_ID=chat_abc \
+  bash -c 'CMD=$(python3 -I "$1" resolve verify --terminal --json 2>"$3" | python3 -I -c "import json,sys; print(json.load(sys.stdin)[\"terminal_command\"])") && printf "created\n" > "$2"' _ "$P" "$T/created-marker" "$T/cmd-err" 2>/dev/null
+ec=$?
+cmd_err=$(cat "$T/cmd-err" 2>/dev/null)
+if [[ $ec -ne 0 && ! -e "$T/created-marker" && "$cmd_err" == *"terminal launcher command"* ]]; then
+  pass=$((pass+1)); echo "PASS CMD=resolve --terminal && create skips create on failure"
+else
+  fail=$((fail+1)); echo "FAIL CMD=resolve --terminal && create ran create or wrong error (ec=$ec err=$cmd_err)"
+fi
+
 echo "passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]
