@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, nullcontext
 import difflib
 import errno
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -956,6 +957,14 @@ def cmd_mode(args):
         print(f"mode: {state['mode']} ({state['source']}); rules: {state['rules']}")
 
 
+PATH_AGENT_CLIS = (
+    ("claude", "claude"),
+    ("codex", "codex"),
+    ("agy", "antigravity"),
+    ("pi", "pi"),
+)
+
+
 def orca_agents():
     """Agent ids Orca reports as installed, in Orca's order."""
     try:
@@ -973,25 +982,137 @@ def orca_agents():
     return [item["id"] for item in items if isinstance(item, dict) and item.get("id")]
 
 
+def installed_agents():
+    """Return (source, agent_ids, orca_error) from Orca, or from PATH when Orca cannot answer."""
+    try:
+        return "orca", orca_agents(), None
+    except ProfileError as exc:
+        # Malformed output from an existing Orca process still fails closed rather than masking corruption.
+        if isinstance(exc.__cause__, (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired)):
+            agents = [agent for cli, agent in PATH_AGENT_CLIS if shutil.which(cli)]
+            return "path", agents, str(exc)
+        raise
+
+
+def _fallback_warnings(doc):
+    warnings = []
+    for name, roles in sorted(doc["profiles"].items()):
+        for role, entry in sorted(roles.items()):
+            fb = entry.get("fallback")
+            if not fb:
+                continue
+            primary_agent, primary_model = _role_agent_model(roles, role)
+            summary = _evaluate_fallback(roles, role, primary_agent, primary_model, fb)
+            if not summary["usable"]:
+                warnings.append(f"{name}.{role}.fallback: unusable: {summary['reason']}")
+    return warnings
+
+
+def _worker_tokens_warning():
+    try:
+        hook_path = Path(__file__).resolve().parents[3] / "scripts" / "prompt-submit.py"
+        spec = importlib.util.spec_from_file_location("odd_flow_prompt_submit", hook_path)
+        if spec is None or spec.loader is None:
+            raise OSError(f"cannot create module spec for {hook_path}")
+        hook = importlib.util.module_from_spec(spec)
+        prev = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        try:
+            spec.loader.exec_module(hook)
+        finally:
+            sys.dont_write_bytecode = prev
+    except Exception as exc:
+        return f"worker-tokens check skipped: {exc}"
+    try:
+        tokens_dir = hook.worker_tokens_path()
+    except ValueError as exc:
+        return f"worker-tokens: {exc}"
+    try:
+        hook.check_worker_tokens_dir(tokens_dir)
+    except FileNotFoundError:
+        return None
+    except (ValueError, OSError) as exc:
+        if os.name == "nt":
+            hint = "fix: see orca-plugin/README.md#worker-dispatch-prompts"
+        else:
+            hint = f"fix: chmod 700 {shell_quote(str(tokens_dir))}"
+        return f"{exc} ({hint})"
+    return None
+
+
+def _antigravity_rule_warning(doc, source):
+    if source != "orca":
+        return None
+    agy_roles = []
+    for name, roles in sorted(doc["profiles"].items()):
+        for role, entry in sorted(roles.items()):
+            if entry.get("agent") == "antigravity":
+                agy_roles.append(f"{name}.{role}")
+            if entry.get("fallback", {}).get("agent") == "antigravity":
+                agy_roles.append(f"{name}.{role}.fallback")
+    if not agy_roles:
+        return None
+    if os.name == "nt":
+        rule_body = r"regex:orca orchestration (brief|send|check|ask|reply|task-update) [^;&|`$<>()\r\n]*"
+    else:
+        rule_body = "regex:orca orchestration (brief|send|check|ask|reply|task-update)"
+    preferred = f"command({rule_body})"
+    accepted = {preferred, f"unsandboxed({rule_body})"}
+    settings_path = Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
+    try:
+        with open(settings_path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        reason = "settings file missing"
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError) as exc:
+        reason = f"cannot read settings: {exc}"
+    else:
+        perms = data.get("permissions") if isinstance(data, dict) else None
+        allow = perms.get("allow") if isinstance(perms, dict) else None
+        if isinstance(allow, list) and any(isinstance(item, str) and item in accepted for item in allow):
+            return None
+        reason = "rule not configured"
+    return (
+        f"Antigravity lifecycle allow rule ({reason}) for {', '.join(agy_roles)}; "
+        f"add {json.dumps(preferred)} to permissions.allow in {settings_path}"
+    )
+
+
 def cmd_check(_args):
     doc = load_profiles()
-    installed = set(orca_agents())
+    source, agent_ids, orca_error = installed_agents()
+    installed = set(agent_ids)
+    missing_detail = "is not installed or enabled in Orca" if source == "orca" else "is not installed on PATH"
     problems = [
-        f"{name}.{role}: agent '{entry['agent']}' is not installed or enabled in Orca"
+        f"{name}.{role}: agent '{entry['agent']}' {missing_detail}"
         for name, roles in sorted(doc["profiles"].items())
         for role, entry in sorted(roles.items())
         if entry.get("agent") and entry["agent"] not in installed
     ] + [
-        f"{name}.{role}.fallback: agent '{entry['fallback']['agent']}' is not installed or enabled in Orca"
+        f"{name}.{role}.fallback: agent '{entry['fallback']['agent']}' {missing_detail}"
         for name, roles in sorted(doc["profiles"].items())
         for role, entry in sorted(roles.items())
         if entry.get("fallback", {}).get("agent") and entry["fallback"]["agent"] not in installed
     ]
-    print(f"Orca agents: {', '.join(sorted(a for a in installed if a))}")
+    listed = ", ".join(sorted(a for a in installed if a))
+    if source == "orca":
+        print(f"Orca agents: {listed}")
+    else:
+        print(f"PATH agents: {listed}")
+        print(f"Orca unavailable: {orca_error}")
     if problems:
         print("\n".join(problems))
+    else:
+        print("all profile agents are available (models are only checked at launch)")
+    warnings = _fallback_warnings(doc)
+    if token_warning := _worker_tokens_warning():
+        warnings.append(token_warning)
+    if agy_warning := _antigravity_rule_warning(doc, source):
+        warnings.append(agy_warning)
+    for warning in warnings:
+        print(f"warning: {warning}")
+    if problems:
         sys.exit(1)
-    print("all profile agents are available (models are only checked at launch)")
 
 
 def codex_models():
@@ -1055,21 +1176,27 @@ def orca_models(agent):
 
 
 def discover():
-    """Agents Orca can launch and the models each one is known to accept.
+    """Agents available to launch and the models each one is known to accept.
 
-    Models come from `orca agent models` when it lists some, all queried together within one time limit;
-    otherwise from Codex's models cache or the built-in Claude list. `verified` is true when
-    the models come from Orca or the agent's own data, false for the built-in Claude list,
-    and null when there is no source at all.
+    Uses Orca when it can answer, otherwise falls back to known CLIs on PATH.
+    With Orca, models come from `orca agent models` when it lists some, all queried
+    together within one time limit; otherwise (and under PATH discovery) from Codex's
+    models cache or the built-in Claude list. `verified` is true when the models come
+    from Orca or the agent's own data, false for the built-in Claude list, and null
+    when there is no source at all.
     """
-    result = {"agents": []}
     try:
-        agents = orca_agents()
+        source, agents, orca_error = installed_agents()
     except ProfileError as exc:
-        result["orca_error"] = str(exc)
-        agents = []
-    with ThreadPoolExecutor(max_workers=len(agents) or 1) as pool:
-        listings = pool.map(orca_models, agents)
+        return {"discovery": "orca", "agents": [], "orca_error": str(exc)}
+    result = {"discovery": source, "agents": []}
+    if orca_error is not None:
+        result["orca_error"] = orca_error
+    if source == "orca":
+        with ThreadPoolExecutor(max_workers=len(agents) or 1) as pool:
+            listings = pool.map(orca_models, agents)
+    else:
+        listings = (None for _ in agents)
     for agent, listed in zip(agents, listings):
         entry = {"id": agent, "models": [], "verified": None, "source": None}
         if listed is not None:
@@ -1092,7 +1219,9 @@ def cmd_discover(args):
     if args.json:
         print(json.dumps(result))
         return
-    if "orca_error" in result:
+    if result["discovery"] == "path":
+        print(f"Agents from PATH (Orca unavailable: {result['orca_error']})")
+    elif "orca_error" in result:
         print(f"Orca agents unavailable: {result['orca_error']}")
     for agent in result["agents"]:
         if not agent["models"]:
@@ -1843,8 +1972,8 @@ def main(argv=None):
     show = sub.add_parser("show", help="show the active profile and every role")
     show.add_argument("--json", action="store_true")
     show.set_defaults(func=cmd_show)
-    sub.add_parser("check", help="check profile agents against Orca").set_defaults(func=cmd_check)
-    disc = sub.add_parser("discover", help="list Orca agents and the models each one accepts")
+    sub.add_parser("check", help="check profile agents and host readiness").set_defaults(func=cmd_check)
+    disc = sub.add_parser("discover", help="list available agents and the models each one accepts")
     disc.add_argument("--json", action="store_true")
     disc.set_defaults(func=cmd_discover)
     save = sub.add_parser("save", help="add or replace a profile (dry run unless --yes)")
