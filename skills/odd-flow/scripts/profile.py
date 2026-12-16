@@ -653,7 +653,8 @@ def _role_agent_model(roles, role, author=None):
     """Agent and model a role would launch with, without probing the runtime."""
     if author is not None:
         agent, sep, model = author.partition("/")
-        if not agent.strip() or (sep and not model.strip()):
+        agent, model = agent.strip(), model.strip()
+        if not agent or (sep and not model):
             raise ProfileError(f"invalid --author '{author}': expected <agent>[/<model>]")
         return agent, (model if sep else None)
     entry = roles.get(role)
@@ -907,6 +908,12 @@ def cmd_show(args):
                 roles[role]["fallback"] = entry["fallback"]
             if "independence_warning" in entry:
                 roles[role]["independence_warning"] = entry["independence_warning"]
+        hidden_warnings = {}
+        for role in INDEPENDENT_ROLES:
+            if role not in shown_roles and role in profile_roles:
+                entry = resolve_role(doc, role, selection=(name, source), _hc_tid=hc_tid, author=args.author)
+                if "independence_warning" in entry:
+                    hidden_warnings[role] = entry["independence_warning"]
         payload = {
             "profile": name,
             "source": source,
@@ -918,6 +925,8 @@ def cmd_show(args):
             "roles": roles,
             "orca_terminal": orca_terminal(),
         }
+        if hidden_warnings:
+            payload["independence_warnings"] = hidden_warnings
         if chat := orca_chat():
             payload["orca_chat"] = chat
         if hc_tid:
@@ -948,8 +957,8 @@ def cmd_show(args):
                 resolved = resolve_role(doc, role, selection=(name, source), _hc_tid=hc_tid, author=args.author)
                 if warning := resolved.get("independence_warning"):
                     print(f"  warning: {role} {warning}")
-            except ProfileError:
-                pass
+            except ProfileError as exc:
+                print(f"  {role} -> error: {exc}")
     mode = resolve_mode(doc, name)[0]
     thread = t3_thread(hc_tid)
     print(orca_line(mode, has_hc=bool(hc_tid), has_t3=bool(thread)))

@@ -153,37 +153,59 @@ assert code == 2 and not out and "matches writer (claude / agent default model)"
 assert resolve_json("verify", "--fallback", "--author", "claude/m-other")["model"] == "m-fb"
 
 # 6. Malformed --author rejected (exit 2, message on stderr)
-for bad in ("", "/model", "codex/", "/"):
+for bad in ("", "   ", "/model", " /model", "codex/", "codex/   ", "/"):
     for cmd in (("resolve", "verify"), ("resolve", "advise"), ("resolve", "verify", "--json"), ("show",), ("show", "--json")):
         code, out, err = run(*cmd, "--author", bad)
         assert code == 2 and not out and "odd-flow:" in err, (cmd, bad, code, out, err)
 
-# 7. show text and JSON, plus configured review-<lens> override warning
+# Leading/trailing whitespace around agent and model in --author is stripped before matching
+setup({"write": WRITER, "verify": OTHER})
+ws_author = resolve_json("verify", "--author", " codex/g-a ")
+assert "codex / g-a" in ws_author.get("independence_warning", ""), ws_author
+setup({"write": OTHER, "verify": {"agent": "claude", "model": "m-write"}})
+ws_claude = resolve_json("verify", "--author", " claude/m-write")
+assert "claude / m-write" in ws_claude.get("independence_warning", ""), ws_claude
+
+# 7. show text and JSON, plus configured review-<lens> and review-second override warnings
 setup({
     "write": WRITER,
     "verify": {"agent": "claude", "model": "m-write"},
     "review": OTHER,
     "refute": OTHER,
     "review-risk": {"agent": "claude", "model": "m-write"},
+    "review-second": {"agent": "claude"},
 })
 shown = show_json()
 assert "claude / m-write" in shown["roles"]["verify"].get("independence_warning", ""), shown
 assert "independence_warning" not in shown["roles"]["review"], shown
 assert "independence_warning" not in shown["roles"]["write"], shown
+assert "review-risk" not in shown["roles"] and "review-second" not in shown["roles"], shown
+assert shown.get("independence_warnings") == {
+    "review-risk": "matches writer (claude / m-write); role is not independent",
+    "review-second": "matches writer (claude / m-write); role is not independent",
+}, shown
 code, text_out, err = run("show")
 assert code == 0 and not err, (code, err)
 assert "  verify -> claude / m-write - warning: matches writer (claude / m-write)" in text_out, text_out
 assert "  warning: review-risk matches writer (claude / m-write)" in text_out, text_out
+assert "  warning: review-second matches writer (claude / m-write)" in text_out, text_out
 assert "  review -> codex / g-a / effort high\n" in text_out, text_out
 
-# show --author overrides writer in both JSON and text
+# show --author overrides writer in both JSON and text; independence_warnings omitted when none warn
 shown_auth = show_json("--author", "codex/g-a")
 assert "codex / g-a" in shown_auth["roles"]["review"].get("independence_warning", ""), shown_auth
 assert "independence_warning" not in shown_auth["roles"]["verify"], shown_auth
+assert "independence_warnings" not in shown_auth, shown_auth
 code, text_auth, err = run("show", "--author", "codex/g-a")
 assert code == 0 and not err, (code, err)
 assert "  review -> codex / g-a / effort high - warning: matches writer (codex / g-a)" in text_auth, text_auth
-assert "  warning: review-risk" not in text_auth, text_auth
+assert "  warning: review-risk" not in text_auth and "  warning: review-second" not in text_auth, text_auth
+
+# Hidden-role ProfileError in show text is printed rather than swallowed
+setup({"write": WRITER, "verify": OTHER, "review": OTHER, "refute": OTHER, "review-risk": {"model": "m-only"}})
+code, err_out, err_stderr = run("show", CLAUDE_CODE_SESSION_ID="", ORCA_PANE_KEY="tab:pane")
+assert code == 0 and not err_stderr, (code, err_out, err_stderr)
+assert "  review-risk -> error: cannot determine the agent for role 'review-risk'" in err_out, err_out
 
 print("PASS profile independence checks")
 PY
