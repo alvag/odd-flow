@@ -519,9 +519,13 @@ SP=$(GIT_DIR="$G_DIR/.git" GIT_WORK_TREE="$F_DIR" python3 -I "$CLI" pin "$SB" "$
 code=$?
 label='shadow pin --ignored uses baseline as parent and pins ignored add and deletion'
 shadow_pin_ok() {
+  local diff_out
   [[ "$code" == 0 && ! -s "$T/err" && -n "$SP" ]] &&
     [[ "$(git --git-dir="$G_DIR/.git" rev-list --parents -n1 "$SP")" == "$SP $SB" ]] &&
-    [[ "$(git --git-dir="$G_DIR/.git" diff --name-only --no-renames "$SB" "$SP")" == $'app.log\nignored_dir/old.txt' ]]
+    [[ "$(git --git-dir="$G_DIR/.git" diff --name-only --no-renames "$SB" "$SP")" == $'app.log\nignored_dir/old.txt' ]] &&
+    diff_out=$(git --git-dir="$G_DIR/.git" diff "$SB" "$SP") &&
+    grep -Fq '+newlog' <<<"$diff_out" &&
+    grep -Fq -- '-old' <<<"$diff_out"
 }
 expect shadow_pin_ok
 
@@ -647,5 +651,310 @@ unborn_then_head() {
     [[ "$(git -C "$R4" diff --name-only --no-renames "$FIRST_HEAD" "$P4")" == "w.py" ]]
 }
 expect unborn_then_head
+
+# Unrelated untracked blobs never enter real .git/objects during baseline, changed, or pin.
+R5="$T/repo5"
+mkdir -p "$R5/src"
+git -C "$R5" init -q
+printf 'v1\n' >"$R5/src/allowed.py"
+run_git_id "$R5" add -A
+run_git_id "$R5" commit -m init -q
+BASE5=$(git -C "$R5" rev-parse HEAD)
+printf 'top-secret-token\n' >"$R5/secret.txt"
+SECRET_BLOB=$(git -C "$R5" hash-object "$R5/secret.txt")
+cat >"$T/r5_spec.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `src/allowed.py`
+EOF
+B5=$(cd "$R5" && python3 -I "$CLI" baseline 2>"$T/err")
+code_b5=$?
+printf 'leaked-after-baseline\n' >"$R5/out.txt"
+OUT_BLOB=$(git -C "$R5" hash-object "$R5/out.txt")
+(cd "$R5" && python3 -I "$CLI" changed "$B5" "$native_t/r5_spec.md") >"$T/out" 2>"$T/err"
+code_c5_fail=$?
+rm -f "$R5/out.txt"
+printf 'v2\n' >"$R5/src/allowed.py"
+(cd "$R5" && python3 -I "$CLI" changed "$B5" "$native_t/r5_spec.md") >"$T/out" 2>"$T/err_c5"
+code_c5=$?
+P5=$(cd "$R5" && python3 -I "$CLI" pin "$B5" "$native_t/r5_spec.md" 2>"$T/err_p5")
+code=$?
+rm -f "$R5/secret.txt"
+label='baseline, changed, and pin keep unrelated untracked blobs out of .git/objects while diff and fsck succeed'
+blobless_ok() {
+  local diff_out
+  [[ "$code_b5" == 0 && "$code_c5_fail" == 1 && "$code_c5" == 0 && "$code" == 0 && -n "$P5" && ! -s "$T/err_p5" ]] &&
+    ! git -C "$R5" cat-file -e "$SECRET_BLOB" 2>/dev/null &&
+    ! git -C "$R5" cat-file -e "$OUT_BLOB" 2>/dev/null &&
+    diff_out=$(git -C "$R5" diff "$BASE5" "$P5") &&
+    grep -Fq '+v2' <<<"$diff_out" &&
+    git -C "$R5" fsck --full >/dev/null 2>&1
+}
+expect blobless_ok
+
+# --ignored mismatch between baseline and changed/pin exits 2 with a clear error.
+(cd "$R5" && python3 -I "$CLI" changed "$B5" "$native_t/r5_spec.md" --ignored) >"$T/out" 2>"$T/err"
+code=$?
+label='changed --ignored after baseline without --ignored exits 2'
+mismatch_add_ignored_changed() {
+  [[ "$code" == 2 && ! -s "$T/out" ]] &&
+    grep -Fq 'odd-flow: ' "$T/err" &&
+    grep -Fq -- '--ignored' "$T/err"
+}
+expect mismatch_add_ignored_changed
+
+(cd "$R5" && python3 -I "$CLI" pin "$B5" "$native_t/r5_spec.md" --ignored) >"$T/out" 2>"$T/err"
+code=$?
+label='pin --ignored after baseline without --ignored exits 2'
+mismatch_add_ignored_pin() {
+  [[ "$code" == 2 && ! -s "$T/out" ]] &&
+    grep -Fq 'odd-flow: ' "$T/err" &&
+    grep -Fq -- '--ignored' "$T/err"
+}
+expect mismatch_add_ignored_pin
+
+GIT_DIR="$G_DIR/.git" GIT_WORK_TREE="$F_DIR" python3 -I "$CLI" changed "$SB" "$native_t/shadow_spec.md" >"$T/out" 2>"$T/err"
+code=$?
+label='changed without --ignored after baseline --ignored exits 2'
+mismatch_drop_ignored_changed() {
+  [[ "$code" == 2 && ! -s "$T/out" ]] &&
+    grep -Fq 'odd-flow: ' "$T/err" &&
+    grep -Fq -- '--ignored' "$T/err"
+}
+expect mismatch_drop_ignored_changed
+
+GIT_DIR="$G_DIR/.git" GIT_WORK_TREE="$F_DIR" python3 -I "$CLI" pin "$SB" "$native_t/shadow_spec.md" >"$T/out" 2>"$T/err"
+code=$?
+label='pin without --ignored after baseline --ignored exits 2'
+mismatch_drop_ignored_pin() {
+  [[ "$code" == 2 && ! -s "$T/out" ]] &&
+    grep -Fq 'odd-flow: ' "$T/err" &&
+    grep -Fq -- '--ignored' "$T/err"
+}
+expect mismatch_drop_ignored_pin
+
+# Submodule dirty state detection: out-of-surface, in-surface changed, pin exit 2, pre-existing dirty, and clean gitlink update.
+SUB_SRC="$T/sub_src"
+mkdir -p "$SUB_SRC"
+git -C "$SUB_SRC" init -q
+printf 'sub-v1\n' >"$SUB_SRC/a.txt"
+printf 'sub-pre\n' >"$SUB_SRC/pre.txt"
+run_git_id "$SUB_SRC" add -A
+run_git_id "$SUB_SRC" commit -m "sub init" -q
+
+R6="$T/repo6"
+mkdir -p "$R6"
+git -C "$R6" init -q
+printf 'root\n' >"$R6/main.py"
+run_git_id "$R6" -c protocol.file.allow=always submodule add -q "$SUB_SRC" libs/sub
+run_git_id "$R6" commit -m "add submodule" -q
+printf 'pre-dirty-sub\n' >>"$R6/libs/sub/pre.txt"
+printf 'sub-secret\n' >"$R6/libs/sub/secret.txt"
+SUB_SECRET_BLOB=$(git -C "$R6/libs/sub" hash-object "$R6/libs/sub/secret.txt")
+
+cat >"$T/r6_outside_spec.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `main.py`
+EOF
+cat >"$T/r6_inside_spec.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `libs/sub/a.txt`
+EOF
+cat >"$T/r6_gitlink_spec.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `libs/sub`
+EOF
+
+B6=$(cd "$R6" && python3 -I "$CLI" baseline 2>"$T/err")
+printf 'sub-v2\n' >"$R6/libs/sub/a.txt"
+
+(cd "$R6" && python3 -I "$CLI" changed "$B6" "$native_t/r6_outside_spec.md") >"$T/out" 2>"$T/err"
+code=$?
+label='changed detects tracked edit inside submodule outside surface and omits pre-existing submodule dirty file'
+sub_outside_ok() {
+  [[ "$code" == 1 ]] &&
+    [[ "$(tr -d '\r' <"$T/out")" == "libs/sub/a.txt" ]] &&
+    grep -Fq 'odd-flow: outside the allowed edit surfaces:' "$T/err" &&
+    grep -Fq 'libs/sub/a.txt' "$T/err"
+}
+expect sub_outside_ok
+
+(cd "$R6" && python3 -I "$CLI" changed "$B6" "$native_t/r6_inside_spec.md") >"$T/out" 2>"$T/err"
+code=$?
+label='changed exits 0 and prints <submodule>/<inner path> when submodule edit is in surface'
+sub_inside_ok() {
+  [[ "$code" == 0 && ! -s "$T/err" ]] &&
+    [[ "$(tr -d '\r' <"$T/out")" == "libs/sub/a.txt" ]]
+}
+expect sub_inside_ok
+
+(cd "$R6" && python3 -I "$CLI" pin "$B6" "$native_t/r6_inside_spec.md") >"$T/out" 2>"$T/err"
+code=$?
+label='pin exits 2 when in-surface edits sit inside a submodule'
+sub_pin_refuse_ok() {
+  [[ "$code" == 2 && ! -s "$T/out" ]] &&
+    grep -Fq 'odd-flow: ' "$T/err" &&
+    grep -Fq 'libs/sub/a.txt' "$T/err" &&
+    ! git -C "$R6/libs/sub" cat-file -e "$SUB_SECRET_BLOB" 2>/dev/null
+}
+expect sub_pin_refuse_ok
+
+# Clean gitlink commit update inside submodule (without inner dirty changes) pins cleanly.
+R7="$T/repo7"
+mkdir -p "$R7"
+git -C "$R7" init -q
+run_git_id "$R7" -c protocol.file.allow=always submodule add -q "$SUB_SRC" libs/sub
+run_git_id "$R7" commit -m "add clean sub" -q
+BASE7=$(git -C "$R7" rev-parse HEAD)
+B7=$(cd "$R7" && python3 -I "$CLI" baseline 2>"$T/err")
+printf 'sub-v3\n' >"$R7/libs/sub/a.txt"
+run_git_id "$R7/libs/sub" add a.txt
+run_git_id "$R7/libs/sub" commit -m "advance sub" -q
+(cd "$R7" && python3 -I "$CLI" changed "$B7" "$native_t/r6_gitlink_spec.md") >"$T/out" 2>"$T/err"
+code_c7=$?
+P7=$(cd "$R7" && python3 -I "$CLI" pin "$B7" "$native_t/r6_gitlink_spec.md" 2>"$T/err_p7")
+code_p7=$?
+label='clean submodule gitlink update succeeds in changed and pin'
+sub_gitlink_ok() {
+  [[ "$code_c7" == 0 && "$code_p7" == 0 && -n "$P7" ]] &&
+    [[ "$(tr -d '\r' <"$T/out")" == "libs/sub" ]] &&
+    [[ "$(git -C "$R7" diff --name-only "$BASE7" "$P7")" == "libs/sub" ]]
+}
+expect sub_gitlink_ok
+
+# A repository path containing the alternates separator still snapshots.
+if [[ -z "$windows" ]]; then
+  R8="$T/repo8:colon"
+  mkdir -p "$R8/src"
+  git -C "$R8" init -q
+  printf 'v1\n' >"$R8/src/allowed.py"
+  run_git_id "$R8" add -A
+  run_git_id "$R8" commit -m init -q
+  cat >"$T/r8_spec.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `src/allowed.py`
+EOF
+  B8=$(cd "$R8" && python3 -I "$CLI" baseline 2>"$T/err")
+  code_b8=$?
+  printf 'v2\n' >"$R8/src/allowed.py"
+  (cd "$R8" && python3 -I "$CLI" changed "$B8" "$native_t/r8_spec.md") >"$T/out" 2>"$T/err_c8"
+  code_c8=$?
+  P8=$(cd "$R8" && python3 -I "$CLI" pin "$B8" "$native_t/r8_spec.md" 2>"$T/err_p8")
+  code=$?
+  label='baseline, changed, and pin work when the repository path contains a colon'
+  colon_ok() {
+    [[ "$code_b8" == 0 && "$code_c8" == 0 && "$code" == 0 && -n "$P8" ]] &&
+      [[ "$(tr -d '\r' <"$T/out")" == "src/allowed.py" ]] &&
+      [[ "$(git -C "$R8" diff --name-only "$P8^" "$P8")" == "src/allowed.py" ]]
+  }
+  expect colon_ok
+fi
+
+# A racily clean out-of-surface entry is rehashed, so a same-size edit is caught.
+R9="$T/repo9"
+mkdir -p "$R9/src"
+git -C "$R9" init -q
+git -C "$R9" config core.trustctime false
+git -C "$R9" config core.checkStat minimal
+printf 'v1\n' >"$R9/src/allowed.py"
+printf 'k\n' >"$R9/keep.txt"
+run_git_id "$R9" add -A
+run_git_id "$R9" commit -m init -q
+cat >"$T/r9_spec.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `src/allowed.py`
+EOF
+B9=$(cd "$R9" && python3 -I "$CLI" baseline 2>"$T/err")
+touch -t 202601010000.00 "$R9/keep.txt"
+git -C "$R9" add keep.txt
+printf 'z\n' >"$R9/keep.txt"
+touch -t 202601010000.00 "$R9/keep.txt" "$R9/.git/index"
+(cd "$R9" && python3 -I "$CLI" changed "$B9" "$native_t/r9_spec.md") >"$T/out" 2>"$T/err"
+code=$?
+label='changed catches a same-size out-of-surface edit to a racily clean index entry'
+racy_ok() { [[ -n "$B9" && "$code" == 1 ]] && grep -Fxq keep.txt "$T/err"; }
+expect racy_ok
+
+# Newly embedded repository added after baseline is not entered by changed or pin.
+R10="$T/repo10"
+mkdir -p "$R10/allowed"
+git -C "$R10" init -q
+printf 'a\n' >"$R10/allowed/f"
+run_git_id "$R10" add -A
+run_git_id "$R10" commit -m init -q
+cat >"$T/r10_spec.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `allowed`
+EOF
+B10=$(cd "$R10" && python3 -I "$CLI" baseline 2>"$T/err")
+printf 'b\n' >>"$R10/allowed/f"
+mkdir -p "$R10/nested"
+git -C "$R10/nested" init -q
+printf 'seed\n' >"$R10/nested/seed"
+run_git_id "$R10/nested" add seed
+run_git_id "$R10/nested" commit -m seed -q
+git -C "$R10/nested" config filter.x.clean "touch '$T/r10_filter_ran'; cat"
+git -C "$R10/nested" config filter.x.smudge cat
+printf 'dirty.txt filter=x\n' >"$R10/nested/.gitattributes"
+printf 'dirty\n' >"$R10/nested/dirty.txt"
+rm -f "$T/r10_filter_ran"
+(cd "$R10" && python3 -I "$CLI" changed "$B10" "$native_t/r10_spec.md") >"$T/out" 2>"$T/err"
+code_c10=$?
+(cd "$R10" && python3 -I "$CLI" pin "$B10" "$native_t/r10_spec.md") >"$T/out_p10" 2>"$T/err_p10"
+code=$?
+label='changed and pin do not enter post-baseline embedded repository or run its filters'
+embedded_no_enter_ok() {
+  [[ "$code_c10" == 1 && "$code" == 1 && ! -e "$T/r10_filter_ran" && ! -s "$T/out_p10" ]] &&
+    [[ "$(tr -d '\r' <"$T/out")" == $'allowed/f\nnested' ]] &&
+    grep -Fxq 'nested' "$T/err" &&
+    grep -Fxq 'nested' "$T/err_p10"
+}
+expect embedded_no_enter_ok
+
+# Symlink-swapped submodule is not entered by changed or pin.
+if [[ -z "$windows" ]]; then
+  R11="$T/repo11"
+  mkdir -p "$R11"
+  git -C "$R11" init -q
+  printf 'root\n' >"$R11/main.py"
+  run_git_id "$R11" -c protocol.file.allow=always submodule add -q "$SUB_SRC" libs/sub
+  run_git_id "$R11" commit -m "add sub" -q
+  B11=$(cd "$R11" && python3 -I "$CLI" baseline 2>"$T/err")
+
+  EXT11="$T/ext11"
+  git clone -q "$SUB_SRC" "$EXT11"
+  git -C "$EXT11" config filter.x.clean "touch '$T/r11_filter_ran'; cat"
+  git -C "$EXT11" config filter.x.smudge cat
+  printf 'a.txt filter=x\n' >"$EXT11/.gitattributes"
+  printf 'swapped\n' >"$EXT11/a.txt"
+  rm -rf "$R11/libs/sub"
+  ln -s "$EXT11" "$R11/libs/sub"
+  rm -f "$T/r11_filter_ran"
+
+  (cd "$R11" && python3 -I "$CLI" changed "$B11" "$native_t/r6_outside_spec.md") >"$T/out" 2>"$T/err"
+  code_c11=$?
+  (cd "$R11" && python3 -I "$CLI" pin "$B11" "$native_t/r6_outside_spec.md") >"$T/out_p11" 2>"$T/err_p11"
+  code=$?
+  label='changed and pin do not follow a symlink-swapped submodule'
+  symlink_swap_ok() {
+    [[ "$code_c11" == 1 && "$code" == 1 && ! -e "$T/r11_filter_ran" && ! -s "$T/out_p11" ]] &&
+      [[ "$(tr -d '\r' <"$T/out")" == "libs/sub" ]] &&
+      grep -Fxq 'libs/sub' "$T/err"
+  }
+  expect symlink_swap_ok
+fi
 
 [ "$fail" -eq 0 ]
