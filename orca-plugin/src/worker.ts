@@ -1101,6 +1101,10 @@ export function createWorker({
       const { runs, tasks, dispatches, unsettledRunIds, failed, listError } = sources
       const hidden = hiddenDashboardWork(runs, tasks, dispatches, Date.now(), unsettledRunIds)
       const openSessions = [...coordinatorIds]
+      const knownSessions = new Set<string>(coordinatorIds)
+      for (const agent of snapshot.agents) {
+        if (agent.terminalId != null) knownSessions.add(agent.terminalId)
+      }
       const nonWorkerTerminals = new Set(
         snapshot.agents.flatMap((agent) => !agent.isWorker && agent.terminalId != null ? [agent.terminalId] : [])
       )
@@ -1129,7 +1133,8 @@ export function createWorker({
           const { coordinatorId } = resolved
           const sessionBoundary = sessionBoundaries.get(coordinatorId)
           const { workers, workspaceCandidates } = workerRows({
-            dispatches, tasks, agents: snapshot.agents, coordinator: coordinatorId, runs, hidden, sessionBoundary
+            dispatches, tasks, agents: snapshot.agents, coordinator: coordinatorId, runs, hidden, sessionBoundary,
+            knownSessions
           })
           const attentionWorkers = workers.filter(({ dispatchId }) => !nonWorkerDispatchIds.has(dispatchId))
           dashboard = {

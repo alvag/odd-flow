@@ -363,3 +363,42 @@ test('sets terminalId on Needs you items only for waiting or blocked focused ter
     assert.equal('terminalId' in item, false)
   }
 })
+
+test('excludes grandchild tasks created by a known session or another dispatch terminal while keeping own, null, and unknown-creator tasks', () => {
+  const result = workerRows({
+    dispatches: [
+      dispatch('own', { workspace: 'ws-own' }),
+      dispatch('null-creator', { workspace: 'ws-null' }),
+      dispatch('unknown-creator', { workspace: 'ws-unknown' }),
+      dispatch('child-open', { terminal: 'child-open-term', state: 'running', workspace: 'ws-child-open' }),
+      dispatch('child-closed-wt', { terminal: 'child-wt-term', state: 'succeeded', workspace: 'ws-child-wt' }),
+      dispatch('gc-open-session', { workspace: 'ws-gc-open' }),
+      dispatch('gc-live-agent', { workspace: 'ws-gc-agent' }),
+      dispatch('gc-other-dispatch', { workspace: 'ws-gc-wt' })
+    ],
+    tasks: [
+      task('own', { created_by_terminal_handle: 'coordinator' }),
+      task('null-creator', { created_by_terminal_handle: null }),
+      task('unknown-creator', { created_by_terminal_handle: 'drifted-handle' }),
+      task('child-open', { created_by_terminal_handle: 'coordinator' }),
+      task('child-closed-wt', { created_by_terminal_handle: 'coordinator' }),
+      task('gc-open-session', { created_by_terminal_handle: 'open-chat-coord' }),
+      task('gc-live-agent', { created_by_terminal_handle: 'live-agent-term' }),
+      task('gc-other-dispatch', { created_by_terminal_handle: 'child-wt-term' })
+    ],
+    agents: [agent('live-agent-term', 'working')],
+    coordinator: 'coordinator',
+    knownSessions: ['coordinator', 'open-chat-coord'],
+    runs: [{ id: 'run', objective: 'Our work', coordinator_handle: 'coordinator', created_at: completed }],
+    hidden: noneHidden
+  })
+
+  assert.deepEqual(
+    result.workers.map(({ dispatchId }) => dispatchId),
+    ['own', 'null-creator', 'unknown-creator', 'child-open', 'child-closed-wt']
+  )
+  assert.deepEqual(
+    [...result.workspaceCandidates],
+    ['ws-own', 'ws-null', 'ws-unknown', 'ws-child-open', 'ws-child-wt']
+  )
+})

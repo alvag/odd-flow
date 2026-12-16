@@ -5015,3 +5015,96 @@ test('focusTerminal switches only to a listed waiting or blocked worker terminal
     await worker.deactivate()
   }
 })
+
+test('excludes grandchild workers created by known sessions or child main dispatches from the parent coordinator dashboard', async (t) => {
+  const root = await temp(t)
+  const otherRoot = await temp(t)
+  const started = '2026-12-10T10:00:00Z'
+  const startedAt = Date.parse(started)
+  const parentCoord: Agent & { stateStartedAt: number } = {
+    terminalId: 'term-parent',
+    title: 'Parent coordinator',
+    agent: 'codex',
+    sessionId: 'sid-parent',
+    state: 'waiting',
+    stateStartedAt: startedAt
+  }
+  const otherOpenCoord: Agent & { stateStartedAt: number } = {
+    terminalId: 'term-other-coord',
+    title: 'Other coordinator',
+    agent: 'claude',
+    sessionId: 'sid-other-coord',
+    state: 'waiting',
+    stateStartedAt: startedAt
+  }
+  const childChatCoord: Agent & { stateStartedAt: number } = {
+    terminalId: null,
+    title: null,
+    agent: 'claude',
+    sessionId: 'sid-child-chat',
+    state: 'working',
+    stateStartedAt: startedAt,
+    task: { title: 'odd-flow: main' }
+  }
+  const allWorkers = [
+    { dispatchId: 'd-own', taskId: 't-own', state: 'running', terminal: 'term-own', agent: 'codex/gpt', workspace: `ws::${root}`, attention: ['escalation'] },
+    { dispatchId: 'd-child-chat', taskId: 't-child-chat', state: 'running', terminal: 'structworker_child', agent: 'claude/opus', workspace: `ws::${root}` },
+    { dispatchId: 'd-child-wt', taskId: 't-child-wt', state: 'running', terminal: 'term-child-wt', agent: 'claude/opus', workspace: `ws::${otherRoot}` },
+    { dispatchId: 'd-gc-chat', taskId: 't-gc-chat', state: 'running', terminal: 'structworker_gc', agent: 'codex/gpt', workspace: `ws::${root}`, attention: ['escalation'] },
+    { dispatchId: 'd-gc-wt', taskId: 't-gc-wt', state: 'running', terminal: 'term-gc-wt', agent: 'codex/gpt', workspace: `ws::${otherRoot}`, attention: ['escalation'] },
+    { dispatchId: 'd-gc-open', taskId: 't-gc-open', state: 'running', terminal: 'term-gc-open', agent: 'codex/gpt', workspace: `ws::${root}`, attention: ['escalation'] }
+  ]
+  const taskRunMap: Record<string, { taskId: string; runId: string }> = {
+    'd-own': { taskId: 't-own', runId: 'r-parent' },
+    'd-child-chat': { taskId: 't-child-chat', runId: 'r-parent' },
+    'd-child-wt': { taskId: 't-child-wt', runId: 'r-parent' },
+    'd-gc-chat': { taskId: 't-gc-chat', runId: 'r-parent' },
+    'd-gc-wt': { taskId: 't-gc-wt', runId: 'r-parent' },
+    'd-gc-open': { taskId: 't-gc-open', runId: 'r-parent' }
+  }
+  const worker = await fixture({ profileScript: currentScript }, [parentCoord, otherOpenCoord, childChatCoord], {
+    runExecutable: async (executable, argv) => {
+      if (executable === 'git') return { stdout: 'main\n', stderr: '' }
+      if (argv[1] === 'worker-list' && !argv.includes('--run')) return cliOk({ workers: allWorkers })
+      if (argv[1] === 'worker-show') {
+        const dispatchId = argv[argv.indexOf('--dispatch') + 1]
+        return cliOk({ dispatchId, ...taskRunMap[dispatchId] })
+      }
+      if (argv[1] === 'run-list') {
+        return cliOk({ runs: [{ id: 'r-parent', objective: 'Parent', coordinator_handle: 'term-parent', created_at: started }] })
+      }
+      if (argv[1] === 'task-list') {
+        return cliOk({
+          runId: 'r-parent',
+          tasks: [
+            { id: 't-own', task_title: 'Own worker', status: 'dispatched', created_at: started, completed_at: null, created_by_terminal_handle: 'term-parent', run_id: 'r-parent', result: null, spec: '# Role: write\nOwn' },
+            { id: 't-child-chat', task_title: 'odd-flow: main', status: 'dispatched', created_at: started, completed_at: null, created_by_terminal_handle: 'term-parent', run_id: 'r-parent', result: null, spec: '# odd-flow: main\nChild chat' },
+            { id: 't-child-wt', task_title: 'Child worktree main', status: 'dispatched', created_at: started, completed_at: null, created_by_terminal_handle: 'term-parent', run_id: 'r-parent', result: null, spec: '# odd-flow: main\nChild wt' },
+            { id: 't-gc-chat', task_title: 'Grandchild from chat', status: 'dispatched', created_at: started, completed_at: null, created_by_terminal_handle: 'structworker_child', run_id: 'r-parent', result: null, spec: '# Role: write\nGC chat' },
+            { id: 't-gc-wt', task_title: 'Grandchild from worktree', status: 'dispatched', created_at: started, completed_at: null, created_by_terminal_handle: 'term-child-wt', run_id: 'r-parent', result: null, spec: '# Role: write\nGC wt' },
+            { id: 't-gc-open', task_title: 'Grandchild from open coord', status: 'dispatched', created_at: started, completed_at: null, created_by_terminal_handle: 'term-other-coord', run_id: 'r-parent', result: null, spec: '# Role: write\nGC open' }
+          ]
+        })
+      }
+      return cliOk({ scope: { run: 'r-parent', source: 'flag' }, workers: allWorkers })
+    }
+  }, {
+    'agents.list': { agents: [parentCoord, otherOpenCoord, childChatCoord] },
+    'workspace.readContext': { workspaceId: 'focus', branch: 'main', displayName: 'Main', terminals: [{ id: 'term-parent' }, { id: 'term-other-coord' }] },
+    'workspace.list': {
+      workspaces: [{ id: 'focus', kind: 'worktree', name: 'Main', path: root, branch: 'main', hostId: 'local' }],
+      truncated: false
+    }
+  })
+  try {
+    const state = await worker.request('state')
+    assert.deepEqual(state.dashboards?.['term-parent'].attention, [
+      { label: 'Own worker — codex/gpt', since: startedAt }
+    ])
+    assert.deepEqual(state.dashboards?.['chat:claude:sid-child-chat'].attention, [
+      { label: 'Grandchild from chat — codex/gpt', since: startedAt }
+    ])
+  } finally {
+    await worker.deactivate()
+  }
+})
