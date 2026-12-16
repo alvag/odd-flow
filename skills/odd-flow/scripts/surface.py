@@ -216,26 +216,197 @@ def _temp_dir():
     return tempfile.TemporaryDirectory()
 
 
-def _snapshot_tree(top, env, tmpdir, *, ignored):
+def _git_objects_dir(top, env):
+    raw = _git_raw(["rev-parse", "--git-path", "objects"], top=top, env=env)
+    return os.path.abspath(str(Path(top) / os.fsdecode(raw).rstrip("\r\n")))
+
+
+def _temp_object_env(top, env, obj_dir):
+    os.makedirs(obj_dir, exist_ok=True)
+    real_obj = _git_objects_dir(top, env)
+    existing_alts = env.get("GIT_ALTERNATE_OBJECT_DIRECTORIES", "")
+    alts = os.pathsep.join([real_obj, existing_alts]) if existing_alts else real_obj
+    return {
+        **env,
+        "GIT_OBJECT_DIRECTORY": obj_dir,
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES": alts,
+    }
+
+
+def _ls_tree_entries(tree_oid, *, top, env, recursive_trees=False):
+    args = ["ls-tree", "-r", "-z"]
+    if recursive_trees:
+        args.append("-t")
+    args.append(tree_oid)
+    raw = _git_raw(args, top=top, env=env)
+    entries = []
+    for record in raw.split(b"\0")[:-1]:
+        meta, path = record.split(b"\t", 1)
+        mode, obj_type, oid = meta.split(b" ")
+        entries.append((mode, obj_type, oid, path))
+    return entries
+
+
+def _missing_objects(oids, *, top, env):
+    if not oids:
+        return []
+    ordered = list(dict.fromkeys(oids))
+    raw = _git_raw(
+        ["cat-file", "--batch-check"],
+        top=top,
+        env=env,
+        input_bytes="".join(f"{oid}\n" for oid in ordered).encode("ascii"),
+    )
+    return [line.split(" ", 1)[0] for line in os.fsdecode(raw).splitlines() if line.endswith(" missing")]
+
+
+def _copy_objects(obj_type, oids, *, top, src_env, dst_env):
+    for oid in _missing_objects(oids, top=top, env=dst_env):
+        raw = _git_raw(["cat-file", obj_type, oid], top=top, env=src_env)
+        written = os.fsdecode(
+            _git_raw(["hash-object", "-t", obj_type, "-w", "--stdin"], top=top, env=dst_env, input_bytes=raw)
+        ).strip()
+        if written != oid:
+            raise SurfaceError(f"copied {obj_type} object mismatch: expected {oid}, got {written}")
+
+
+def _copy_tree_objects(tree_oids, *, top, src_env, dst_env):
+    all_trees = list(dict.fromkeys(tree_oids))
+    for tree_oid in list(all_trees):
+        for _mode, obj_type, oid, _path in _ls_tree_entries(tree_oid, top=top, env=src_env, recursive_trees=True):
+            if obj_type == b"tree":
+                all_trees.append(os.fsdecode(oid))
+    _copy_objects("tree", all_trees, top=top, src_env=src_env, dst_env=dst_env)
+
+
+def _snapshot_tree(top, real_env, obj_env, tmpdir, *, ignored):
     import shutil
 
     snap_index = os.path.join(tmpdir, "snap.index")
-    idx_env = {**env, "GIT_INDEX_FILE": snap_index}
-    idx_raw = _git_raw(["rev-parse", "--git-path", "index"], top=top, env=env)
+    idx_env = {**obj_env, "GIT_INDEX_FILE": snap_index}
+    idx_raw = _git_raw(["rev-parse", "--git-path", "index"], top=top, env=real_env)
     real_index = Path(top) / os.fsdecode(idx_raw).rstrip("\r\n")
     if real_index.is_file():
-        shutil.copyfile(real_index, snap_index)
+        shutil.copy2(real_index, snap_index)
         written = _run_git(["write-tree"], cwd=top, env=idx_env)
         if written.returncode:
             detail = os.fsdecode(written.stderr).strip()
             raise SurfaceError(f"index has unmerged entries ({detail})" if detail else "index has unmerged entries")
         index_tree = os.fsdecode(written.stdout).strip()
     else:
-        if _resolve_optional_rev("HEAD", top=top, env=env) is not None:
+        if _resolve_optional_rev("HEAD", top=top, env=real_env) is not None:
             _git_raw(["read-tree", "HEAD"], top=top, env=idx_env)
         index_tree = os.fsdecode(_git_raw(["write-tree"], top=top, env=idx_env)).strip()
     _git_raw(["add", "-A", "-f"] if ignored else ["add", "-A"], top=top, env=idx_env)
     return os.fsdecode(_git_raw(["write-tree"], top=top, env=idx_env)).strip(), index_tree
+
+
+def _submodule_env(base_env):
+    stripped = {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+    }
+    return {key: value for key, value in base_env.items() if key not in stripped}
+
+
+def _tree_state_diff(base_rev, target_tree, *, top, env):
+    if base_rev is None:
+        return {
+            path.hex(): [os.fsdecode(mode), os.fsdecode(oid)]
+            for mode, _obj_type, oid, path in _ls_tree_entries(target_tree, top=top, env=env)
+        }
+    raw = _git_raw(["diff-tree", "-r", "-z", "--no-renames", "--raw", base_rev, target_tree], top=top, env=env)
+    fields = raw.split(b"\0")[:-1]
+    diff = {}
+    for i in range(0, len(fields), 2):
+        meta_parts = os.fsdecode(fields[i]).split(" ")
+        diff[fields[i + 1].hex()] = [meta_parts[1], meta_parts[3]]
+    return diff
+
+
+def _collect_submodule_states(top, base_env, snap_tree, index_tree, obj_env, tmpdir, *, ignored, prefix=b""):
+    gitlinks = sorted(
+        {
+            path
+            for tree in (snap_tree, index_tree)
+            for mode, obj_type, _oid, path in _ls_tree_entries(tree, top=top, env=obj_env)
+            if mode == b"160000" and obj_type == b"commit"
+        }
+    )
+    states = {}
+    active = set()
+    sub_env = _submodule_env(base_env)
+    for idx, sub_rel in enumerate(gitlinks):
+        full_sub = prefix + sub_rel
+        active.add(full_sub)
+        sub_dir = os.path.join(top, os.fsdecode(sub_rel))
+        if not os.path.isdir(sub_dir) or not os.path.exists(os.path.join(sub_dir, ".git")):
+            continue
+        found = _run_git(["rev-parse", "--show-toplevel"], cwd=sub_dir, env=sub_env)
+        if found.returncode:
+            continue
+        sub_top = os.fsdecode(found.stdout).rstrip("\r\n")
+        if not sub_top or not os.path.samefile(sub_top, sub_dir):
+            continue
+        sub_tmp = os.path.join(tmpdir, f"sub_{idx}")
+        os.makedirs(sub_tmp, exist_ok=True)
+        sub_obj_env = _temp_object_env(sub_top, sub_env, os.path.join(sub_tmp, "objects"))
+        sub_snap_tree, sub_index_tree = _snapshot_tree(sub_top, sub_env, sub_obj_env, sub_tmp, ignored=ignored)
+        sub_head = _resolve_optional_rev("HEAD", top=sub_top, env=sub_env)
+        snap_diff = _tree_state_diff(sub_head, sub_snap_tree, top=sub_top, env=sub_obj_env)
+        index_diff = _tree_state_diff(sub_head, sub_index_tree, top=sub_top, env=sub_obj_env)
+        if snap_diff or index_diff:
+            states[full_sub.hex()] = {"snap": snap_diff, "index": index_diff}
+        nested_states, nested_active = _collect_submodule_states(
+            sub_top,
+            sub_env,
+            sub_snap_tree,
+            sub_index_tree,
+            sub_obj_env,
+            sub_tmp,
+            ignored=ignored,
+            prefix=full_sub + b"/",
+        )
+        states.update(nested_states)
+        active.update(nested_active)
+    return states, active
+
+
+IGNORED_TRAILER = "Surface-Ignored:"
+SUBMODULES_TRAILER = "Surface-Submodules:"
+
+
+def _read_baseline_metadata(baseline, raw_arg, *, top, env):
+    import json
+
+    raw_commit = _git_raw(["cat-file", "commit", baseline], top=top, env=env)
+    _, sep, msg_bytes = raw_commit.partition(b"\n\n")
+    if not sep:
+        raise SurfaceError(f"baseline {raw_arg!r} has invalid commit metadata; it was not made by `surface.py baseline`")
+    ignored = None
+    sub_states = {}
+    for line in msg_bytes.decode("utf-8", "surrogateescape").splitlines():
+        if line.startswith(IGNORED_TRAILER):
+            value = line[len(IGNORED_TRAILER) :].strip()
+            if value == "true":
+                ignored = True
+            elif value == "false":
+                ignored = False
+        elif line.startswith(SUBMODULES_TRAILER):
+            raw_json = line[len(SUBMODULES_TRAILER) :].strip()
+            try:
+                sub_states = json.loads(raw_json)
+            except ValueError as exc:
+                raise SurfaceError(f"baseline {raw_arg!r} has invalid submodule metadata: {exc}") from exc
+    if ignored is None:
+        raise SurfaceError(
+            f"baseline {raw_arg!r} is missing {IGNORED_TRAILER} metadata; it was not made by `surface.py baseline`"
+        )
+    return ignored, sub_states
 
 
 def _diff_names(rev_a, rev_b, *, top, env):
@@ -251,20 +422,30 @@ def _commit_tree(tree, parents, message, *, top, env):
 
 
 def _cmd_baseline(args):
+    import json
+
     env = _git_env()
     top = _git_top(env)
-    with _temp_dir() as tmpdir:
-        snap_tree, index_tree = _snapshot_tree(top, env, tmpdir, ignored=args.ignored)
     head = _resolve_optional_rev("HEAD", top=top, env=env)
+    with _temp_dir() as tmpdir:
+        # Keep baseline blobs in the store when HEAD is unborn (e.g. shadow repos) so git diff works.
+        obj_env = _temp_object_env(top, env, os.path.join(tmpdir, "objects")) if head is not None else env
+        snap_tree, index_tree = _snapshot_tree(top, env, obj_env, tmpdir, ignored=args.ignored)
+        sub_states, _ = _collect_submodule_states(top, env, snap_tree, index_tree, obj_env, tmpdir, ignored=args.ignored)
+        if head is not None:
+            _copy_tree_objects([snap_tree, index_tree], top=top, src_env=obj_env, dst_env=env)
     parents = []
     if head is not None:
         index_commit = _commit_tree(index_tree, [head], "Writer baseline index", top=top, env=env)
         parents = [head, index_commit]
-    print(_commit_tree(snap_tree, parents, "Writer baseline", top=top, env=env))
+    lines = ["Writer baseline", "", f"{IGNORED_TRAILER} {'true' if args.ignored else 'false'}"]
+    if sub_states:
+        lines.append(f"{SUBMODULES_TRAILER} {json.dumps(sub_states, separators=(',', ':'), sort_keys=True)}")
+    print(_commit_tree(snap_tree, parents, "\n".join(lines), top=top, env=env))
     return 0
 
 
-def _checked_snapshot(args, *, print_paths):
+def _checked_snapshot(args, *, tmpdir, print_paths):
     compiled = [_compile_entry(entry) for spec_file in args.spec_files for entry in check(read_spec(spec_file))]
     env = _git_env()
     top = _git_top(env)
@@ -272,60 +453,94 @@ def _checked_snapshot(args, *, print_paths):
     base_index = _resolve_optional_rev(f"{baseline}^2", top=top, env=env)
     if base_index is None and _resolve_optional_rev(f"{baseline}^1", top=top, env=env) is not None:
         raise SurfaceError(f"baseline {args.baseline!r} has no second parent; it was not made by `surface.py baseline`")
-    with _temp_dir() as tmpdir:
-        snap_tree, index_tree = _snapshot_tree(top, env, tmpdir, ignored=args.ignored)
-        changed_bytes = _diff_names(baseline, snap_tree, top=top, env=env)
-        if base_index is not None:
-            changed_bytes = sorted(set(changed_bytes) | set(_diff_names(base_index, index_tree, top=top, env=env)))
-    changed_paths = [os.fsdecode(path) for path in changed_bytes]
+    base_ignored, base_sub_states = _read_baseline_metadata(baseline, args.baseline, top=top, env=env)
+    if base_ignored != args.ignored:
+        expected_flag = "--ignored" if base_ignored else "without --ignored"
+        actual_flag = "--ignored" if args.ignored else "without --ignored"
+        raise SurfaceError(
+            f"baseline {args.baseline!r} was created {expected_flag}, cannot check {actual_flag}; "
+            f"re-run {expected_flag}"
+        )
+    obj_env = _temp_object_env(top, env, os.path.join(tmpdir, "objects"))
+    snap_tree, index_tree = _snapshot_tree(top, env, obj_env, tmpdir, ignored=args.ignored)
+    changed_bytes = _diff_names(baseline, snap_tree, top=top, env=obj_env)
+    if base_index is not None:
+        changed_bytes = sorted(set(changed_bytes) | set(_diff_names(base_index, index_tree, top=top, env=obj_env)))
+    cur_sub_states, active_gitlinks = _collect_submodule_states(
+        top, env, snap_tree, index_tree, obj_env, tmpdir, ignored=args.ignored
+    )
+    sub_changed = set()
+    for sub_hex in set(base_sub_states) | set(cur_sub_states):
+        sub_bytes = bytes.fromhex(sub_hex)
+        if sub_hex not in cur_sub_states and sub_bytes not in active_gitlinks:
+            continue
+        base_entry = base_sub_states.get(sub_hex, {})
+        cur_entry = cur_sub_states.get(sub_hex, {})
+        for kind in ("snap", "index"):
+            base_map = base_entry.get(kind, {})
+            cur_map = cur_entry.get(kind, {})
+            for inner_hex in set(base_map) | set(cur_map):
+                if base_map.get(inner_hex) != cur_map.get(inner_hex):
+                    sub_changed.add(sub_bytes + b"/" + bytes.fromhex(inner_hex))
+    sub_changed_bytes = sorted(sub_changed)
+    all_changed_bytes = sorted(set(changed_bytes) | set(sub_changed_bytes))
+    changed_paths = [os.fsdecode(path) for path in all_changed_bytes]
     if print_paths and changed_paths:
         print("\n".join(changed_paths))
     offending = [path for path in changed_paths if not _matches_surface(path, compiled)]
     if offending:
         sys.stderr.write("odd-flow: outside the allowed edit surfaces:\n" + "\n".join(offending) + "\n")
         return None
-    return env, top, baseline, snap_tree, changed_bytes
+    return env, obj_env, top, baseline, snap_tree, changed_bytes, sub_changed_bytes
 
 
 def _cmd_changed(args):
-    return 1 if _checked_snapshot(args, print_paths=True) is None else 0
+    with _temp_dir() as tmpdir:
+        return 1 if _checked_snapshot(args, tmpdir=tmpdir, print_paths=True) is None else 0
 
 
 def _cmd_pin(args):
-    checked = _checked_snapshot(args, print_paths=False)
-    if checked is None:
-        return 1
-    env, top, baseline, snap_tree, changed_bytes = checked
-    if args.base is not None:
-        base = _resolve_commit(args.base, top=top, env=env)
-    else:
-        parent = _resolve_optional_rev(f"{baseline}^", top=top, env=env)
-        base = parent if parent is not None else baseline
-    if base != baseline and changed_bytes:
-        preexisting = set(_diff_names(base, baseline, top=top, env=env))
-        for path in changed_bytes:
-            if path in preexisting:
-                print(
-                    f"odd-flow: warning: {os.fsdecode(path)} already differed between base and baseline; "
-                    "candidate includes pre-writer changes",
-                    file=sys.stderr,
-                )
     with _temp_dir() as tmpdir:
+        checked = _checked_snapshot(args, tmpdir=tmpdir, print_paths=False)
+        if checked is None:
+            return 1
+        env, obj_env, top, baseline, snap_tree, changed_bytes, sub_changed_bytes = checked
+        if sub_changed_bytes:
+            listed = ", ".join(os.fsdecode(path) for path in sub_changed_bytes)
+            raise SurfaceError(f"cannot pin edits inside a submodule: {listed}")
+        if args.base is not None:
+            base = _resolve_commit(args.base, top=top, env=env)
+        else:
+            parent = _resolve_optional_rev(f"{baseline}^", top=top, env=env)
+            base = parent if parent is not None else baseline
+        if base != baseline and changed_bytes:
+            preexisting = set(_diff_names(base, baseline, top=top, env=env))
+            for path in changed_bytes:
+                if path in preexisting:
+                    print(
+                        f"odd-flow: warning: {os.fsdecode(path)} already differed between base and baseline; "
+                        "candidate includes pre-writer changes",
+                        file=sys.stderr,
+                    )
         pin_index = os.path.join(tmpdir, "pin.index")
         pin_env = {**env, "GIT_INDEX_FILE": pin_index}
         _git_raw(["read-tree", base], top=top, env=pin_env)
         if changed_bytes:
-            ls_raw = _git_raw(["ls-tree", "-r", "-z", snap_tree], top=top, env=env)
-            snap_entries = {}
-            for record in ls_raw.split(b"\0")[:-1]:
-                meta, path = record.split(b"\t", 1)
-                mode, _obj_type, oid = meta.split(b" ")
-                snap_entries[path] = (mode, oid)
+            snap_entries = {
+                path: (mode, obj_type, oid)
+                for mode, obj_type, oid, path in _ls_tree_entries(snap_tree, top=top, env=obj_env)
+            }
+            changed_blobs = [
+                os.fsdecode(snap_entries[path][2])
+                for path in changed_bytes
+                if path in snap_entries and snap_entries[path][1] == b"blob"
+            ]
+            _copy_objects("blob", changed_blobs, top=top, src_env=obj_env, dst_env=env)
             null_oid = b"0" * len(base)
             removals, updates = [], []
             for path in changed_bytes:
                 if path in snap_entries:
-                    mode, oid = snap_entries[path]
+                    mode, _obj_type, oid = snap_entries[path]
                     updates.append(b"%s %s\t%s\0" % (mode, oid, path))
                 else:
                     removals.append(b"0 %s\t%s\0" % (null_oid, path))
