@@ -26,7 +26,7 @@ Template: `assets/profiles.example.json`. The user may edit the file by hand; th
 - Every field is optional. `effort` requires `model`.
 - A role may carry an optional `fallback` (`agent`, `model`, `effort`; at least `agent` or `model`; `effort` requires `model`; no nested `fallback`). An omitted `agent` inherits the primary's resolved agent; `model` and `effort` never inherit. An absent `review-<lens>` or `review-second` inherits `review` whole, `fallback` included; an explicit entry without `fallback` has none.
 - A fallback equal to the primary's agent and model is unusable. For `verify`, `review*` and `refute` it is also unusable when it matches the writer's agent and model, when the same agent has either model unset, or when the writer's agent is unknown.
-- `resolve <role>` adds a `fallback` summary (with `usable` and, if not, `reason`); `resolve <role> --fallback` returns the fallback's launch fields, `used_fallback` and `primary`, and exits 2 when none is configured or usable. `check` also checks fallback agents.
+- `resolve <role>` adds a `fallback` summary (with `usable` and, if not, `reason`); `resolve <role> --fallback` returns the fallback's launch fields, `used_fallback` and `primary`, and exits 2 when none is configured or usable. `check` also checks fallback agents and warns on unusable fallbacks.
 - Any non-optional role missing from the profile (or all when no file exists) uses the current session's agent with its own configured model (no `--model`/`--effort`); optional `advise` has no fallback.
 
 ## Orchestrator mode
@@ -67,7 +67,7 @@ The session binding is keyed by the first variable present: `CLAUDE_CODE_SESSION
 | `/odd-flow --mode full-delegation` | `profile.py session-mode full-delegation`; report its lines and load the mode file it names. Session only; the file is untouched |
 | `/odd-flow --profile-mode B full-delegation` | `profile.py set-mode B full-delegation` (dry run), show its diff, ask to confirm; on yes, add `--yes`, run `profile.py mode` and load the mode file it names |
 | "back to the default profile" | `profile.py clear` |
-| check agents exist in Orca | `profile.py check` |
+| check agents (Orca or PATH) and host readiness | `profile.py check` |
 | remove old session bindings, prompt-hook, and mode-notice records | `profile.py prune --days 30` |
 
 - `prune` removes session bindings and plugin-data hook records older than 30 days by default (file modification time); SessionStart also prunes them automatically.
@@ -80,7 +80,7 @@ In Claude Code the plugin skill is invoked as `/odd-flow:odd-flow <command>`; if
 
 ## Creating a profile
 
-1. Run `profile.py discover --json`. Use only reported agents and models; flag `verified: false` models as suggestions. Agents without listed models use their own configured model (omit `model`/`effort`). For a model whose `efforts` is empty, omit `effort`.
+1. Run `profile.py discover --json` (uses Orca, or falls back to `PATH` CLIs and local metadata when Orca is unavailable, labeled by `"discovery"`). Use only reported agents and models; flag `verified: false` models as suggestions. Agents without listed models use their own configured model (omit `model`/`effort`). For a model whose `efforts` is empty, omit `effort`.
 2. Ask one question per role in order (`explore`, `write`, `verify`, `review`, `refute`), listing discovered agent/model/effort options with one recommended: `explore` fast/low-cost (low/medium effort); `write` capable mid-cost (medium); `verify`, `review`, `refute` strongest (high). Prefer a `verify` agent that differs from `write`, so the verifier is independent. Offer `advise`, `review-<lens>`, and `review-second` only if asked; recommend `review-second` on a different agent or model than `review`.
 3. Never write a model the discovery did not list without saying it is unverified. Before saving, show the accepted roles in one table.
 4. Write the accepted roles with the file tool to a scratch file outside the worktree, as a JSON object of role -> `{ "agent", "model", "effort" }`.

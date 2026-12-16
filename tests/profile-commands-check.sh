@@ -248,5 +248,316 @@ else
   fail=$((fail+1)); echo "FAIL save: could not probe read-only directory permissions"
 fi
 
+# Orca-free PATH discovery and pre-launch readiness checks
+if python3 -I - "$P" "$T" "$orca_cli" <<'PY'
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+import unittest
+
+script, scratch, orca_cli = sys.argv[1:]
+sys.argv[1:] = []
+root = Path(scratch) / "readiness"
+path_bin = root / "path-only"
+orca_bin = root / "orca-bin"
+odd_home = root / "odd-home"
+user_home = root / "user-home"
+codex_home = root / "codex-home"
+state_dir = root / "state"
+for folder in (path_bin, orca_bin, odd_home, user_home, codex_home, state_dir):
+    folder.mkdir(parents=True)
+
+(codex_home / "models_cache.json").write_text(json.dumps({
+    "models": [
+        {"slug": "gpt-path", "visibility": "list", "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}]},
+        {"slug": "gpt-hidden", "visibility": "hide", "supported_reasoning_levels": []},
+    ],
+}), encoding="utf-8")
+
+
+def write_cli(directory, name, body):
+    sh_path = directory / name
+    sh_path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+    sh_path.chmod(0o755)
+    if sys.platform == "win32":
+        sh_exe = shutil.which("sh") or "sh"
+        cmd_path = directory / f"{name}.cmd"
+        cmd_path.write_text(f'@"{sh_exe}" "{sh_path}" %*\r\n', encoding="utf-8")
+        return str(cmd_path)
+    return str(sh_path)
+
+
+for cli in ("claude", "codex", "agy"):
+    write_cli(path_bin, cli, "exit 0")
+
+models_log = root / "orca-models.log"
+orca_ok = write_cli(orca_bin, "orca-ok", 'printf \'{"ok":true,"result":{"agents":[{"id":"antigravity"},{"id":"claude"},{"id":"codex"}]}}\'')
+orca_fail = write_cli(orca_bin, "orca-fail", (
+    f'if [ "$1 $2" = "agent models" ]; then printf "%s\\n" "$*" >> "{models_log}"; exit 0; fi\n'
+    'echo "orca offline" >&2\nexit 1'
+))
+orca_empty = write_cli(orca_bin, "orca-empty", 'printf \'{"ok":true,"result":{"agents":[]}}\'')
+orca_badjson = write_cli(orca_bin, "orca-badjson", 'printf "not json"')
+
+base_env = {
+    "HOME": str(user_home),
+    "USERPROFILE": str(user_home),
+    "PATH": str(path_bin),
+    "ODD_FLOW_HOME": str(odd_home),
+    "CODEX_HOME": str(codex_home),
+    "ODD_FLOW_STATE_DIR": str(state_dir),
+    "CLAUDE_CODE_SESSION_ID": "s1",
+}
+for key in ("SYSTEMROOT", "COMSPEC"):
+    if key in os.environ:
+        base_env[key] = os.environ[key]
+
+
+def run_profile(*args, env_overrides=None, script_path=script):
+    env = dict(base_env)
+    if env_overrides:
+        env.update(env_overrides)
+    return subprocess.run(
+        [sys.executable, "-I", str(script_path), *args],
+        env=env, capture_output=True, text=True, encoding="utf-8",
+    )
+
+
+def set_profiles(profiles, *, default="p"):
+    (odd_home / "profiles.json").write_text(json.dumps({"default": default, "profiles": profiles}), encoding="utf-8")
+
+
+def chmod_755_enforced(folder):
+    probe = folder / "chmod-probe"
+    probe.mkdir(exist_ok=True)
+    probe.chmod(0o755)
+    mode = stat.S_IMODE(probe.stat().st_mode)
+    probe.chmod(0o700)
+    probe.rmdir()
+    return mode == 0o755
+
+
+if os.name == "nt":
+    EXPECTED_AGY_RULE = r"command(regex:orca orchestration (brief|send|check|ask|reply|task-update) [^;&|`$<>()\r\n]*)"
+    ALT_AGY_RULE = r"unsandboxed(regex:orca orchestration (brief|send|check|ask|reply|task-update) [^;&|`$<>()\r\n]*)"
+else:
+    EXPECTED_AGY_RULE = "command(regex:orca orchestration (brief|send|check|ask|reply|task-update))"
+    ALT_AGY_RULE = "unsandboxed(regex:orca orchestration (brief|send|check|ask|reply|task-update))"
+
+
+class DiscoverAndReadinessTests(unittest.TestCase):
+    def setUp(self):
+        models_log.write_text("", encoding="utf-8")
+        set_profiles({"p": {"explore": {"agent": "codex"}, "write": {"agent": "claude"}}})
+        settings = user_home / ".gemini" / "antigravity-cli" / "settings.json"
+        if settings.exists():
+            settings.unlink()
+        tokens = state_dir / "worker-tokens"
+        if tokens.exists():
+            tokens.chmod(0o700)
+            shutil.rmtree(tokens)
+
+    def test_discover_orca_reports_source(self):
+        done = run_profile("discover", "--json", env_overrides={"ORCA_CLI_COMMAND": orca_ok})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        data = json.loads(done.stdout)
+        self.assertEqual(data["discovery"], "orca")
+        self.assertNotIn("orca_error", data)
+        self.assertEqual([a["id"] for a in data["agents"]], ["antigravity", "claude", "codex"])
+
+    def test_discover_orca_empty_list_does_not_fallback_to_path(self):
+        done = run_profile("discover", "--json", env_overrides={"ORCA_CLI_COMMAND": orca_empty})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        data = json.loads(done.stdout)
+        self.assertEqual(data, {"discovery": "orca", "agents": []})
+
+        check = run_profile("check", env_overrides={"ORCA_CLI_COMMAND": orca_empty})
+        self.assertEqual(check.returncode, 1)
+        self.assertTrue(check.stdout.startswith("Orca agents: "), check.stdout)
+        self.assertIn("is not installed or enabled in Orca", check.stdout)
+
+    def test_discover_path_fallback_on_missing_and_nonzero_orca(self):
+        for label, cmd in (("missing", str(root / "missing-orca")), ("nonzero", orca_fail)):
+            with self.subTest(orca=label):
+                models_log.write_text("", encoding="utf-8")
+                done = run_profile("discover", "--json", env_overrides={"ORCA_CLI_COMMAND": cmd})
+                self.assertEqual(done.returncode, 0, done.stderr)
+                data = json.loads(done.stdout)
+                self.assertEqual(data["discovery"], "path")
+                self.assertIn("orca_error", data)
+                self.assertEqual([a["id"] for a in data["agents"]], ["claude", "codex", "antigravity"])
+                by_id = {a["id"]: a for a in data["agents"]}
+                self.assertFalse(by_id["claude"]["verified"])
+                self.assertEqual(by_id["claude"]["source"], "built-in list")
+                self.assertEqual(by_id["codex"]["models"], [{"id": "gpt-path", "efforts": ["low", "high"]}])
+                self.assertTrue(by_id["codex"]["verified"])
+                self.assertEqual(by_id["codex"]["source"], "codex models cache")
+                self.assertEqual(by_id["antigravity"], {"id": "antigravity", "models": [], "verified": None, "source": None})
+                self.assertEqual(models_log.read_text(encoding="utf-8"), "")
+
+                text = run_profile("discover", env_overrides={"ORCA_CLI_COMMAND": cmd})
+                self.assertEqual(text.returncode, 0, text.stderr)
+                first_line = text.stdout.splitlines()[0]
+                self.assertTrue(first_line.startswith("Agents from PATH (Orca unavailable: "), first_line)
+                self.assertIn("codex: gpt-path (low, high) [verified: codex models cache]", text.stdout)
+                self.assertIn("antigravity: agent default model only (no model list found)", text.stdout)
+
+    def test_discover_and_check_fail_closed_on_malformed_orca_json(self):
+        disc = run_profile("discover", "--json", env_overrides={"ORCA_CLI_COMMAND": orca_badjson})
+        self.assertEqual(disc.returncode, 0, disc.stderr)
+        data = json.loads(disc.stdout)
+        self.assertEqual(data["discovery"], "orca")
+        self.assertEqual(data["agents"], [])
+        self.assertIn("orca_error", data)
+
+        chk = run_profile("check", env_overrides={"ORCA_CLI_COMMAND": orca_badjson})
+        self.assertEqual(chk.returncode, 2)
+        self.assertIn("cannot list Orca agents", chk.stderr)
+
+    def test_check_path_agents_and_missing(self):
+        set_profiles({"p": {
+            "explore": {"agent": "antigravity"},
+            "write": {"agent": "claude"},
+            "verify": {"agent": "codex"},
+        }})
+        for label, cmd in (("missing", str(root / "missing-orca")), ("nonzero", orca_fail)):
+            with self.subTest(orca=label):
+                ok = run_profile("check", env_overrides={"ORCA_CLI_COMMAND": cmd})
+                self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+                self.assertIn("PATH agents: antigravity, claude, codex\n", ok.stdout)
+                self.assertIn("Orca unavailable: ", ok.stdout)
+                self.assertNotIn("warning:", ok.stdout)
+
+        set_profiles({"p": {
+            "write": {"agent": "claude"},
+            "verify": {"agent": "codex", "fallback": {"agent": "pi", "model": "m"}},
+            "review": {"agent": "pi"},
+        }})
+        miss = run_profile("check", env_overrides={"ORCA_CLI_COMMAND": str(root / "missing-orca")})
+        self.assertEqual(miss.returncode, 1)
+        self.assertIn("p.review: agent 'pi' is not installed on PATH", miss.stdout)
+        self.assertIn("p.verify.fallback: agent 'pi' is not installed on PATH", miss.stdout)
+
+    def test_check_fallback_usability_warnings(self):
+        set_profiles({"p": {
+            "write": {"agent": "claude", "model": "m-write"},
+            "verify": {"agent": "codex", "model": "g-a", "fallback": {"agent": "codex", "model": "g-a"}},
+            "review": {"agent": "codex", "model": "g-a", "fallback": {"agent": "claude", "model": "m-write"}},
+        }})
+        ok = run_profile("check", env_overrides={"ORCA_CLI_COMMAND": str(root / "missing-orca")})
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        self.assertIn("warning: p.verify.fallback: unusable: same agent and model as primary", ok.stdout)
+        self.assertIn("warning: p.review.fallback: unusable: matches writer (claude / m-write); independent role cannot use it", ok.stdout)
+
+        set_profiles({"p": {
+            "write": {"agent": "claude", "model": "m-write"},
+            "verify": {"agent": "pi", "model": "g-a", "fallback": {"agent": "pi", "model": "g-a"}},
+        }})
+        miss = run_profile("check", env_overrides={"ORCA_CLI_COMMAND": str(root / "missing-orca")})
+        self.assertEqual(miss.returncode, 1)
+        self.assertIn("p.verify: agent 'pi' is not installed on PATH", miss.stdout)
+        self.assertIn("warning: p.verify.fallback: unusable: same agent and model as primary", miss.stdout)
+
+    def test_check_worker_tokens_readiness(self):
+        cmd_env = {"ORCA_CLI_COMMAND": str(root / "missing-orca")}
+        tokens = state_dir / "worker-tokens"
+
+        # Absent: no warning
+        absent = run_profile("check", env_overrides=cmd_env)
+        self.assertEqual(absent.returncode, 0)
+        self.assertNotIn("worker-tokens", absent.stdout)
+
+        # Mode 0700: no warning
+        tokens.mkdir(mode=0o700)
+        clean = run_profile("check", env_overrides=cmd_env)
+        self.assertEqual(clean.returncode, 0)
+        self.assertNotIn("worker-tokens", clean.stdout)
+
+        # Mode 0755 on POSIX: warning with fix hint, exit 0
+        if os.name != "nt" and chmod_755_enforced(root):
+            tokens.chmod(0o755)
+            bad = run_profile("check", env_overrides=cmd_env)
+            self.assertEqual(bad.returncode, 0, bad.stdout + bad.stderr)
+            self.assertIn("warning: ", bad.stdout)
+            self.assertIn(str(tokens), bad.stdout)
+            self.assertIn("with mode 0700", bad.stdout)
+            self.assertIn("chmod 700", bad.stdout)
+
+        # Relative ODD_FLOW_STATE_DIR: warning, exit 0
+        rel = run_profile("check", env_overrides={**cmd_env, "ODD_FLOW_STATE_DIR": "rel/state"})
+        self.assertEqual(rel.returncode, 0)
+        self.assertIn("warning: ", rel.stdout)
+        self.assertIn("ODD_FLOW_STATE_DIR must be an absolute path", rel.stdout)
+
+        # Missing prompt-submit.py hook: skipped warning, exit 0
+        no_hook = root / "no-hook" / "skills" / "odd-flow" / "scripts" / "profile.py"
+        no_hook.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(script, no_hook)
+        skipped = run_profile("check", env_overrides=cmd_env, script_path=no_hook)
+        self.assertEqual(skipped.returncode, 0)
+        self.assertIn("warning: worker-tokens check skipped:", skipped.stdout)
+
+    def test_check_antigravity_lifecycle_allow_rule(self):
+        orca_env = {"ORCA_CLI_COMMAND": orca_ok}
+        settings_path = user_home / ".gemini" / "antigravity-cli" / "settings.json"
+        set_profiles({"p": {
+            "explore": {"agent": "antigravity"},
+            "write": {"agent": "claude"},
+            "verify": {"agent": "codex", "fallback": {"agent": "antigravity", "model": "gem-a"}},
+        }})
+
+        # Missing settings.json -> single warning naming roles, settings path, OS rule JSON string; file not created
+        missing = run_profile("check", env_overrides=orca_env)
+        self.assertEqual(missing.returncode, 0, missing.stdout + missing.stderr)
+        agy_warnings = [line for line in missing.stdout.splitlines() if line.startswith("warning:") and "settings.json" in line]
+        self.assertEqual(len(agy_warnings), 1, missing.stdout)
+        warn = agy_warnings[0]
+        self.assertIn("p.explore", warn)
+        self.assertIn("p.verify.fallback", warn)
+        self.assertIn(str(settings_path), warn)
+        self.assertIn(json.dumps(EXPECTED_AGY_RULE), warn)
+        self.assertFalse(settings_path.exists())
+
+        # Invalid JSON -> warning, file preserved
+        settings_path.parent.mkdir(parents=True, exist_ok=True)
+        settings_path.write_text("{bad", encoding="utf-8")
+        bad = run_profile("check", env_overrides=orca_env)
+        self.assertEqual(bad.returncode, 0)
+        self.assertIn(json.dumps(EXPECTED_AGY_RULE), bad.stdout)
+        self.assertEqual(settings_path.read_text(encoding="utf-8"), "{bad")
+
+        # Valid settings with command(...) or unsandboxed(...) -> warning disappears
+        for rule in (EXPECTED_AGY_RULE, ALT_AGY_RULE):
+            with self.subTest(rule=rule):
+                settings_path.write_text(json.dumps({"permissions": {"allow": [rule]}}), encoding="utf-8")
+                clean = run_profile("check", env_overrides=orca_env)
+                self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
+                self.assertNotIn("warning:", clean.stdout)
+
+        # PATH discovery does not emit the Orca Antigravity rule warning
+        settings_path.unlink()
+        path_only = run_profile("check", env_overrides={"ORCA_CLI_COMMAND": str(root / "missing-orca")})
+        self.assertEqual(path_only.returncode, 0)
+        self.assertNotIn("warning:", path_only.stdout)
+
+        # Orca discovery without Antigravity roles does not emit the warning
+        set_profiles({"p": {"write": {"agent": "claude"}, "verify": {"agent": "codex"}}})
+        no_agy = run_profile("check", env_overrides=orca_env)
+        self.assertEqual(no_agy.returncode, 0)
+        self.assertNotIn("warning:", no_agy.stdout)
+
+
+suite = unittest.defaultTestLoader.loadTestsFromTestCase(DiscoverAndReadinessTests)
+result = unittest.TextTestRunner(verbosity=2).run(suite)
+sys.exit(0 if result.wasSuccessful() else 1)
+PY
+then pass=$((pass+1)); echo "PASS Orca-free discovery and pre-launch readiness checks"
+else fail=$((fail+1)); echo "FAIL Orca-free discovery and pre-launch readiness checks"
+fi
+
 echo "passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]
