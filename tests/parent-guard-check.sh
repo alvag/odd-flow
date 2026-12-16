@@ -578,6 +578,88 @@ if actual_data_dirs != {"prompt-sessions", "session-modes"} or (actual_data_dirs
 else:
     print("PASS S5 plugin data dir holds only prompt-sessions and session-modes")
 
+if symlink_skip:
+    print(f"SKIP symlink-entry checks: {symlink_skip}")
+else:
+    (workspace / "src/link_temp.txt").symlink_to(temp / "x.txt")
+    (workspace / "odd/tasks/target_task.md").write_text("task")
+    (workspace / "src/link_task.md").symlink_to(workspace / "odd/tasks/target_task.md")
+    (workspace / "src/link_ext.txt").symlink_to("/odd-flow-fixture-external/denied.txt")
+    (workspace / "odd/tasks/link_ext.md").symlink_to("/odd-flow-fixture-external/denied.txt")
+    check("workspace symlink pointing into temp is denied", edit("link_temp.txt"), "deny")
+    check("workspace symlink pointing to odd/tasks is denied", edit("link_task.md"), "deny")
+    check("workspace symlink pointing to external is denied", edit("link_ext.txt"), "deny")
+    check("odd/tasks symlink pointing to external asks",
+          edit("../odd/tasks/link_ext.md"), "ask", ("named", "exact diff"))
+
+scratch_under_system_temp = any(
+    scratch.is_relative_to(Path(path).resolve()) for path in ("/tmp", "/private/tmp") if Path(path).exists()
+)
+isolated_temp_fixture = """
+import runpy, sys
+from pathlib import Path
+
+script, temp_dir = sys.argv[1:]
+sys.argv = [script]
+ns = runpy.run_path(script)
+ns["main"].__globals__["system_temp_roots"] = lambda: [Path(temp_dir).resolve()]
+sys.exit(ns["main"]())
+"""
+
+
+def edit_isolated_temp(target, cwd=workspace / "src", **overrides):
+    if not scratch_under_system_temp:
+        return edit(target, cwd=cwd, **overrides)
+    settings = {key: value for key, value in (env | overrides).items() if value is not None}
+    payload = {
+        "tool_name": "Edit", "tool_input": {"file_path": target},
+        "session_id": "parent", "cwd": str(cwd), "agent_id": "",
+    }
+    return subprocess.run(
+        [sys.executable, "-I", "-c", isolated_temp_fixture,
+         str(root / "scripts/pre-tool-use.py"), str(temp)],
+        cwd=scratch, env=settings, input=json.dumps(payload),
+        capture_output=True, text=True, timeout=12,
+    )
+
+
+orca_scratch = scratch / "orca-scratch"
+orca_scratch.mkdir()
+(orca_scratch / "sub").mkdir()
+check("ORCA_CHAT_SCRATCH_DIR file inside valid scratch is allowed",
+      edit_isolated_temp(str(orca_scratch / "notes.md"), ORCA_CHAT_SCRATCH_DIR=str(orca_scratch)))
+check("ORCA_CHAT_SCRATCH_DIR target with .. through scratch asks",
+      edit_isolated_temp(str(orca_scratch / "sub/../notes.md"), ORCA_CHAT_SCRATCH_DIR=str(orca_scratch)),
+      "ask", ("named", "exact diff"))
+check("ORCA_CHAT_SCRATCH_DIR relative env value is not exempt",
+      edit_isolated_temp(str(orca_scratch / "notes.md"), ORCA_CHAT_SCRATCH_DIR="orca-scratch"),
+      "ask", ("named", "exact diff"))
+check("ORCA_CHAT_SCRATCH_DIR ..-containing env value is not exempt",
+      edit_isolated_temp(str(orca_scratch / "notes.md"),
+                         ORCA_CHAT_SCRATCH_DIR=f"{orca_scratch}/../{orca_scratch.name}"),
+      "ask", ("named", "exact diff"))
+cloned_in_scratch = orca_scratch / "cloned-repo"
+(cloned_in_scratch / "src").mkdir(parents=True)
+subprocess.run(["git", "init", "-q", str(cloned_in_scratch)], env=env, check=True)
+check("repo cloned inside ORCA_CHAT_SCRATCH_DIR stays guarded",
+      edit_isolated_temp(str(cloned_in_scratch / "src/a.py"), cwd=cloned_in_scratch,
+                         ORCA_CHAT_SCRATCH_DIR=str(orca_scratch)),
+      "deny", ("bounded writer",))
+if symlink_skip:
+    print(f"SKIP ORCA_CHAT_SCRATCH_DIR symlink checks: {symlink_skip}")
+else:
+    orca_scratch_link = scratch / "orca-scratch-link"
+    orca_scratch_link.symlink_to(orca_scratch, target_is_directory=True)
+    (orca_scratch / "repo_link.py").symlink_to(workspace / "src/code.py")
+    check("ORCA_CHAT_SCRATCH_DIR symlinked final component is not exempt",
+          edit_isolated_temp(str(orca_scratch_link / "notes.md"),
+                             ORCA_CHAT_SCRATCH_DIR=str(orca_scratch_link)),
+          "ask", ("named", "exact diff"))
+    check("symlink inside ORCA_CHAT_SCRATCH_DIR pointing into repo is denied",
+          edit_isolated_temp(str(orca_scratch / "repo_link.py"),
+                             ORCA_CHAT_SCRATCH_DIR=str(orca_scratch)),
+          "deny", ("bounded writer",))
+
 hooks = json.loads((root / "hooks/hooks.json").read_text())["hooks"]
 matched = {tool for entry in hooks["PreToolUse"] for tool in entry["matcher"].split("|")}
 if not {"Agent", "Task", "Bash", "PowerShell", "Edit", "Write", "NotebookEdit"} <= matched:
