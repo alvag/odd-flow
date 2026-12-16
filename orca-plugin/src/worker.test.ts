@@ -2667,7 +2667,7 @@ test('alerts for pending worker attention until the existing scan reports it res
 test("keeps today's status when nothing needs the user", async () => {
   const fixture = await controlsFixture(() => [agent('codex'), { ...dispatched, state: 'working' }], {
     runExecutable: async () => cliOk({ workers: [
-      { dispatchId: 'other-workspace', terminal: 'elsewhere', state: 'ready', attention: ['input'] },
+      { dispatchId: 'other-workspace', terminal: 'elsewhere', state: 'ready', attention: ['unverifiable'] },
       { dispatchId: 'active', terminal: dispatched.terminalId, state: 'ready',
         attention: ['unverifiable', 'root_completion'] },
       ...['succeeded', 'failed', 'cancelled', 'lost'].map((state) => ({
@@ -4383,5 +4383,215 @@ test('cold-loads an older active run beyond the cap when known from the global w
     assert.equal(calls.some((argv) => argv.includes('run_1')), false)
   } finally {
     await worker.deactivate()
+  }
+})
+
+test('alerts once and updates status for an escalated structured chat worker, and shows input attention without alerting', async () => {
+  let attention: string[] = []
+  const dispatches = (): FakeDispatchRecord[] => [{
+    dispatchId: 'd-chat',
+    taskId: 't-chat',
+    runId: 'r-chat',
+    terminal: 'structworker_chat1',
+    state: 'running',
+    agent: 'claude/sonnet',
+    attention
+  }]
+  const tasks: FakeTaskRecord[] = [{
+    id: 't-chat',
+    runId: 'r-chat',
+    task_title: 'Audit chat alerts',
+    spec: '# Role: write\nInspect alerts'
+  }]
+  const fixture = await controlsFixture(() => [agent('codex')], {
+    capabilities: notificationCapabilities,
+    runExecutable: createDispatchClassifierCli(dispatches, () => tasks, [])
+  })
+  try {
+    await fixture.tick()
+    assert.equal(fixture.status()?.text, 'odd: test · organic')
+    assert.equal(fixture.worker.host.callsOf('notifications.show').length, 0)
+
+    attention = ['input']
+    await fixture.tick()
+    assert.equal(fixture.status()?.text, 'odd: ⚠ needs you')
+    assert.equal(fixture.status()?.tooltip, 'Audit chat alerts — claude/sonnet')
+    assert.equal(fixture.worker.host.callsOf('notifications.show').length, 0)
+
+    attention = ['escalation']
+    await fixture.tick()
+    assert.equal(fixture.status()?.text, 'odd: ⚠ needs you')
+    assert.equal(fixture.status()?.tooltip, 'Audit chat alerts — claude/sonnet')
+    assert.deepEqual(fixture.worker.host.callsOf('notifications.show'), [
+      { title: 'Worker needs you', body: 'Audit chat alerts — claude/sonnet, escalated' }
+    ])
+
+    await fixture.tick()
+    assert.equal(fixture.worker.host.callsOf('notifications.show').length, 1)
+
+    attention = []
+    await fixture.tick()
+    assert.equal(fixture.status()?.text, 'odd: test · organic')
+
+    attention = ['escalation']
+    await fixture.tick()
+    assert.equal(fixture.worker.host.callsOf('notifications.show').length, 2)
+  } finally {
+    await fixture.worker.deactivate()
+  }
+})
+
+test('alerts for an escalated off-focus terminal worker with its resolved title and falls back to Worker when unresolved', async () => {
+  let childAttention: string[] = []
+  let noTaskAttention: string[] = []
+  const dispatches = (): FakeDispatchRecord[] => [
+    {
+      dispatchId: 'd-child',
+      taskId: 't-child',
+      runId: 'r-child',
+      terminal: 'term-child-worktree',
+      state: 'running',
+      agent: 'codex/gpt',
+      attention: childAttention
+    },
+    {
+      dispatchId: 'd-notask',
+      taskId: null,
+      terminal: 'term-other-worktree',
+      state: 'running',
+      agent: 'claude/haiku',
+      attention: noTaskAttention
+    }
+  ]
+  const tasks: FakeTaskRecord[] = [{
+    id: 't-child',
+    runId: 'r-child',
+    task_title: 'Child worktree fix',
+    spec: '# Role: write\nFix'
+  }]
+  const fixture = await controlsFixture(() => [agent('codex')], {
+    capabilities: notificationCapabilities,
+    runExecutable: createDispatchClassifierCli(dispatches, () => tasks, [])
+  })
+  try {
+    await fixture.tick()
+    assert.equal(fixture.status()?.text, 'odd: test · organic')
+    assert.equal(fixture.worker.host.callsOf('notifications.show').length, 0)
+
+    childAttention = ['escalation']
+    noTaskAttention = ['escalation']
+    await fixture.tick()
+    await nextTurn()
+    assert.equal(fixture.status()?.text, 'odd: ⚠ needs you')
+    assert.equal(fixture.status()?.tooltip, 'Child worktree fix — codex/gpt\nWorker — claude/haiku')
+    assert.deepEqual(fixture.worker.host.callsOf('notifications.show'), [
+      { title: 'Worker needs you', body: 'Child worktree fix — codex/gpt, escalated' },
+      { title: 'Worker needs you', body: 'Worker — claude/haiku, escalated' }
+    ])
+
+    await fixture.tick()
+    await nextTurn()
+    assert.equal(fixture.worker.host.callsOf('notifications.show').length, 2)
+
+    childAttention = []
+    await fixture.tick()
+    childAttention = ['escalation']
+    await fixture.tick()
+    await nextTurn()
+    assert.equal(fixture.worker.host.callsOf('notifications.show').length, 3)
+  } finally {
+    await fixture.worker.deactivate()
+  }
+})
+
+test('alerts for an escalated chat worker with no coordinator in focus while keeping the status bar hidden', async () => {
+  let attention: string[] = []
+  const dispatches = (): FakeDispatchRecord[] => [{
+    dispatchId: 'd-alone',
+    taskId: 't-alone',
+    runId: 'r-alone',
+    terminal: 'structworker_alone',
+    state: 'running',
+    agent: 'claude/sonnet',
+    attention
+  }]
+  const tasks: FakeTaskRecord[] = [{
+    id: 't-alone',
+    runId: 'r-alone',
+    task_title: 'Background chat work',
+    spec: '# Role: write\nWork'
+  }]
+  const fixture = await controlsFixture(() => [], {
+    capabilities: notificationCapabilities,
+    runExecutable: createDispatchClassifierCli(dispatches, () => tasks, [])
+  })
+  try {
+    await fixture.tick()
+    assert.equal(fixture.status()?.visible, false)
+    assert.equal(fixture.worker.host.callsOf('notifications.show').length, 0)
+
+    attention = ['escalation']
+    await fixture.tick()
+    assert.equal(fixture.status()?.visible, false)
+    assert.deepEqual(fixture.worker.host.callsOf('notifications.show'), [
+      { title: 'Worker needs you', body: 'Background chat work — claude/sonnet, escalated' }
+    ])
+
+    await fixture.tick()
+    assert.equal(fixture.status()?.visible, false)
+    assert.equal(fixture.worker.host.callsOf('notifications.show').length, 1)
+  } finally {
+    await fixture.worker.deactivate()
+  }
+})
+
+test('skips an active # odd-flow: main chat dispatch with escalation from worker alerts and status', async () => {
+  let attention: string[] = []
+  const dispatches = (): FakeDispatchRecord[] => [
+    {
+      dispatchId: 'd-main-chat',
+      taskId: 't-main-chat',
+      runId: 'r-main-chat',
+      terminal: 'structworker_main',
+      state: 'running',
+      agent: 'claude/opus',
+      attention
+    },
+    {
+      dispatchId: 'd-main-null',
+      taskId: 't-main-null',
+      runId: 'r-main-chat',
+      terminal: null,
+      state: 'running',
+      agent: 'codex/gpt',
+      attention
+    }
+  ]
+  const tasks: FakeTaskRecord[] = [
+    {
+      id: 't-main-chat',
+      runId: 'r-main-chat',
+      task_title: 'Main chat coordinator',
+      spec: '# odd-flow: main\nCoordinate'
+    },
+    {
+      id: 't-main-null',
+      runId: 'r-main-chat',
+      task_title: 'Null terminal main',
+      spec: '# odd-flow: main\nCoordinate'
+    }
+  ]
+  const fixture = await controlsFixture(() => [agent('codex')], {
+    capabilities: notificationCapabilities,
+    runExecutable: createDispatchClassifierCli(dispatches, () => tasks, [])
+  })
+  try {
+    await fixture.tick()
+    attention = ['escalation']
+    await fixture.tick()
+    assert.equal(fixture.status()?.text, 'odd: test · organic')
+    assert.equal(fixture.worker.host.callsOf('notifications.show').length, 0)
+  } finally {
+    await fixture.worker.deactivate()
   }
 })

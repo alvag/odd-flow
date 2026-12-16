@@ -433,15 +433,24 @@ sends a prompt, or launches an agent.
 
 In the focused workspace, ODD Flow sends a desktop notification when an active
 worker enters `waiting` or `blocked`, or when its dispatch reports
-`escalation`. Each wait episode alerts once; a worker that resumes and later
-needs attention can alert again. The first refresh records existing waits
-without notifying. If `notifications:show` is unavailable or denied, the
-panel still lists the workers under **Needs you**.
+`escalation`. Active local worker dispatches without a focused terminal row—such
+as structured chat workers (`structworker_*` or no terminal) and workers running
+in another workspace, including child worktrees—also send desktop notifications
+on `escalation` even when no coordinator row is in focus, and appear in the
+`odd: ⚠ needs you` status item when a coordinator is in focus. Dispatches
+classified as `# odd-flow: main` sessions are skipped, and titles come from the
+resolved task lookup with `Worker` as a fallback. Without a coordinator row in
+focus, the status item stays hidden. Each wait episode alerts once; a worker
+that resumes and later needs attention can alert again. The first refresh
+records existing waits without notifying. If `notifications:show` is unavailable
+or denied, the panel still lists the workers under **Needs you**.
 
 A dispatch that reports `input` sends no desktop notification unless the worker
 also meets one of the conditions above. A worker's question goes to its parent
 session first. When the parent session needs you, its own waiting state shows
-in Orca. The panel and status item still show the worker as needing attention.
+in Orca. When a coordinator is in focus, the status item still shows the worker
+as needing attention (for both focused and off-focus or chat workers), and the
+panel lists the coordinator's workers under **Needs you**.
 
 ## Status bar and mode shortcut
 

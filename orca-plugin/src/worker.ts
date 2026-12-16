@@ -322,22 +322,37 @@ function tooltipLines(first: string, second?: string, limit = STATUS_TOOLTIP_LIM
   return `${ellipsize(first, firstLimit)}\n${ellipsize(second, budget - firstLimit)}`
 }
 
-function workerAttention(agents: AgentRow[], activeDispatches: StatusDispatch[]): BlockedAlertCandidate[] {
+function workerAttention(
+  agents: AgentRow[],
+  activeDispatches: StatusDispatch[],
+  taskCache: ReadonlyMap<string, TaskClassification>
+): BlockedAlertCandidate[] {
   const workers: BlockedAlertCandidate[] = []
   const byTerminal = new Map(agents.flatMap((agent) => agent.terminalId ? [[agent.terminalId, agent]] : []))
   const seenTerminals = new Set<string>()
-  for (const { dispatchId, terminal, agent, attention } of activeDispatches) {
-    if (!terminal) continue
-    const row = byTerminal.get(terminal)
-    if (!row || !row.isWorker) continue
-    const state = seenTerminals.has(terminal) ? undefined : row.state
-    seenTerminals.add(terminal)
+  for (const { dispatchId, taskId, terminal, agent, attention } of activeDispatches) {
     const flags = Array.isArray(attention) ? attention : undefined
-    if (!isNeedsHumanState(state) && !hasWorkerAttention(flags)) continue
+    const row = terminal ? byTerminal.get(terminal) : undefined
+    if (terminal && row) {
+      if (!row.isWorker) continue
+      const state = seenTerminals.has(terminal) ? undefined : row.state
+      seenTerminals.add(terminal)
+      if (!isNeedsHumanState(state) && !hasWorkerAttention(flags)) continue
+      workers.push({
+        dispatchId, state, stateStartedAt: row.stateStartedAt, attention: flags,
+        title: row.task?.title || row.title || 'Worker',
+        agent: typeof agent === 'string' && agent ? agent : row.agent
+      })
+      continue
+    }
+    if (!hasWorkerAttention(flags)) continue
+    const classified = taskId ? taskCache.get(taskId) : undefined
+    if (classified?.status === 'resolved' && classified.isMain) continue
     workers.push({
-      dispatchId, state, stateStartedAt: row.stateStartedAt, attention: flags,
-      title: row.task?.title || row.title || 'Worker',
-      agent: typeof agent === 'string' && agent ? agent : row.agent
+      dispatchId,
+      attention: flags,
+      title: (classified?.status === 'resolved' ? classified.title : '') || 'Worker',
+      agent: typeof agent === 'string' && agent ? agent : null
     })
   }
   return workers
@@ -719,7 +734,8 @@ export function createWorker({
     async function classifyAgents(
       agents: readonly (Omit<Agent, 'sessionId'> & { sessionId?: string | null })[],
       dispatches: ReadonlyMap<string, CachedDispatch>,
-      signal: AbortSignal
+      signal: AbortSignal,
+      includeAttention = false
     ): Promise<boolean[]> {
       const focusTerminals = new Set(agents.flatMap(({ terminalId }) => terminalId != null ? [terminalId] : []))
       const hasTaskChat = agents.some((row) => row.terminalId === null && row.task != null)
@@ -738,6 +754,10 @@ export function createWorker({
         if (isChatCandidateDispatch(dispatch)) {
           chatCandidates.push(dispatch)
           if (hasTaskChat) isRelevant = true
+        }
+        if (includeAttention && dispatch.state != null && isActiveDispatch(dispatch.state) &&
+            hasWorkerAttention(dispatch.attention)) {
+          isRelevant = true
         }
         if (isRelevant) relevant.push(dispatch)
       }
@@ -1071,7 +1091,7 @@ export function createWorker({
         }))
         const workerFlags = typeof dispatches === 'string'
           ? undefined
-          : await classifyAgents(listedAgents, dispatches.dispatches, signal)
+          : await classifyAgents(listedAgents, dispatches.dispatches, signal, includeAttention)
         const [profiles, agents] = await Promise.all([
           includeProfiles && !workerCheckError && 'path' in script
             ? readJson<ProfileList>(run, script.path, 'list', cleanEnv, signal) : null,
@@ -1096,6 +1116,7 @@ export function createWorker({
 
     const lifetime = new AbortController()
     const blockedAlerts = createBlockedAlertTracker()
+    let focusedTerminalWaits = new Set<string>()
     let panelOpenError: string | undefined
     let refreshing: Promise<void> | undefined
     let refreshAgain = false
@@ -1163,7 +1184,7 @@ export function createWorker({
             const { agents, error, workerCheckError } = current.snapshot
             const rows = coordinators(current.snapshot)
             const complete = !error && !workerCheckError && activeDispatches !== undefined
-            const workers = complete && rows.length ? workerAttention(agents, activeDispatches) : []
+            const workers = complete ? workerAttention(agents, activeDispatches, taskCache) : []
             const status = statusFor(current.snapshot, rows, workers, panelOpenError)
             try {
               await orca.host.call('statusBar.update', {
@@ -1177,10 +1198,20 @@ export function createWorker({
               const visibleWorkerTerminals = new Set(
                 agents.flatMap((row) => row.terminalId !== null && row.isWorker === true ? [row.terminalId] : [])
               )
+              const waitingDispatchIds = new Set(
+                workers.filter((worker) => isNeedsHumanState(worker.state)).map(({ dispatchId }) => dispatchId)
+              )
               const retain = new Set<string>()
+              const nextTerminalWaits = new Set<string>()
               for (const { dispatchId, terminal } of activeDispatches) {
-                if (!rows.length || !terminal || !visibleWorkerTerminals.has(terminal)) retain.add(dispatchId)
+                if (waitingDispatchIds.has(dispatchId)) {
+                  nextTerminalWaits.add(dispatchId)
+                } else if (focusedTerminalWaits.has(dispatchId) && (!terminal || !visibleWorkerTerminals.has(terminal))) {
+                  nextTerminalWaits.add(dispatchId)
+                  retain.add(dispatchId)
+                }
               }
+              focusedTerminalWaits = nextTerminalWaits
               const notifications = blockedAlerts.update(workers, undefined, retain)
               if (notifications.length) {
                 void deliverBlockedAlerts(orca.host, notifications, {
