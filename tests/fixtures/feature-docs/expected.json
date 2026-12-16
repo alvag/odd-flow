@@ -1,0 +1,120 @@
+{
+  "annotated-status.md": {
+    "title": "Orca profile and mode panel plugin",
+    "branch": "feat/orca-profile-plugin",
+    "tasks": [
+      {
+        "id": "T1",
+        "work": "Done",
+        "status": "done"
+      },
+      {
+        "id": "T2",
+        "work": "Working",
+        "status": "in_progress"
+      },
+      {
+        "id": "T3",
+        "work": "Unknown",
+        "status": "unknown"
+      }
+    ]
+  },
+  "branch-below-header.md": null,
+  "crlf-endings.md": {
+    "title": "CRLF feature",
+    "branch": "feat/crlf",
+    "tasks": [
+      {
+        "id": "T1",
+        "work": "First item",
+        "status": "done"
+      },
+      {
+        "id": "T2",
+        "work": "Second item",
+        "status": "in_progress"
+      }
+    ]
+  },
+  "escaped-pipes.md": {
+    "title": "Orca profile and mode panel plugin",
+    "branch": "feat/orca-profile-plugin",
+    "tasks": [
+      {
+        "id": "T1",
+        "work": "A | B",
+        "status": "blocked"
+      }
+    ]
+  },
+  "header-only.md": {
+    "title": "Orca profile and mode panel plugin",
+    "branch": "feat/orca-profile-plugin",
+    "tasks": []
+  },
+  "lone-cr.md": null,
+  "malformed-separator.md": null,
+  "missing-branch.md": null,
+  "missing-title.md": null,
+  "multi-row.md": {
+    "title": "Orca profile and mode panel plugin",
+    "branch": "feat/orca-profile-plugin",
+    "tasks": [
+      {
+        "id": "T1",
+        "work": "`profile.py list --json` and `show --json` (machine-readable output for the plugin), tests and `references/profiles.md`",
+        "status": "done"
+      },
+      {
+        "id": "T2",
+        "work": "One-time mode-change notice: `session-start.py` records the injected mode, tests and mode docs",
+        "status": "done"
+      },
+      {
+        "id": "T5",
+        "work": "Panel switching: profile select, mode select, clear binding, refresh on agent and workspace events",
+        "status": "in_progress"
+      }
+    ]
+  },
+  "nbsp-after-branch.md": {
+    "title": "NBSP whitespace",
+    "branch": "feat/nbsp",
+    "tasks": [
+      {
+        "id": "T1",
+        "work": "Work",
+        "status": "pending"
+      }
+    ]
+  },
+  "no-table.md": null,
+  "non-ascii-boundary.md": {
+    "title": "Non-ASCII boundary",
+    "branch": "x",
+    "tasks": [
+      {
+        "id": "T1",
+        "work": "Work",
+        "status": "pending"
+      }
+    ]
+  },
+  "wrong-cell-count.md": {
+    "title": "Wrong cell count",
+    "branch": "feat/wrong-cell-count",
+    "tasks": [
+      {
+        "id": "T1",
+        "work": "Kept task",
+        "status": "pending"
+      },
+      {
+        "id": "T3",
+        "work": "Also kept",
+        "status": "done"
+      }
+    ]
+  }
+}

@@ -147,6 +147,10 @@ Implement the export feature from odd/tasks/export.md.
 
 A session you open directly needs no line. In Windows terminals, Orca sends agents other than Codex only a pointer to the task, so the line has no effect and the session stays a worker.
 
+## Feature status
+
+Run `/odd-flow status [--json]` or `python3 -I skills/odd-flow/scripts/status.py [--json]` for a read-only summary of `odd/tasks/*.md` feature documents: title, branch and Git facts (current branch or detached `HEAD`, local branch existence, checked-out state, dirty working tree outside `odd/tasks/`), profile, each task's status and route, the first unfinished task, and `verify_delta.py` outcomes for recorded `Candidates:`.
+
 ## Updating
 
 Run `/odd-flow check [--json]` for a read-only install report, or run `python3 -I skills/odd-flow/scripts/install_check.py [--json]` from the checkout you want to compare against. The report lists missing, changed, or extra shipped files. For each installed ODD Flow Orca plugin, it shows the key, version, source, commit if available, status, and any error when the plugin is not running. It treats a copy as a catalog install only if `source.kind` is a non-empty string other than `local-path`. It compares catalog versions with the newest release in `orca-catalog.json` and all other copies with the checkout. If the catalog versions match, different commits are reported as a difference. If either commit is missing, the text report shows the commit as unknown and compares versions only. The report warns if more than one copy is enabled, since each runs a worker and a prompt hook. Neither command reinstalls anything.
