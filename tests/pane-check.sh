@@ -1028,6 +1028,23 @@ printf '%s\n' '{"default":"test","profiles":{"test":{"write":{"agent":"codex","m
 out=$(open_pane --role review-second --cols 160 --fallback); ec=$?
 expect "review-second fallback matching the writer exits 2 without Orca calls" 2 "$ec" \
   "cannot be used" "$no_calls"
+
+# --author replaces the profile writer in the fallback independence check, as in profile.py resolve.
+printf '%s\n' '{"default":"test","profiles":{"test":{"write":{"agent":"claude","model":"m-fb"},"verify":{"agent":"codex","model":"g-a","fallback":{"agent":"claude","model":"m-fb","effort":"low"}}}}}' >"$T/profiles.json"
+layout "$p"
+out=$(open_pane --spec-file "$T/verify-spec.md" --cols 160 --fallback --author codex/g-z); ec=$?
+expect "--author unblocks a fallback that matches only the profile writer" 0 "$ec" \
+  '"role": "verify", "agent": "claude", "model": "m-fb", "effort": "low", "used_fallback": true' "$list_call$fb_right_call$title_call"
+printf '%s\n' '{"default":"test","profiles":{"test":{"write":{"agent":"antigravity"},"verify":{"agent":"codex","model":"g-a","fallback":{"agent":"claude","model":"m-fb","effort":"low"}}}}}' >"$T/profiles.json"
+out=$(open_pane --spec-file "$T/verify-spec.md" --cols 160 --fallback --author claude/m-fb); ec=$?
+expect "--author matching the fallback exits 2 without Orca calls" 2 "$ec" \
+  "matches writer (claude / m-fb)" "$no_calls"
+out=$(open_pane --spec-file "$T/verify-spec.md" --cols 160 --author codex/g-z); ec=$?
+expect "--author without --fallback exits 2 without Orca calls" 2 "$ec" \
+  "--author requires --fallback" "$no_calls"
+out=$(open_pane --spec-file "$T/verify-spec.md" --cols 160 --fallback --author codex/); ec=$?
+expect "malformed --author exits 2 without Orca calls" 2 "$ec" \
+  "invalid --author 'codex/'" "$no_calls"
 printf '%s\n' '{"default":"test","profiles":{"test":{"write":{"agent":"antigravity"}}}}' >"$T/profiles.json"
 out=$(open_pane --spec-file "$T/advise-spec.md" --cols 160 --fallback); ec=$?
 expect "fallback for unconfigured advise exits 2 without Orca calls" 2 "$ec" \

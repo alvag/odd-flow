@@ -409,6 +409,8 @@ def resolve_open_role(args):
 
 
 def open_pane(args):
+    if args.author is not None and not args.fallback:
+        raise ProfileError("--author requires --fallback")
     role_name = resolve_open_role(args)
     if args.spec_file is not None and role_base(role_name) == "write":
         surface.check(surface.read_spec(args.spec_file))
@@ -416,7 +418,7 @@ def open_pane(args):
     chat = None if parent is not None else orca_chat()
     if parent is None and chat is None:
         raise ProfileError(orca_line())
-    role = resolve_role(load_profiles(), role_name, use_fallback=args.fallback)
+    role = resolve_role(load_profiles(), role_name, use_fallback=args.fallback, author=args.author)
     if not role.get("configured", True):
         raise ProfileError(f"role '{role_name}' is not configured in profile '{role['profile'] or 'none'}'")
     if chat is not None:
@@ -586,6 +588,9 @@ def main():
     open_cmd.add_argument("--title", required=True)
     open_cmd.add_argument("--cols", type=int, help="override the measured parent width")
     open_cmd.add_argument("--fallback", action="store_true", help="open a split pane or tab for the role's configured fallback instead")
+    open_cmd.add_argument(
+        "--author", help="with --fallback, check independence against <agent>[/<model>] instead of write"
+    )
     open_cmd.add_argument("--json", action="store_true")
     args = parser.parse_args()
     try:

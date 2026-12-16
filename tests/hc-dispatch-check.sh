@@ -762,7 +762,7 @@ ec=$?
 CHECK_CODE='
 ec, out = int(sys.argv[1]), " ".join(sys.argv[2].split())
 assert ec == 0, f"ec={ec} out={out}"
-want = "JSON manifest file (array or {\"workers\": [...]}; keys: spec_file, name, optional role, cwd, report_file, hidden, fallback)"
+want = "JSON manifest file (array or {\"workers\": [...]}; keys: spec_file, name, optional role, cwd, report_file, hidden, fallback, author)"
 assert want in out, out
 '
 check_py "batch --help documents manifest schema keys" "$ec" "$out"
@@ -1214,6 +1214,54 @@ fi
 override_profile=fb reject "batch rejects a non-boolean fallback" 2 "manifest worker[0] 'fallback' must be a boolean" \
   batch --manifest "$T/manifests/fallback-bad.json" --cwd "$T/work" --json
 no_hc_calls "batch with a non-boolean fallback does not call hc"
+
+# --author (manifest "author") replaces the profile writer in the fallback independence check.
+out=$(override_profile=fb-same-writer rt launch --spec-file "$T/specs/verify.md" --name "fba-1" --cwd "$T/work" --fallback --author codex/g-z --json)
+ec=$?
+CHECK_CODE='
+ec, out, log_path = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+assert ec == 0, f"ec={ec} out={out}"
+data = json.loads(out)
+assert (data["agent"], data["model"], data["effort"]) == ("claude", "m-w", "low"), data
+assert data["used_fallback"] is True, data
+'
+if ((skip_multiline_argv)); then
+  echo "SKIP launch --fallback --author: csc.exe is missing, so the mock hc cannot pass a multi-line prompt"
+else
+  check_py "launch --author unblocks a fallback that matches only the profile writer" "$ec" "$out" "$T/hc.log"
+fi
+override_profile=fb reject "launch --author matching the fallback is rejected" 2 "matches writer (pi / pi-b)" \
+  launch --spec-file "$T/specs/verify.md" --name "fba-2" --cwd "$T/work" --fallback --author pi/pi-b --json
+no_hc_calls "launch --author matching the fallback does not call hc"
+override_profile=fb reject "launch --author without --fallback is rejected" 2 "--author requires --fallback" \
+  launch --spec-file "$T/specs/verify.md" --name "fba-3" --cwd "$T/work" --author codex/g-z --json
+no_hc_calls "launch --author without --fallback does not call hc"
+override_profile=fb reject "launch rejects a malformed --author" 2 "invalid --author 'codex/'" \
+  launch --spec-file "$T/specs/verify.md" --name "fba-4" --cwd "$T/work" --fallback --author codex/ --json
+no_hc_calls "launch with a malformed --author does not call hc"
+
+printf '%s\n' "{\"workers\":[{\"spec_file\":\"$T/specs/verify.md\",\"name\":\"fbam-1\",\"fallback\":true,\"author\":\"codex/g-z\"}]}" >"$T/manifests/author-ok.json"
+printf '%s\n' "{\"workers\":[{\"spec_file\":\"$T/specs/verify.md\",\"name\":\"fbam-2\",\"author\":\"codex/g-z\"}]}" >"$T/manifests/author-no-fallback.json"
+printf '%s\n' "{\"workers\":[{\"spec_file\":\"$T/specs/verify.md\",\"name\":\"fbam-3\",\"fallback\":true,\"author\":7}]}" >"$T/manifests/author-bad.json"
+out=$(override_profile=fb-same-writer rt batch --manifest "$T/manifests/author-ok.json" --cwd "$T/work" --json)
+ec=$?
+CHECK_CODE='
+ec, out, log_path = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+assert ec == 0, f"ec={ec} out={out}"
+workers = json.loads(out)["workers"]
+assert [(w["agent"], w["model"], w.get("used_fallback")) for w in workers] == [("claude", "m-w", True)], workers
+'
+if ((skip_multiline_argv)); then
+  echo "SKIP batch author: csc.exe is missing, so the mock hc cannot pass a multi-line prompt"
+else
+  check_py "batch manifest author unblocks a fallback that matches only the profile writer" "$ec" "$out" "$T/hc.log"
+fi
+override_profile=fb reject "batch rejects author without fallback" 2 "manifest worker[0] 'author' requires 'fallback': true" \
+  batch --manifest "$T/manifests/author-no-fallback.json" --cwd "$T/work" --json
+no_hc_calls "batch with author but no fallback does not call hc"
+override_profile=fb reject "batch rejects a non-string author" 2 "manifest worker[0] 'author' must be a non-empty string" \
+  batch --manifest "$T/manifests/author-bad.json" --cwd "$T/work" --json
+no_hc_calls "batch with a non-string author does not call hc"
 
 echo "passed=$pass failed=$fail scratch=$T"
 [ "$fail" -eq 0 ]
