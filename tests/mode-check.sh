@@ -83,6 +83,36 @@ expect "unknown mode value rejected" "workflow 'A': unknown orchestratorMode 'fu
 ARGS="mode --json"; out=$(run ODD_ORCHESTRATOR_MODE=organic); ec=$?
 expect "mode --json reports null profile source when the override bypasses an invalid file" '"profile_source": null' "$out" 0 $ec
 
+write '{"default":[],"profiles":{}}'
+ARGS="list"; out=$(run CLAUDE_CODE_SESSION_ID=s9); ec=$?
+expect "non-string default rejected" "'default' must be a string" "$out" 2 $ec
+ARGS="mode --json"; out=$(run CLAUDE_CODE_SESSION_ID=s9 ODD_ORCHESTRATOR_MODE=full-delegation); ec=$?
+expect "override survives a non-string default" '"mode": "full-delegation"' "$out" 0 $ec
+
+printf '{"profiles":{}}' | iconv -f UTF-8 -t UTF-16 > "$T/profiles.json"
+ARGS="list"; out=$(run CLAUDE_CODE_SESSION_ID=s9); ec=$?
+expect "non-UTF-8 profiles rejected" "cannot read profiles: not UTF-8" "$out" 2 $ec
+ARGS="mode --json"; out=$(run CLAUDE_CODE_SESSION_ID=s9 ODD_ORCHESTRATOR_MODE=full-delegation); ec=$?
+expect "override survives non-UTF-8 profiles" '"mode": "full-delegation"' "$out" 0 $ec
+
+python3 -c "print('{\"default\":' + '[' * 200000 + ']' * 200000 + ',\"profiles\":{}}')" > "$T/profiles.json"
+ARGS="mode --json"; out=$(run CLAUDE_CODE_SESSION_ID=s9 ODD_ORCHESTRATOR_MODE=full-delegation); ec=$?
+expect "override survives profiles nested beyond the parser limit" '"mode": "full-delegation"' "$out" 0 $ec
+
+write "$TWO"
+mkdir -p "$T/sessions"
+python3 -c "print('{\"profile\":' + '9' * 5000 + '}')" > "$T/sessions/s11.json"
+ARGS="mode --json"; out=$(run CLAUDE_CODE_SESSION_ID=s11 ODD_ORCHESTRATOR_MODE=full-delegation); ec=$?
+expect "override survives a session binding with an oversized integer" '"mode": "full-delegation"' "$out" 0 $ec
+rm -f "$T/sessions/s11.json"
+
+printf '{"profile":"A"}' | iconv -f UTF-8 -t UTF-16 > "$T/sessions/s10.json"
+ARGS="show"; out=$(run CLAUDE_CODE_SESSION_ID=s10); ec=$?
+expect "non-UTF-8 session binding rejected" "unreadable session binding: not UTF-8" "$out" 2 $ec
+ARGS="mode --json"; out=$(run CLAUDE_CODE_SESSION_ID=s10 ODD_ORCHESTRATOR_MODE=full-delegation); ec=$?
+expect "override survives a non-UTF-8 session binding" '"mode": "full-delegation"' "$out" 0 $ec
+rm -f "$T/sessions/s10.json"
+
 write '{"profiles":{"A":{}},"workflow":{"Z":{"orchestratorMode":"organic"}}}'
 ARGS="list"; out=$(run CLAUDE_CODE_SESSION_ID=s9); ec=$?
 expect "workflow entry for an undefined profile rejected" "workflow 'Z': profile is not defined" "$out" 2 $ec
