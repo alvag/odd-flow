@@ -225,10 +225,17 @@ def _snapshot_tree(top, env, tmpdir, *, ignored):
     real_index = Path(top) / os.fsdecode(idx_raw).rstrip("\r\n")
     if real_index.is_file():
         shutil.copyfile(real_index, snap_index)
-    elif _resolve_optional_rev("HEAD", top=top, env=env) is not None:
-        _git_raw(["read-tree", "HEAD"], top=top, env=idx_env)
+        written = _run_git(["write-tree"], cwd=top, env=idx_env)
+        if written.returncode:
+            detail = os.fsdecode(written.stderr).strip()
+            raise SurfaceError(f"index has unmerged entries ({detail})" if detail else "index has unmerged entries")
+        index_tree = os.fsdecode(written.stdout).strip()
+    else:
+        if _resolve_optional_rev("HEAD", top=top, env=env) is not None:
+            _git_raw(["read-tree", "HEAD"], top=top, env=idx_env)
+        index_tree = os.fsdecode(_git_raw(["write-tree"], top=top, env=idx_env)).strip()
     _git_raw(["add", "-A", "-f"] if ignored else ["add", "-A"], top=top, env=idx_env)
-    return os.fsdecode(_git_raw(["write-tree"], top=top, env=idx_env)).strip()
+    return os.fsdecode(_git_raw(["write-tree"], top=top, env=idx_env)).strip(), index_tree
 
 
 def _diff_names(rev_a, rev_b, *, top, env):
@@ -247,50 +254,64 @@ def _cmd_baseline(args):
     env = _git_env()
     top = _git_top(env)
     with _temp_dir() as tmpdir:
-        tree = _snapshot_tree(top, env, tmpdir, ignored=args.ignored)
+        snap_tree, index_tree = _snapshot_tree(top, env, tmpdir, ignored=args.ignored)
     head = _resolve_optional_rev("HEAD", top=top, env=env)
-    print(_commit_tree(tree, [head] if head else [], "Writer baseline", top=top, env=env))
+    parents = []
+    if head is not None:
+        index_commit = _commit_tree(index_tree, [head], "Writer baseline index", top=top, env=env)
+        parents = [head, index_commit]
+    print(_commit_tree(snap_tree, parents, "Writer baseline", top=top, env=env))
     return 0
 
 
-def _cmd_changed(args):
+def _checked_snapshot(args, *, print_paths):
     compiled = [_compile_entry(entry) for spec_file in args.spec_files for entry in check(read_spec(spec_file))]
     env = _git_env()
     top = _git_top(env)
     baseline = _resolve_commit(args.baseline, top=top, env=env)
+    head = _resolve_optional_rev("HEAD", top=top, env=env)
+    base_index = _resolve_optional_rev(f"{baseline}^2", top=top, env=env)
+    if base_index is None and (head is not None or _resolve_optional_rev(f"{baseline}^1", top=top, env=env) is not None):
+        raise SurfaceError(f"baseline {args.baseline!r} has no second parent; it was not made by `surface.py baseline`")
     with _temp_dir() as tmpdir:
-        snap_tree = _snapshot_tree(top, env, tmpdir, ignored=args.ignored)
-    changed_paths = [os.fsdecode(path) for path in _diff_names(baseline, snap_tree, top=top, env=env)]
-    if changed_paths:
+        snap_tree, index_tree = _snapshot_tree(top, env, tmpdir, ignored=args.ignored)
+        changed_bytes = _diff_names(baseline, snap_tree, top=top, env=env)
+        if base_index is not None:
+            changed_bytes = sorted(set(changed_bytes) | set(_diff_names(base_index, index_tree, top=top, env=env)))
+    changed_paths = [os.fsdecode(path) for path in changed_bytes]
+    if print_paths and changed_paths:
         print("\n".join(changed_paths))
     offending = [path for path in changed_paths if not _matches_surface(path, compiled)]
     if offending:
         sys.stderr.write("odd-flow: outside the allowed edit surfaces:\n" + "\n".join(offending) + "\n")
-        return 1
-    return 0
+        return None
+    return env, top, baseline, snap_tree, changed_bytes
+
+
+def _cmd_changed(args):
+    return 1 if _checked_snapshot(args, print_paths=True) is None else 0
 
 
 def _cmd_pin(args):
-    env = _git_env()
-    top = _git_top(env)
-    baseline = _resolve_commit(args.baseline, top=top, env=env)
+    checked = _checked_snapshot(args, print_paths=False)
+    if checked is None:
+        return 1
+    env, top, baseline, snap_tree, changed_bytes = checked
     if args.base is not None:
         base = _resolve_commit(args.base, top=top, env=env)
     else:
         parent = _resolve_optional_rev(f"{baseline}^", top=top, env=env)
         base = parent if parent is not None else baseline
+    if base != baseline and changed_bytes:
+        preexisting = set(_diff_names(base, baseline, top=top, env=env))
+        for path in changed_bytes:
+            if path in preexisting:
+                print(
+                    f"odd-flow: warning: {os.fsdecode(path)} already differed between base and baseline; "
+                    "candidate includes pre-writer changes",
+                    file=sys.stderr,
+                )
     with _temp_dir() as tmpdir:
-        snap_tree = _snapshot_tree(top, env, tmpdir, ignored=args.ignored)
-        changed_bytes = _diff_names(baseline, snap_tree, top=top, env=env)
-        if base != baseline and changed_bytes:
-            preexisting = set(_diff_names(base, baseline, top=top, env=env))
-            for path in changed_bytes:
-                if path in preexisting:
-                    print(
-                        f"odd-flow: warning: {os.fsdecode(path)} already differed between base and baseline; "
-                        "candidate includes pre-writer changes",
-                        file=sys.stderr,
-                    )
         pin_index = os.path.join(tmpdir, "pin.index")
         pin_env = {**env, "GIT_INDEX_FILE": pin_index}
         _git_raw(["read-tree", base], top=top, env=pin_env)
@@ -340,6 +361,7 @@ def main():
 
     pin_parser = subparsers.add_parser("pin")
     pin_parser.add_argument("baseline")
+    pin_parser.add_argument("spec_files", nargs="+")
     pin_parser.add_argument("--base")
     pin_parser.add_argument("--ignored", action="store_true")
     pin_parser.add_argument("-m", "--message")

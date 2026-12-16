@@ -23,4 +23,4 @@ The forced baseline hashes and stores every ignored file, including dependency a
 
 A folder containing nested Git repositories is out of scope for shadow checks; dispatch each nested repository as its own Git workspace.
 
-On return, run `surface.py changed <baseline> <spec-file>... --ignored` and pin the candidate with `surface.py pin <baseline> --ignored` under the same `GIT_DIR` and `GIT_WORK_TREE` variables. Give `verify` the shadow Git directory with both commit pins. The parent removes `G` at close.
+On return, run `surface.py changed <baseline> <spec-file>... --ignored` and pin the candidate with `surface.py pin <baseline> <spec-file>... --ignored` under the same `GIT_DIR` and `GIT_WORK_TREE` variables. Give `verify` the shadow Git directory with both commit pins. The parent removes `G` at close.

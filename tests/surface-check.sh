@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Exercise only the public CLI and Claude Code hook payload.
 set -u
-unset CLAUDE_PLUGIN_DATA PLUGIN_DATA
+unset CLAUDE_PLUGIN_DATA PLUGIN_DATA GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 CLI="$ROOT/skills/odd-flow/scripts/surface.py"
 HOOK="$ROOT/scripts/pre-tool-use.py"
@@ -359,7 +359,8 @@ code=$?
 label='baseline succeeds without configured identity from a subdir'
 baseline_ok() {
   [[ "$code" == 0 && ! -s "$T/err" && -n "$BASELINE" ]] &&
-    [[ "$(git -C "$R1" rev-list --parents -n1 "$BASELINE")" == "$BASELINE $BASE_HEAD" ]]
+    [[ "$(git -C "$R1" rev-parse "$BASELINE^1")" == "$BASE_HEAD" ]] &&
+    git -C "$R1" rev-parse --verify --quiet "$BASELINE^2" >/dev/null
 }
 expect baseline_ok
 
@@ -412,7 +413,7 @@ expect sibling_reject
 rm -f "$R1/notes/extra2.txt"
 
 # Pin candidate commit without identity configured; warns on pre_dirty.py, excludes pre_untracked.txt.
-CAND=$(cd "$R1/src" && python3 -I "$CLI" pin "$BASELINE" -m "cand msg" 2>"$T/err")
+CAND=$(cd "$R1/src" && python3 -I "$CLI" pin "$BASELINE" "$native_t/spec1.md" "$native_t/spec2.md" -m "cand msg" 2>"$T/err")
 code=$?
 label='pin creates single-parent candidate with only writer paths and warns on pre-existing dirty edit'
 pin_ok() {
@@ -432,7 +433,7 @@ run_git_id "$R1" commit --allow-empty -m "parent advance" -q
 NEW_BASE=$(git -C "$R1" rev-parse HEAD)
 # Reset state snapshot check baseline after our explicit commit? No, check before/after pin specifically!
 snapshot_git_state "$R1" "$T/state_before_pin2"
-CAND2=$(cd "$R1" && python3 -I "$CLI" pin "$BASELINE" --base "$NEW_BASE" 2>"$T/err")
+CAND2=$(cd "$R1" && python3 -I "$CLI" pin "$BASELINE" "$native_t/spec1.md" "$native_t/spec2.md" --base "$NEW_BASE" 2>"$T/err")
 code=$?
 snapshot_git_state "$R1" "$T/state_after_pin2"
 label='pin --base uses explicit base commit and leaves real index, HEAD, refs, status untouched'
@@ -466,7 +467,7 @@ EOF
 snapshot_git_state "$R2" "$T/r2_before_pin"
 (cd "$R2" && python3 -I "$CLI" changed "$B2" "$native_t/r2_spec.md") >"$T/out" 2>"$T/err"
 code_c=$?
-P2=$(cd "$R2" && python3 -I "$CLI" pin "$B2" 2>"$T/err")
+P2=$(cd "$R2" && python3 -I "$CLI" pin "$B2" "$native_t/r2_spec.md" 2>"$T/err")
 code_p=$?
 snapshot_git_state "$R2" "$T/r2_after_pin"
 label='baseline, changed, and pin leave real index, HEAD, refs, and status byte-identical'
@@ -514,7 +515,7 @@ shadow_changed_ok() {
 }
 expect shadow_changed_ok
 
-SP=$(GIT_DIR="$G_DIR/.git" GIT_WORK_TREE="$F_DIR" python3 -I "$CLI" pin "$SB" --ignored 2>"$T/err")
+SP=$(GIT_DIR="$G_DIR/.git" GIT_WORK_TREE="$F_DIR" python3 -I "$CLI" pin "$SB" "$native_t/shadow_spec.md" --ignored 2>"$T/err")
 code=$?
 label='shadow pin --ignored uses baseline as parent and pins ignored add and deletion'
 shadow_pin_ok() {
@@ -531,10 +532,89 @@ label='changed with bad baseline exits 2 with odd-flow error'
 bad_changed() { [[ "$code" == 2 && ! -s "$T/out" ]] && grep -Fq 'odd-flow: ' "$T/err"; }
 expect bad_changed
 
-(cd "$R2" && python3 -I "$CLI" pin "not-a-commit") >"$T/out" 2>"$T/err"
+(cd "$R2" && python3 -I "$CLI" pin "not-a-commit" "$native_t/r2_spec.md") >"$T/out" 2>"$T/err"
 code=$?
 label='pin with bad baseline exits 2 with odd-flow error'
 bad_pin() { [[ "$code" == 2 && ! -s "$T/out" ]] && grep -Fq 'odd-flow: ' "$T/err"; }
 expect bad_pin
+
+# Staged out-of-surface edit with worktree restored from HEAD must be caught by changed and pin.
+R3="$T/repo3"
+mkdir -p "$R3"
+git -C "$R3" init -q
+printf 'a0\n' >"$R3/allowed.py"
+printf 'l0\n' >"$R3/locked.py"
+run_git_id "$R3" add -A
+run_git_id "$R3" commit -m init -q
+cat >"$T/r3_spec.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `allowed.py`
+EOF
+B3=$(cd "$R3" && python3 -I "$CLI" baseline 2>"$T/err")
+printf 'staged-out\n' >"$R3/locked.py"
+git -C "$R3" add "$R3/locked.py"
+printf 'l0\n' >"$R3/locked.py"
+(cd "$R3" && python3 -I "$CLI" changed "$B3" "$native_t/r3_spec.md") >"$T/out" 2>"$T/err"
+code=$?
+label='changed catches staged out-of-surface edit after worktree restore'
+staged_restored_changed() {
+  [[ "$code" == 1 ]] &&
+    [[ "$(tr -d '\r' <"$T/out")" == "locked.py" ]] &&
+    grep -Fq 'odd-flow: outside the allowed edit surfaces:' "$T/err" &&
+    grep -Fq 'locked.py' "$T/err"
+}
+expect staged_restored_changed
+
+(cd "$R3" && python3 -I "$CLI" pin "$B3" "$native_t/r3_spec.md") >"$T/out" 2>"$T/err"
+code=$?
+label='pin refuses staged out-of-surface edit with no commit'
+staged_restored_pin() {
+  [[ "$code" == 1 && ! -s "$T/out" ]] &&
+    grep -Fq 'odd-flow: outside the allowed edit surfaces:' "$T/err" &&
+    grep -Fq 'locked.py' "$T/err"
+}
+expect staged_restored_pin
+
+# pin refuses an out-of-surface edit made after a passing changed check.
+git -C "$R3" reset -q HEAD -- "$R3/locked.py"
+printf 'a1\n' >"$R3/allowed.py"
+(cd "$R3" && python3 -I "$CLI" changed "$B3" "$native_t/r3_spec.md") >"$T/out" 2>"$T/err"
+code_pass=$?
+printf 'late\n' >"$R3/locked.py"
+(cd "$R3" && python3 -I "$CLI" pin "$B3" "$native_t/r3_spec.md") >"$T/out" 2>"$T/err"
+code=$?
+label='pin refuses out-of-surface edit added after passing changed'
+pin_recheck_refuse() {
+  [[ "$code_pass" == 0 && "$code" == 1 && ! -s "$T/out" ]] &&
+    grep -Fq 'odd-flow: outside the allowed edit surfaces:' "$T/err" &&
+    grep -Fq 'locked.py' "$T/err"
+}
+expect pin_recheck_refuse
+rm -f "$R3/locked.py"
+git -C "$R3" checkout -- "$R3/locked.py" "$R3/allowed.py"
+
+# A baseline commit without a second parent (such as HEAD) exits 2.
+(cd "$R3" && python3 -I "$CLI" changed HEAD "$native_t/r3_spec.md") >"$T/out" 2>"$T/err"
+code=$?
+label='changed rejects HEAD without a second parent'
+missing_p2_changed() { [[ "$code" == 2 && ! -s "$T/out" ]] && grep -Fq 'odd-flow: ' "$T/err"; }
+expect missing_p2_changed
+
+(cd "$R3" && python3 -I "$CLI" pin HEAD "$native_t/r3_spec.md") >"$T/out" 2>"$T/err"
+code=$?
+label='pin rejects HEAD without a second parent'
+missing_p2_pin() { [[ "$code" == 2 && ! -s "$T/out" ]] && grep -Fq 'odd-flow: ' "$T/err"; }
+expect missing_p2_pin
+
+# Unmerged index entries exit 2 with odd-flow: message.
+BLOB=$(git -C "$R3" rev-parse HEAD:allowed.py)
+printf '100644 %s 1\tallowed.py\n100644 %s 2\tallowed.py\n' "$BLOB" "$BLOB" | git -C "$R3" update-index --index-info
+(cd "$R3" && python3 -I "$CLI" baseline) >"$T/out" 2>"$T/err"
+code=$?
+label='baseline fails closed on unmerged index entries'
+unmerged_fail() { [[ "$code" == 2 && ! -s "$T/out" ]] && grep -Fq 'odd-flow: ' "$T/err" && grep -Fqi 'unmerged' "$T/err"; }
+expect unmerged_fail
 
 [ "$fail" -eq 0 ]
