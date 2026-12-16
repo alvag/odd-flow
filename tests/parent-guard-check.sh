@@ -660,6 +660,173 @@ else:
                              ORCA_CHAT_SCRATCH_DIR=str(orca_scratch)),
           "deny", ("bounded writer",))
 
+orca_scratch_case = orca_scratch.with_name(orca_scratch.name.upper())
+if orca_scratch_case.is_dir() and orca_scratch_case.samefile(orca_scratch):
+    check("ORCA_CHAT_SCRATCH_DIR case mismatch allows target inside scratch",
+          edit_isolated_temp(str(orca_scratch / "notes.md"),
+                             ORCA_CHAT_SCRATCH_DIR=str(orca_scratch_case)))
+    check("ORCA_CHAT_SCRATCH_DIR target case alias inside scratch is allowed",
+          edit_isolated_temp(str(orca_scratch_case / "notes.md"),
+                             ORCA_CHAT_SCRATCH_DIR=str(orca_scratch)))
+else:
+    print("SKIP ORCA_CHAT_SCRATCH_DIR case mismatch: filesystem is case-sensitive")
+
+check("ORCA_CHAT_SCRATCH_DIR set to repo root still denies workspace edit",
+      edit_isolated_temp(str(workspace / "src/code.py"), cwd=workspace,
+                         ORCA_CHAT_SCRATCH_DIR=str(workspace)),
+      "deny", ("bounded writer",))
+check("ORCA_CHAT_SCRATCH_DIR set to repo root still allows odd/tasks edit",
+      edit_isolated_temp(str(workspace / "odd/tasks/task.md"), cwd=workspace,
+                         ORCA_CHAT_SCRATCH_DIR=str(workspace)))
+parent_with_repo = scratch / "scratch-parent-of-repo"
+(parent_with_repo / "inner-repo/src").mkdir(parents=True)
+subprocess.run(["git", "init", "-q", str(parent_with_repo / "inner-repo")], env=env, check=True)
+check("ORCA_CHAT_SCRATCH_DIR containing repo denies repo edit",
+      edit_isolated_temp(str(parent_with_repo / "inner-repo/src/code.py"),
+                         cwd=parent_with_repo / "inner-repo",
+                         ORCA_CHAT_SCRATCH_DIR=str(parent_with_repo)),
+      "deny", ("bounded writer",))
+check("ORCA_CHAT_SCRATCH_DIR containing repo does not exempt non-repo sibling",
+      edit_isolated_temp(str(parent_with_repo / "notes.md"),
+                         cwd=parent_with_repo / "inner-repo",
+                         ORCA_CHAT_SCRATCH_DIR=str(parent_with_repo)),
+      "ask", ("named", "exact diff"))
+check("ORCA_CHAT_SCRATCH_DIR containing CLAUDE_PROJECT_DIR repo denies repo and asks outside",
+      edit_isolated_temp(str(parent_with_repo / "notes.md"),
+                         cwd=parent_with_repo,
+                         CLAUDE_PROJECT_DIR=str(parent_with_repo / "inner-repo"),
+                         ORCA_CHAT_SCRATCH_DIR=str(parent_with_repo)),
+      "ask", ("named", "exact diff"))
+nested_scratch = workspace / "nested-scratch"
+(nested_scratch / "sub").mkdir(parents=True)
+check("ORCA_CHAT_SCRATCH_DIR strictly nested inside repo allows scratch edit when cwd is inside",
+      edit_isolated_temp(str(nested_scratch / "sub/notes.md"),
+                         cwd=nested_scratch / "sub",
+                         ORCA_CHAT_SCRATCH_DIR=str(nested_scratch)))
+if workspace_case := workspace.with_name(workspace.name.upper()):
+    if workspace_case.is_dir() and workspace_case.samefile(workspace):
+        check("ORCA_CHAT_SCRATCH_DIR case-aliased to repo root still denies workspace edit",
+              edit_isolated_temp(str(workspace / "src/code.py"), cwd=workspace,
+                                 ORCA_CHAT_SCRATCH_DIR=str(workspace_case)),
+              "deny", ("bounded writer",))
+
+pre_spec = importlib.util.spec_from_file_location("pre_tool_use", root / "scripts/pre-tool-use.py")
+pre_tool_use = importlib.util.module_from_spec(pre_spec)
+pre_spec.loader.exec_module(pre_tool_use)
+
+dedupe_dir = scratch / "dedupe-roots"
+dedupe_dir.mkdir()
+distinct_dirs = []
+for idx in range(200):
+    d = dedupe_dir / f"d{idx}"
+    d.mkdir()
+    distinct_dirs.append(d)
+missing_a, missing_b = dedupe_dir / "missing-a", dedupe_dir / "missing-b"
+alias_targets = [distinct_dirs[0]]
+if not symlink_skip:
+    alias_link = dedupe_dir / "alias-0"
+    alias_link.symlink_to(distinct_dirs[0], target_is_directory=True)
+    alias_targets.append(alias_link)
+samefile_calls = 0
+real_samefile = Path.samefile
+
+
+def counting_samefile(self, other, *args, **kwargs):
+    global samefile_calls
+    samefile_calls += 1
+    return real_samefile(self, other, *args, **kwargs)
+
+
+dedupe_input = [*distinct_dirs, *distinct_dirs, *alias_targets, missing_a, missing_a, missing_b]
+with patch.object(Path, "samefile", counting_samefile):
+    deduped = pre_tool_use.dedupe_roots(dedupe_input)
+expected_deduped = [*distinct_dirs, missing_a, missing_b]
+if deduped == expected_deduped and samefile_calls == 0:
+    print("PASS dedupe_roots preserves order, keeps unstatable paths, and avoids samefile")
+else:
+    failed += 1
+    print(f"FAIL dedupe_roots: samefile_calls={samefile_calls}, len={len(deduped)}/{len(expected_deduped)}, "
+          f"match={deduped == expected_deduped}")
+
+with patch.dict(os.environ, {"GIT_WORK_TREE": str(workspace)}), patch.object(
+    pre_tool_use, "run_git", side_effect=subprocess.TimeoutExpired(["git"], 2)
+):
+    decision, reason = pre_tool_use.parent_edit_decision({
+        "tool_name": "Edit", "tool_input": {"file_path": "code.py"},
+        "session_id": "parent", "cwd": str(workspace / "src"), "agent_id": "",
+    }, "file_path")
+    env_timeout_result = pre_tool_use.env_workspace_root(workspace / "src")
+if decision == "deny" and "bounded writer" in (reason or "") and env_timeout_result is None:
+    print("PASS env_workspace_root TimeoutExpired returns None and preserves workspace deny")
+else:
+    failed += 1
+    print(f"FAIL env_workspace_root TimeoutExpired: decision={decision!r}, reason={reason!r}, env={env_timeout_result!r}")
+
+with patch.dict(os.environ, {"GIT_WORK_TREE": str(workspace)}), patch.object(
+    pre_tool_use, "run_git", side_effect=OSError("git missing")
+):
+    decision, reason = pre_tool_use.parent_edit_decision({
+        "tool_name": "Edit", "tool_input": {"file_path": "code.py"},
+        "session_id": "parent", "cwd": str(workspace / "src"), "agent_id": "",
+    }, "file_path")
+if decision == "deny" and "bounded writer" in (reason or ""):
+    print("PASS env_workspace_root OSError preserves workspace deny")
+else:
+    failed += 1
+    print(f"FAIL env_workspace_root OSError: decision={decision!r}, reason={reason!r}")
+
+recorded_timeouts = []
+
+
+def slow_run_git(args, *, cwd, env, timeout):
+    recorded_timeouts.append(timeout)
+    return subprocess.CompletedProcess(args, 1, b"", b"")
+
+
+tick = {"now": 100.0}
+
+
+def fake_monotonic():
+    value = tick["now"]
+    tick["now"] += 1.6
+    return value
+
+
+with patch.dict(os.environ, {"GIT_WORK_TREE": str(workspace), "ODD_FLOW_HOME": str(profiles)}), patch.object(
+    pre_tool_use, "run_git", slow_run_git
+), patch.object(pre_tool_use.time, "monotonic", fake_monotonic):
+    pre_tool_use.parent_edit_decision({
+        "tool_name": "Edit", "tool_input": {"file_path": "../odd/tasks/task.md"},
+        "session_id": "parent", "cwd": str(workspace / "src"), "agent_id": "",
+    }, "file_path")
+if len(recorded_timeouts) == 2 and recorded_timeouts[1] <= 1.0:
+    print(f"PASS env_workspace_root bounds timeout to remaining shared deadline: {recorded_timeouts}")
+else:
+    failed += 1
+    print(f"FAIL env_workspace_root shared deadline timeout: {recorded_timeouts}")
+
+recorded_timeouts.clear()
+with patch.dict(os.environ, {"GIT_WORK_TREE": str(workspace)}), patch.object(
+    pre_tool_use, "run_git", slow_run_git
+), patch.object(pre_tool_use.time, "monotonic", return_value=200.0):
+    exhausted = pre_tool_use.env_workspace_root(workspace / "src", deadline=199.0)
+if exhausted is None and recorded_timeouts == []:
+    print("PASS env_workspace_root skips run_git when shared deadline is exhausted")
+else:
+    failed += 1
+    print(f"FAIL env_workspace_root exhausted deadline: result={exhausted!r}, calls={recorded_timeouts}")
+
+with patch.object(pre_tool_use, "edit_paths", side_effect=lambda p: (_ for _ in ()).throw(RuntimeError("boom")) if p.name == "broken.py" else [p]):
+    ext_err_decision, ext_err_reason = pre_tool_use.edit_decision_for_candidates(
+        [("/odd-flow-fixture-external/a.txt", workspace), ("broken.py", workspace)],
+        [workspace], [], [], None, ask_decision="ask",
+    )
+if (ext_err_decision, ext_err_reason) == (None, None):
+    print("PASS Claude edit_decision_for_candidates keeps allow when external hunk mixes with error")
+else:
+    failed += 1
+    print(f"FAIL Claude external + error: {(ext_err_decision, ext_err_reason)!r}")
+
 hooks = json.loads((root / "hooks/hooks.json").read_text())["hooks"]
 matched = {tool for entry in hooks["PreToolUse"] for tool in entry["matcher"].split("|")}
 if not {"Agent", "Task", "Bash", "PowerShell", "Edit", "Write", "NotebookEdit"} <= matched:
