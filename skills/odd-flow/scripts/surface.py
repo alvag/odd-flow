@@ -416,6 +416,9 @@ def _copy_tree_objects(tree_oids, *, top, src_env, dst_env):
     _copy_objects("tree", all_trees, top=top, src_env=src_env, dst_env=dst_env)
 
 
+SUBMODULE_GIT_PREFIX = ("-c", "core.fsmonitor=false")
+
+
 def _snapshot_tree(top, real_env, obj_env, tmpdir, *, ignored, git_prefix=()):
     import shutil
 
@@ -428,17 +431,19 @@ def _snapshot_tree(top, real_env, obj_env, tmpdir, *, ignored, git_prefix=()):
         written = _run_git(["write-tree"], cwd=top, env=idx_env, git_prefix=git_prefix)
         if written.returncode:
             detail = os.fsdecode(written.stderr).strip()
-            raise SurfaceError(f"index has unmerged entries ({detail})" if detail else "index has unmerged entries")
+            raise SurfaceError(
+                f"git write-tree failed on the index copy: {detail}"
+                if detail
+                else "git write-tree failed on the index copy"
+            )
         index_tree = os.fsdecode(written.stdout).strip()
     else:
         if _resolve_optional_rev("HEAD", top=top, env=real_env, git_prefix=git_prefix) is not None:
             _git_raw(["read-tree", "HEAD"], top=top, env=idx_env, git_prefix=git_prefix)
         index_tree = os.fsdecode(_git_raw(["write-tree"], top=top, env=idx_env, git_prefix=git_prefix)).strip()
-    _git_raw(["add", "-A", "-f"] if ignored else ["add", "-A"], top=top, env=idx_env, git_prefix=git_prefix)
+    add_prefix = (*git_prefix, *SUBMODULE_GIT_PREFIX)
+    _git_raw(["add", "-A", "-f"] if ignored else ["add", "-A"], top=top, env=idx_env, git_prefix=add_prefix)
     return os.fsdecode(_git_raw(["write-tree"], top=top, env=idx_env, git_prefix=git_prefix)).strip(), index_tree
-
-
-SUBMODULE_GIT_PREFIX = ("-c", "core.fsmonitor=false")
 
 
 def _has_symlink_component(top, rel_bytes):
@@ -692,6 +697,30 @@ def _checked_snapshot(args, *, tmpdir, print_paths):
                     sub_changed.add(sub_bytes + b"/" + bytes.fromhex(inner_hex))
     sub_changed_bytes = sorted(sub_changed)
     all_changed_bytes = sorted(set(changed_bytes) | set(sub_changed_bytes))
+    non_exempt = baseline_gitlinks | active_gitlinks | redirected_submodules | set(sub_changed_bytes)
+    exempt_candidates = [
+        path
+        for path in changed_bytes
+        if path not in non_exempt
+        and path.startswith(b"odd/tasks/")
+        and not _matches_surface(os.fsdecode(path), compiled)
+    ]
+    exempt_set = set(exempt_candidates)
+    kept_bytes = [path for path in all_changed_bytes if path not in exempt_set]
+    ignored_task_bytes = [
+        path
+        for path in exempt_candidates
+        if not any(kept.startswith(path + b"/") for kept in kept_bytes)
+    ]
+    if ignored_task_bytes:
+        ignored_task_set = set(ignored_task_bytes)
+        changed_bytes = [path for path in changed_bytes if path not in ignored_task_set]
+        all_changed_bytes = [path for path in all_changed_bytes if path not in ignored_task_set]
+        sys.stderr.write(
+            "odd-flow: note: ignored parent-owned odd/tasks/ changes outside the allowed edit surfaces:\n"
+            + "\n".join(os.fsdecode(path) for path in ignored_task_bytes)
+            + "\n"
+        )
     changed_paths = [os.fsdecode(path) for path in all_changed_bytes]
     if print_paths and changed_paths:
         print("\n".join(changed_paths))
