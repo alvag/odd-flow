@@ -102,9 +102,10 @@ run "$T/repo/lib" "$first" "$second"
 report prints 1 "$expected"
 
 orphan=$(g commit-tree "$(g rev-parse 'HEAD~2^{tree}')" -m orphan) || exit 1
-label='a candidate without a parent reads the history of HEAD'
+label='a candidate without a parent is rejected'
 run "$T/repo" "$orphan"
-report prints 1 "$expected"
+rejects_orphan() { rejects && [[ "$(cat "$T/err")" == *"$orphan"* ]]; }
+report rejects_orphan
 
 change app.py three
 third=$(candidate app.py) || exit 1
@@ -355,8 +356,9 @@ report rejects
 git init -q "$T/rawrepo" || exit 1
 gr() { git -C "$T/rawrepo" -c user.name=t -c user.email=t@example.invalid "$@"; }
 raw_blob=$(printf 'same\n' | gr hash-object -w --stdin) || exit 1
+raw_base=$(gr commit-tree "$(gr mktree </dev/null)" -m 'raw base') || exit 1
 raw_tree1=$(printf '100644 blob %s\t\200\0' "$raw_blob" | gr mktree -z) || exit 1
-raw_c1=$(gr commit-tree "$raw_tree1" -m 'add x80') || exit 1
+raw_c1=$(gr commit-tree "$raw_tree1" -p "$raw_base" -m 'add x80') || exit 1
 raw_tree2=$({ printf '100644 blob %s\t\200\0' "$raw_blob"; printf '100644 blob %s\t\201\0' "$raw_blob"; } | gr mktree -z) || exit 1
 raw_c2=$(gr commit-tree "$raw_tree2" -p "$raw_c1" -m 'add x81') || exit 1
 gr update-ref HEAD "$raw_c2" || exit 1

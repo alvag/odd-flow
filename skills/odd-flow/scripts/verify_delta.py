@@ -25,7 +25,7 @@ def main():
     found = git("rev-parse", "--show-toplevel")
     if found.returncode:
         parser.error("not inside a Git work tree")
-    top = found.stdout.decode("utf-8", "replace").rstrip("\n")
+    top = found.stdout.decode("utf-8", "replace").rstrip("\r\n")
 
     def raw(*command):
         result = git(*command, cwd=top)
@@ -42,6 +42,10 @@ def main():
     for candidate in args.candidate:
         if not resolve(f"{candidate}^{{commit}}"):
             parser.error(f"not a commit: {candidate!r}")
+        if not resolve(f"{candidate}^") and resolve("HEAD^"):
+            parser.error(
+                f"candidate {candidate!r} has no parent; it must be pinned on its base with git commit-tree <tree> -p <base>"
+            )
 
     @functools.cache
     def tree(revision):
