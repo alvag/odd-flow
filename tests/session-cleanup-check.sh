@@ -107,6 +107,25 @@ class SessionCleanupCheck(unittest.TestCase):
         for path in [*kept, outside]:
             self.assertTrue(path.exists(), path)
 
+    def test_expired_prompt_history_pruned_and_fresh_kept(self):
+        for sid in ("old-history", "fresh-history"):
+            submitted = subprocess.run(
+                [sys.executable, "-I", str(root / "scripts/prompt-submit.py")],
+                input=json.dumps({"session_id": sid, "prompt": f"Prompt for {sid} cleanup check"}).encode(),
+                env=dict(self.env, CLAUDE_PLUGIN_DATA=str(self.data)),
+                capture_output=True,
+            )
+            self.assertEqual((submitted.returncode, submitted.stderr), (0, b""))
+        old_history = self.data / "prompt-sessions" / key("prompt-history:old-history")
+        fresh_history = self.data / "prompt-sessions" / key("prompt-history:fresh-history")
+        self.assertTrue(old_history.is_file())
+        self.assertTrue(fresh_history.is_file())
+        set_age(old_history, 31)
+        set_age(fresh_history, 29)
+        self.output(self.hook(CLAUDE_PLUGIN_DATA=self.data))
+        self.assertFalse(old_history.exists())
+        self.assertTrue(fresh_history.is_file())
+
     def test_stamp_limits_cleanup_to_once_a_day(self):
         first = record(self.data / "prompt-sessions" / key("first"))
         self.output(self.hook(CLAUDE_PLUGIN_DATA=self.data))
