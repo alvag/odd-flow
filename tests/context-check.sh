@@ -29,6 +29,36 @@ usage false 1 1 1000 >"$T/claude/projects/-repo/sess-2.jsonl"
 out=$(run CLAUDE_CONFIG_DIR="$T/claude" CLAUDE_CODE_SESSION_ID=sess-2); ec=$?
 expect "claude: under the threshold, the trigger does not hold" '"holds": false' "$out" 0 $ec
 
+out=$(run CLAUDE_CONFIG_DIR="$T/claude" CLAUDE_CODE_SESSION_ID=sess-1); ec=$?
+expect "claude: a plain model id under a 200k peak infers a 200k window, sidechains ignored" '"tokens": 160060, "window": 200000, "threshold": 30000, "holds": true' "$out" 0 $ec
+
+turn() { printf '{"type":"assistant","isSidechain":%s,"message":{"model":"%s","usage":{"input_tokens":%s,"cache_creation_input_tokens":0,"cache_read_input_tokens":%s}}}\n' "$@"; }
+{ turn false claude-opus-5-5 10 1000; turn false 'claude-opus-5-5[1M]' 40 40000; } >"$T/claude/projects/-repo/sess-1m.jsonl"
+out=$(run CLAUDE_CONFIG_DIR="$T/claude" CLAUDE_CODE_SESSION_ID=sess-1m); ec=$?
+expect "claude: a [1m] model id infers a 1M window" '"tokens": 40040, "window": 1000000, "threshold": 150000, "holds": false' "$out" 0 $ec
+out=$(run CLAUDE_CONFIG_DIR="$T/claude" CLAUDE_CODE_SESSION_ID=sess-1m ODD_FLOW_CONTEXT_WINDOW=200000); ec=$?
+expect "claude: the override wins over an inferred window" '"tokens": 40040, "window": 200000, "threshold": 30000, "holds": true' "$out" 0 $ec
+expect "claude: the override names its source" '"window_source": "ODD_FLOW_CONTEXT_WINDOW"' "$out" 0 $ec
+
+{ turn false claude-opus-5-5 50 250000; turn false claude-opus-5-5 20 20000; } >"$T/claude/projects/-repo/sess-peak.jsonl"
+out=$(run CLAUDE_CONFIG_DIR="$T/claude" CLAUDE_CODE_SESSION_ID=sess-peak); ec=$?
+expect "claude: a main-thread peak over 200k infers a 1M window after compaction" '"tokens": 20020, "window": 1000000, "threshold": 150000, "holds": false' "$out" 0 $ec
+expect "claude: an inferred window names its source" '"window_source": "inferred"' "$out" 0 $ec
+
+{ turn false claude-opus-5-5 10 1000; turn true 'claude-opus-5-5[1m]' 10 300000; } >"$T/claude/projects/-repo/sess-side.jsonl"
+out=$(run CLAUDE_CONFIG_DIR="$T/claude" CLAUDE_CODE_SESSION_ID=sess-side); ec=$?
+expect "claude: sidechain model and peak do not change the window" '"tokens": 1010, "window": 200000' "$out" 0 $ec
+
+{ turn false 'claude-opus-5-5[1m]' 10 50000; turn false '<synthetic>' 0 0; } >"$T/claude/projects/-repo/sess-syn.jsonl"
+out=$(run CLAUDE_CONFIG_DIR="$T/claude" CLAUDE_CODE_SESSION_ID=sess-syn); ec=$?
+expect "claude: a synthetic reply does not hide the [1m] model" '"window": 1000000' "$out" 0 $ec
+
+printf '{"type":"user","message":{"content":"hi"}}\n{"type":"assistant","message":{"model":"claude-opus-5-5[1m]"}}\n' \
+  >"$T/claude/projects/-repo/sess-nousage.jsonl"
+out=$(run CLAUDE_CONFIG_DIR="$T/claude" CLAUDE_CODE_SESSION_ID=sess-nousage); ec=$?
+expect "claude: no usage yet keeps the window unknown" '"tokens": null, "window": null, "threshold": 150000, "holds": null' "$out" 0 $ec
+expect "claude: no usage yet says why" '"reason": "transcript has no usage yet", "window_source": null' "$out" 0 $ec
+
 out=$(run CLAUDE_CONFIG_DIR="$T/claude" CLAUDE_CODE_SESSION_ID=missing); ec=$?
 expect "claude: no transcript is unknown, not an error" '"tokens": null' "$out" 0 $ec
 expect "claude: unknown says why" 'no transcript' "$out" 0 $ec
@@ -84,7 +114,7 @@ for bad in ../outside x/../../outside "..\\outside" .. .; do
 done
 
 out=$(env -i HOME="$T" PATH="$PATH" CLAUDE_CONFIG_DIR="$T/claude" CLAUDE_CODE_SESSION_ID=sess-1 python3 -I "$C" 2>&1); ec=$?
-expect "text mode: one line with tokens and the verdict" "context: 160060 tokens (claude transcript); writer context trigger: holds (threshold 150000)" "$out" 0 $ec
+expect "text mode: one line with tokens and the verdict" "context: 160060 tokens of 200000 (claude transcript); writer context trigger: holds (threshold 30000)" "$out" 0 $ec
 
 printf '{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":40000},"model_context_window":258400}}}\n' \
   >"$T/codex/sessions/2026/11/23/rollout-2026-11-23T10-00-00-th-10.jsonl"
@@ -113,7 +143,7 @@ else
   fail=$((fail+1))
 fi
 
-unknown=$(run CLAUDE_CONFIG_DIR="$T/claude" CLAUDE_CODE_SESSION_ID=sess-1)
+unknown=$(run ANTIGRAVITY_APP_DATA_DIR="$T/agy-data" ANTIGRAVITY_CONVERSATION_ID=a-1)
 if [[ "$runtime" == *'"window_source": "runtime"'* &&
       "$override" == *'"window_source": "ODD_FLOW_CONTEXT_WINDOW"'* &&
       "$unknown" == *'"window_source": null'* ]]; then

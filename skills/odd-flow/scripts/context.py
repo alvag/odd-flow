@@ -3,7 +3,9 @@
 
 Claude Code: the session transcript under $CLAUDE_CONFIG_DIR (default ~/.claude)
 records each reply's usage; the context is input + cache creation + cache read
-tokens of the last main-thread reply. Codex: the session rollout under $CODEX_HOME
+tokens of the last main-thread reply. The window is inferred: 1M when the latest
+main-thread model id carries [1m] or a main-thread reply in the tail exceeded
+200k tokens, otherwise 200k. Codex: the session rollout under $CODEX_HOME
 (default ~/.codex) records token_count events; the context is the last event's
 input tokens. Antigravity: the conversation transcript under $ANTIGRAVITY_APP_DATA_DIR
 (default ~/.gemini/antigravity-cli) records each model turn; the context is input +
@@ -22,6 +24,8 @@ import os
 import sys
 
 THRESHOLD_CAP = 150_000
+CLAUDE_WINDOW = 200_000
+CLAUDE_LONG_WINDOW = 1_000_000
 TAIL_BYTES = 4 * 1024 * 1024
 
 
@@ -52,16 +56,25 @@ def claude(session_id):
     if not matches:
         return None, None, f"no transcript for session {session_id} under {home}/projects"
     tokens = None
+    peak = 0
+    model = ""
     for record in records(max(matches, key=os.path.getmtime)):
         if record.get("type") != "assistant" or record.get("isSidechain"):
             continue
-        usage = (record.get("message") or {}).get("usage")
+        message = record.get("message") or {}
+        # Error and interrupt replies carry model "<synthetic>", which says nothing about the window.
+        if isinstance(message.get("model"), str) and message["model"] != "<synthetic>":
+            model = message["model"]
+        usage = message.get("usage")
         if isinstance(usage, dict):
             tokens = sum(int(usage.get(key) or 0) for key in
                          ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+            peak = max(peak, tokens)
     if tokens is None:
         return None, None, "transcript has no usage yet"
-    return tokens, None, None
+    # Plain model ids also run with the 1M window; only a peak past 200k reveals those sessions.
+    long_window = "[1m]" in model.lower() or peak > CLAUDE_WINDOW
+    return tokens, CLAUDE_LONG_WINDOW if long_window else CLAUDE_WINDOW, None
 
 
 def codex(thread_id):
@@ -104,11 +117,11 @@ def antigravity(conversation_id):
     return tokens, None, None
 
 
-def context_window(window=None):
+def context_window(window=None, source="runtime"):
     """Return the effective window, its source, and the trigger threshold."""
     if type(window) is not int or window <= 0:
         window = None
-    window_source = "runtime" if window is not None else None
+    window_source = source if window is not None else None
     override_name = "ODD_FLOW_CONTEXT_WINDOW"
     raw = os.environ.get(override_name)
     if raw:
@@ -140,7 +153,7 @@ def measure():
         source, (tokens, window, reason) = "antigravity transcript", antigravity(session)
     else:
         source, tokens, window, reason = None, None, None, "no agent session id in the environment"
-    window, window_source, threshold = context_window(window)
+    window, window_source, threshold = context_window(window, "inferred" if agent == "claude" else "runtime")
     return {
         "tokens": tokens,
         "window": window,
