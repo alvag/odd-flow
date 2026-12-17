@@ -53,8 +53,8 @@ PEM_PRIVATE_KEY_RE = re.compile(
 PEM_UNTERMINATED_RE = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:[ \t]*\r?\n[A-Za-z0-9+/= \t]+)*"
 )
-AUTH_HEADER_RE = re.compile(r"(?i)\b(Authorization\s*:\s*(?:Bearer|Basic)\s+)([^\s\"'`]+)")
-URL_USERINFO_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://[^:/\s@]+:)([^@\s]+)(@)")
+AUTH_HEADER_RE = re.compile(r"(?i)\b(Authorization\s*:\s*(?:Bearer|Basic)\s+)(?!<redacted:)([^\s\"'`]+)")
+URL_USERINFO_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://[^:/?#\s@]*:)(?!<redacted:)([^\s/?#]+)(@[^\s/?#@]+)")
 KNOWN_TOKEN_PATTERNS = (
     (re.compile(r"(?<![A-Za-z0-9_-])(?:gh[pousr]_[A-Za-z0-9_]{6,}|github_pat_[A-Za-z0-9_]{6,})"), "GitHub token"),
     (re.compile(r"(?<![A-Za-z0-9_-])sk-ant-[A-Za-z0-9_-]{8,}"), "Anthropic key"),
@@ -425,16 +425,25 @@ def should_skip_prompt(stripped):
     return False
 
 
+def _sanitize_history_entry(text):
+    if not isinstance(text, str):
+        return None
+    stripped = text.strip()
+    if not stripped:
+        return None
+    redacted = redact_secrets(stripped)
+    if len(redacted) > PROMPT_HISTORY_MAX_CHARS:
+        redacted = redacted[:PROMPT_HISTORY_MAX_CHARS - 1] + "…"
+    return redacted
+
+
 def filter_and_redact_prompt(prompt):
     if not isinstance(prompt, str):
         return None
     stripped = prompt.strip()
     if should_skip_prompt(stripped):
         return None
-    redacted = redact_secrets(stripped)
-    if len(redacted) > PROMPT_HISTORY_MAX_CHARS:
-        redacted = redacted[:PROMPT_HISTORY_MAX_CHARS - 1] + "…"
-    return redacted
+    return _sanitize_history_entry(stripped)
 
 
 def read_prompt_history(session_id):
@@ -450,13 +459,23 @@ def read_prompt_history(session_id):
         return []
     if not isinstance(loaded, list):
         return []
-    return [item for item in loaded if isinstance(item, str) and item][-PROMPT_HISTORY_LIMIT:]
+    sanitized = []
+    for item in loaded:
+        entry = _sanitize_history_entry(item)
+        if entry is not None:
+            sanitized.append(entry)
+    return sanitized[-PROMPT_HISTORY_LIMIT:]
 
 
 def write_prompt_history(session_id, entries):
     path = prompt_history_path(session_id)
     if path is None:
         return
+    sanitized = []
+    for item in entries:
+        entry = _sanitize_history_entry(item)
+        if entry is not None:
+            sanitized.append(entry)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
@@ -468,7 +487,7 @@ def write_prompt_history(session_id, entries):
             os.close(fd)
             raise
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(entries[-PROMPT_HISTORY_LIMIT:], stream, ensure_ascii=False)
+            json.dump(sanitized[-PROMPT_HISTORY_LIMIT:], stream, ensure_ascii=False)
     except (OSError, ValueError):
         pass
 

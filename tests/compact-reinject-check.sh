@@ -142,6 +142,8 @@ class CompactReinjectCheck(unittest.TestCase):
         skipped = [
             "short",
             "   a  b c ",
+            "  1234   5678  ",
+            "123456789",
             "continue",
             "PROCEED",
             "yes",
@@ -176,13 +178,14 @@ class CompactReinjectCheck(unittest.TestCase):
             self.assertEqual(json.loads(hfile.read_text(encoding="utf-8")), [])
 
         kept = [
+            "  1234   56789  ",
             "/Users/x/project/src/app.py please inspect this file",
             "Investigate the failure in tests/run.sh",
         ]
         for text in kept:
             self.prompt_submit({"session_id": sid, "prompt": text}, data_dir=self.data)
 
-        self.assertEqual(json.loads(hfile.read_text(encoding="utf-8")), kept)
+        self.assertEqual(json.loads(hfile.read_text(encoding="utf-8")), [p.strip() for p in kept])
 
     def test_redaction_and_non_redaction(self):
         sid = "sess-redact"
@@ -215,6 +218,7 @@ class CompactReinjectCheck(unittest.TestCase):
             f"More: {slack} {aws_akia} {aws_asia} {google} {gitlab} {stripe_sk} {stripe_rk} {npm_tok}",
             f"Auth: Authorization: Bearer bearerSecret999 | Authorization: Basic dXNlcjpwYXNz | JWT {jwt} | {generic}",
             f"URL https://alice:s3cr3tPass@github.com/org/repo.git and password=hunterTwo99 and api_key: myApiSecret42 and client_secret=\"shhClient99\"",
+            "URLs redis://:Sup3rS3cretPw@cache.internal:6379/0 and https://deploy:Pa55@word9@host and https://alice:s3cr3tHost@host",
             f"Keep {sha1} {sha256} {posix_path} {win_path} task-something-123456 and strip:\n{pem}",
         ]
         for p in prompts:
@@ -226,13 +230,16 @@ class CompactReinjectCheck(unittest.TestCase):
             ghp, gho, ghu, ghs, ghr, ghpat, sk_oai, sk_ant,
             slack, aws_akia, aws_asia, google, gitlab, stripe_sk, stripe_rk, npm_tok,
             jwt, "bearerSecret999", "dXNlcjpwYXNz", generic,
-            "s3cr3tPass", "hunterTwo99", "myApiSecret42", "shhClient99",
+            "s3cr3tPass", "Sup3rS3cretPw", "Pa55", "word9", "s3cr3tHost",
+            "hunterTwo99", "myApiSecret42", "shhClient99",
             "MIIEowIBAAKCAQEAtokenBody123",
         ):
             self.assertNotIn(secret, joined, f"secret leaked: {secret}")
 
-        self.assertIn("https://alice:<redacted:", joined)
-        self.assertIn("@github.com/org/repo.git", joined)
+        self.assertIn("https://alice:<redacted: password>@github.com/org/repo.git", joined)
+        self.assertIn("redis://:<redacted: password>@cache.internal:6379/0", joined)
+        self.assertIn("https://deploy:<redacted: password>@host", joined)
+        self.assertIn("https://alice:<redacted: password>@host", joined)
         self.assertIn("Authorization: Bearer <redacted:", joined)
         self.assertIn("password=<redacted:", joined)
         self.assertIn("api_key: <redacted:", joined)
@@ -431,6 +438,46 @@ class CompactReinjectCheck(unittest.TestCase):
         self.assertLess(elapsed, 7.0)
         self.assertIn("odd-flow: feature status unavailable", ctx)
         self.assertIn("Valid prompt survives status failure", ctx)
+
+    def test_read_and_rewrite_sanitize_hand_edited_history_file(self):
+        repo = self.make_repo(with_task=True)
+        sid = "hand-edited"
+        hfile = self.history_file(sid)
+        hfile.parent.mkdir(parents=True, exist_ok=True)
+        oversized = "A" * 100_000
+        hfile.write_text(
+            json.dumps([
+                "Check token ghp_HandEdited987654 and redis://:RawPass99@cache.internal:6379/0",
+                oversized,
+            ]),
+            encoding="utf-8",
+        )
+
+        ctx = self.session_start(
+            {"session_id": sid, "source": "compact", "cwd": str(repo)},
+            data_dir=self.data,
+        )
+        self.assertNotIn("ghp_HandEdited987654", ctx)
+        self.assertNotIn("RawPass99", ctx)
+        self.assertIn("<redacted: GitHub token>", ctx)
+        self.assertIn("redis://:<redacted: password>@cache.internal:6379/0", ctx)
+        self.assertNotIn("A" * 601, ctx)
+        self.assertIn(("A" * 599) + "…", ctx)
+
+        # Re-writing on a new prompt persists the sanitized and capped entries too.
+        self.prompt_submit(
+            {"session_id": sid, "prompt": "Follow-up prompt with Authorization: Bearer authTok999"},
+            data_dir=self.data,
+        )
+        stored = json.loads(hfile.read_text(encoding="utf-8"))
+        self.assertEqual(len(stored), 3)
+        for item in stored:
+            self.assertLessEqual(len(item), 600)
+        joined = "\n".join(stored)
+        self.assertNotIn("ghp_HandEdited987654", joined)
+        self.assertNotIn("RawPass99", joined)
+        self.assertNotIn("authTok999", joined)
+        self.assertIn(("A" * 599) + "…", stored[1])
 
 
 unittest.main(verbosity=2)
