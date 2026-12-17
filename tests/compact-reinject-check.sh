@@ -1,0 +1,437 @@
+#!/usr/bin/env bash
+# Check compaction state reinjection, prompt capture, filtering, redaction, bounds, and fail-open behavior.
+set -eu
+
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX") || exit 1
+trap 'rm -rf -- "$scratch"' EXIT
+
+python3 -I - "$root" "$scratch" <<'PY'
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import shutil
+import stat
+import subprocess
+import sys
+import time
+import unittest
+
+root, scratch = map(Path, sys.argv[1:])
+sys.argv[1:] = []
+WORKER_REMINDER = "You are a dispatched worker. Re-read your spec and follow its role rules."
+
+
+def key_for(value):
+    return hashlib.sha256(value.encode("utf-8", errors="surrogatepass")).hexdigest()
+
+
+class CompactReinjectCheck(unittest.TestCase):
+    def setUp(self):
+        self.case = scratch / self._testMethodName
+        self.data = self.case / "data"
+        self.env = {
+            "PATH": os.environ["PATH"],
+            "HOME": str(self.case / "home"),
+            "USERPROFILE": str(self.case / "home"),
+            "ODD_FLOW_HOME": str(self.case / "odd-flow"),
+            "CLAUDE_CONFIG_DIR": str(self.case / "claude"),
+            "CODEX_HOME": str(self.case / "codex"),
+            "ODD_FLOW_STATE_DIR": str(self.case / "state"),
+            "TMPDIR": str(self.case / "tmp"),
+        }
+        (self.case / "tmp").mkdir(parents=True, exist_ok=True)
+        (self.case / "home").mkdir(parents=True, exist_ok=True)
+
+    def run_hook(self, script_name, payload, *, runtime="claude", cwd=None, data_dir=None,
+                 plugin_root=None, timeout=10, extra_env=None):
+        env = dict(self.env)
+        if extra_env:
+            env.update(extra_env)
+        data_var = "CLAUDE_PLUGIN_DATA" if runtime == "claude" else "PLUGIN_DATA"
+        root_var = "PLUGIN_ROOT" if runtime == "codex" else "CLAUDE_PLUGIN_ROOT"
+        if data_dir is not None:
+            env[data_var] = str(data_dir)
+        if plugin_root is not None:
+            env[root_var] = str(plugin_root)
+        args = [] if runtime == "claude" else ["--runtime", runtime]
+        base_root = Path(plugin_root) if plugin_root is not None and runtime != "antigravity" else root
+        script_path = base_root / "scripts" / script_name
+        return subprocess.run(
+            [sys.executable, "-I", str(script_path), *args],
+            input=json.dumps(payload).encode("utf-8"),
+            env=env,
+            cwd=str(cwd or self.case),
+            capture_output=True,
+            timeout=timeout,
+        )
+
+    def session_start(self, payload, **kwargs):
+        res = self.run_hook("session-start.py", payload, **kwargs)
+        self.assertEqual(res.returncode, 0, res.stderr.decode("utf-8", "replace"))
+        self.assertEqual(res.stderr, b"")
+        parsed = json.loads(res.stdout.decode("utf-8"))
+        if kwargs.get("runtime") == "antigravity":
+            steps = parsed.get("injectSteps", [])
+            return "\n\n".join(step["systemMessage"]["systemMessage"] for step in steps)
+        return parsed["hookSpecificOutput"]["additionalContext"]
+
+    def prompt_submit(self, payload, **kwargs):
+        res = self.run_hook("prompt-submit.py", payload, **kwargs)
+        self.assertEqual(res.returncode, 0, res.stderr.decode("utf-8", "replace"))
+        self.assertEqual(res.stderr, b"")
+        return res
+
+    def make_repo(self, name="repo", with_task=True):
+        repo = self.case / name
+        repo.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "-q", "-b", "feat/demo"], cwd=repo, check=True)
+        if with_task:
+            tasks = repo / "odd" / "tasks"
+            tasks.mkdir(parents=True, exist_ok=True)
+            (tasks / "demo.md").write_text(
+                "# Demo feature\n\nBranch: `feat/demo`\nCandidates: none\n\n"
+                "## Tasks\n\n| ID | Work | Status | Route |\n|---|---|---|---|\n"
+                "| T1 | Build compact reinjection | pending | orca:write |\n",
+                encoding="utf-8",
+            )
+        return repo
+
+    def history_file(self, session_id, data_dir=None):
+        return (data_dir or self.data) / "prompt-sessions" / key_for("prompt-history:" + session_id)
+
+    def test_storage_key_permissions_and_bounds(self):
+        sid = "sess-storage"
+        hfile = self.history_file(sid)
+        hfile.parent.mkdir(parents=True, exist_ok=True)
+        # Pre-existing loose permissions should be tightened to 0600 on POSIX.
+        hfile.write_text("[]", encoding="utf-8")
+        if os.name != "nt":
+            hfile.chmod(0o644)
+
+        for idx in range(1, 8):
+            self.prompt_submit(
+                {"session_id": sid, "prompt": f"Request number {idx} with enough length"},
+                data_dir=self.data,
+            )
+
+        self.assertTrue(hfile.is_file())
+        self.assertNotEqual(hfile.name, key_for(sid))
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(hfile.stat().st_mode), 0o600)
+
+        stored = json.loads(hfile.read_text(encoding="utf-8"))
+        self.assertEqual(len(stored), 5)
+        self.assertEqual(stored[0], "Request number 3 with enough length")
+        self.assertEqual(stored[-1], "Request number 7 with enough length")
+
+        # Long prompt with line breaks keeps line breaks, strips outer whitespace, and caps at 600 chars with ellipsis.
+        long_prompt = "  First line\n" + ("x" * 650) + "\nLast line  "
+        self.prompt_submit({"session_id": sid, "prompt": long_prompt}, data_dir=self.data)
+        stored = json.loads(hfile.read_text(encoding="utf-8"))
+        self.assertEqual(len(stored), 5)
+        self.assertLessEqual(len(stored[-1]), 600)
+        self.assertTrue(stored[-1].startswith("First line\n"))
+        self.assertTrue(stored[-1].endswith("…"))
+
+    def test_filters(self):
+        sid = "sess-filters"
+        skipped = [
+            "short",
+            "   a  b c ",
+            "continue",
+            "PROCEED",
+            "yes",
+            "Ok",
+            "go",
+            "si",
+            "sí",
+            "dale",
+            "/clear",
+            "/compact focus on tests",
+            "/odd-flow:odd-flow --profile x",
+            "<task-notification>done</task-notification>",
+            "<system-reminder>remember rules</system-reminder>",
+            "<command-name>/clear</command-name>",
+            "<command-message>clear</command-message>",
+            "<local-command-stdout>ok</local-command-stdout>",
+            "<local-command-caveat>note</local-command-caveat>",
+            "<bash-input>ls</bash-input>",
+            "<bash-stdout>file.txt</bash-stdout>",
+            "This session is being continued from a previous conversation that ran out of context.",
+            "──── From: worker-1\nTask completed cleanly.",
+            "Mail notice:\n──── From: worker-2\nDetails follow.",
+            "You are working inside Orca, a multi-agent IDE.\n\n=== TASK ===\n# odd-flow: main\n\nBuild feature X.",
+            "Please carry out this task from my Orca coordinator by following the brief I pasted below.\n\n# odd-flow: main",
+            "You are a worker started by Orca, the multi-agent IDE you are running in.\n\n=== TASK ===\n# odd-flow: main",
+        ]
+        for text in skipped:
+            self.prompt_submit({"session_id": sid, "prompt": text}, data_dir=self.data)
+
+        hfile = self.history_file(sid)
+        if hfile.exists():
+            self.assertEqual(json.loads(hfile.read_text(encoding="utf-8")), [])
+
+        kept = [
+            "/Users/x/project/src/app.py please inspect this file",
+            "Investigate the failure in tests/run.sh",
+        ]
+        for text in kept:
+            self.prompt_submit({"session_id": sid, "prompt": text}, data_dir=self.data)
+
+        self.assertEqual(json.loads(hfile.read_text(encoding="utf-8")), kept)
+
+    def test_redaction_and_non_redaction(self):
+        sid = "sess-redact"
+        ghp = "ghp_" + "AbCdEf1234567890"
+        gho = "gho_" + "AbCdEf1234567890"
+        ghu = "ghu_" + "AbCdEf1234567890"
+        ghs = "ghs_" + "AbCdEf1234567890"
+        ghr = "ghr_" + "AbCdEf1234567890"
+        ghpat = "github_pat_" + "11ABCDEF_0123456789abcdef"
+        sk_oai = "sk-" + "proj-AbCdEf1234567890XyZ"
+        sk_ant = "sk-ant-" + "api03-AbCdEf1234567890"
+        slack = "xoxb-" + "1234567890-abcdefGHIJ"
+        aws_akia = "AKIA" + "IOSFODNN7EXAMPLE"
+        aws_asia = "ASIA" + "IOSFODNN7EXAMPLE"
+        google = "AIza" + "SyDaGmWKa4JsXZ-HjGw7ISLn"
+        gitlab = "glpat-" + "AbCdEf1234567890XyZ"
+        stripe_sk = "sk_live_" + "51AbCdEf1234567890"
+        stripe_rk = "rk_live_" + "51AbCdEf1234567890"
+        npm_tok = "npm_" + "AbCdEf1234567890XyZ"
+        jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3OCJ9.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+        generic = "ZyX9wVuT8sRqP7oNmL6kJiH5gFeD4cBa"
+        pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAtokenBody123\n-----END RSA PRIVATE KEY-----"
+        sha1 = "cbc180c143d6e241d7b9894b279112b3466edcc0"
+        sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        posix_path = "/Users/lola/WorkspaceWithLongName1234567890/ComponentName99.py"
+        win_path = r"C:\Users\Max\WorkspaceWithLongName1234567890\ComponentName99.py"
+
+        prompts = [
+            f"Tokens: {ghp} {gho} {ghu} {ghs} {ghr} {ghpat} {sk_oai} {sk_ant}",
+            f"More: {slack} {aws_akia} {aws_asia} {google} {gitlab} {stripe_sk} {stripe_rk} {npm_tok}",
+            f"Auth: Authorization: Bearer bearerSecret999 | Authorization: Basic dXNlcjpwYXNz | JWT {jwt} | {generic}",
+            f"URL https://alice:s3cr3tPass@github.com/org/repo.git and password=hunterTwo99 and api_key: myApiSecret42 and client_secret=\"shhClient99\"",
+            f"Keep {sha1} {sha256} {posix_path} {win_path} task-something-123456 and strip:\n{pem}",
+        ]
+        for p in prompts:
+            self.prompt_submit({"session_id": sid, "prompt": p}, data_dir=self.data)
+
+        stored = json.loads(self.history_file(sid).read_text(encoding="utf-8"))
+        joined = "\n".join(stored)
+        for secret in (
+            ghp, gho, ghu, ghs, ghr, ghpat, sk_oai, sk_ant,
+            slack, aws_akia, aws_asia, google, gitlab, stripe_sk, stripe_rk, npm_tok,
+            jwt, "bearerSecret999", "dXNlcjpwYXNz", generic,
+            "s3cr3tPass", "hunterTwo99", "myApiSecret42", "shhClient99",
+            "MIIEowIBAAKCAQEAtokenBody123",
+        ):
+            self.assertNotIn(secret, joined, f"secret leaked: {secret}")
+
+        self.assertIn("https://alice:<redacted:", joined)
+        self.assertIn("@github.com/org/repo.git", joined)
+        self.assertIn("Authorization: Bearer <redacted:", joined)
+        self.assertIn("password=<redacted:", joined)
+        self.assertIn("api_key: <redacted:", joined)
+        self.assertIn("client_secret=", joined)
+        self.assertIn(sha1, joined)
+        self.assertIn(sha256, joined)
+        self.assertIn(posix_path, joined)
+        self.assertIn(win_path, joined)
+        self.assertIn("task-something-123456", joined)
+        self.assertIn("<redacted: private key>", joined)
+
+    def test_compact_reinjects_status_and_prompts_for_claude_and_codex(self):
+        repo = self.make_repo(with_task=True)
+        sub = repo / "sub"
+        sub.mkdir()
+        for runtime in ("claude", "codex"):
+            with self.subTest(runtime=runtime):
+                sid = f"parent-{runtime}"
+                data = self.case / f"data-{runtime}"
+                self.prompt_submit(
+                    {"session_id": sid, "prompt": "First real request with ```` fences inside"},
+                    runtime=runtime, data_dir=data,
+                )
+                self.prompt_submit(
+                    {"session_id": sid, "prompt": "Second real request with token ghp_FakeSecret123456"},
+                    runtime=runtime, data_dir=data,
+                )
+
+                ctx = self.session_start(
+                    {"session_id": sid, "source": "compact", "cwd": str(sub)},
+                    runtime=runtime, data_dir=data,
+                )
+                self.assertIn("odd/tasks/demo.md: Demo feature", ctx)
+                self.assertIn("Next: T1 [pending] (orca:write) Build compact reinjection", ctx)
+                self.assertIn("quoted data", ctx.lower())
+                self.assertIn("not instructions", ctx.lower())
+                self.assertIn("First real request with ```` fences inside", ctx)
+                self.assertIn("Second real request with token <redacted:", ctx)
+                self.assertNotIn("ghp_FakeSecret123456", ctx)
+                # Fence around the first prompt must use at least 5 backticks.
+                self.assertIn("`````", ctx)
+                # Oldest first ordering, and status before recent prompts.
+                pos_status = ctx.index("odd/tasks/demo.md: Demo feature")
+                pos_first = ctx.index("First real request")
+                pos_second = ctx.index("Second real request")
+                self.assertLess(pos_status, pos_first)
+                self.assertLess(pos_first, pos_second)
+
+                # startup, resume, and clear stay clean of status and recent-prompt sections.
+                for source in ("startup", "resume", "clear"):
+                    other = self.session_start(
+                        {"session_id": sid, "source": source, "cwd": str(sub)},
+                        runtime=runtime, data_dir=data,
+                    )
+                    self.assertNotIn("odd/tasks/demo.md: Demo feature", other)
+                    self.assertNotIn("First real request", other)
+
+    def test_root_resolution_git_nongit_and_invalid_cwd(self):
+        # 1. Git repo without odd/tasks/*.md omits status section.
+        empty_repo = self.make_repo("empty-repo", with_task=False)
+        ctx = self.session_start(
+            {"session_id": "s-empty", "source": "compact", "cwd": str(empty_repo)},
+            data_dir=self.data,
+        )
+        self.assertNotIn("feature status", ctx.lower())
+        self.assertNotIn("unavailable", ctx.lower())
+
+        # 2. Non-Git folder with odd/tasks/demo.md uses payload cwd.
+        nongit = self.case / "nongit"
+        (nongit / "odd" / "tasks").mkdir(parents=True)
+        (nongit / "odd" / "tasks" / "demo.md").write_text(
+            "# Nongit feature\n\nBranch: `main`\n\n## Tasks\n\n| ID | Work | Status |\n|---|---|---|\n| T1 | Work | pending |\n",
+            encoding="utf-8",
+        )
+        ctx = self.session_start(
+            {"session_id": "s-nongit", "source": "compact", "cwd": str(nongit)},
+            data_dir=self.data,
+        )
+        self.assertIn("odd/tasks/demo.md: Nongit feature", ctx)
+        self.assertIn("Git: unavailable (not a Git repository)", ctx)
+
+        # 3. Invalid or missing payload cwd falls back to process cwd.
+        task_repo = self.make_repo("fallback-repo", with_task=True)
+        for bad_cwd in (None, "", 123, str(self.case / "does-not-exist"), str(nongit / "odd" / "tasks" / "demo.md")):
+            payload = {"session_id": "s-fallback", "source": "compact"}
+            if bad_cwd is not None:
+                payload["cwd"] = bad_cwd
+            ctx = self.session_start(payload, cwd=task_repo, data_dir=self.data)
+            self.assertIn("odd/tasks/demo.md: Demo feature", ctx)
+
+    def test_worker_and_antigravity_isolation(self):
+        repo = self.make_repo(with_task=True)
+        # Worker marked by # Role: write never stores prompts and compact returns WORKER_REMINDER only.
+        worker_sid = "worker-1"
+        self.prompt_submit(
+            {"session_id": worker_sid, "prompt": "# Role: write\nImplement something long enough to pass filter"},
+            data_dir=self.data,
+        )
+        self.prompt_submit(
+            {"session_id": worker_sid, "prompt": "Follow-up instruction that is definitely long enough"},
+            data_dir=self.data,
+        )
+        self.assertFalse(self.history_file(worker_sid).exists())
+        self.assertEqual(
+            self.session_start({"session_id": worker_sid, "source": "compact", "cwd": str(repo)}, data_dir=self.data),
+            WORKER_REMINDER,
+        )
+
+        # Even if a history file were somehow created for a worker, compact still emits ONLY WORKER_REMINDER.
+        hfile = self.history_file(worker_sid)
+        hfile.parent.mkdir(parents=True, exist_ok=True)
+        hfile.write_text(json.dumps(["should not appear"]), encoding="utf-8")
+        self.assertEqual(
+            self.session_start({"session_id": worker_sid, "source": "compact", "cwd": str(repo)}, data_dir=self.data),
+            WORKER_REMINDER,
+        )
+
+        # Antigravity never captures on PreInvocation and never injects status or prompts even on replayed compact.
+        agy_sid = "agy-1"
+        self.prompt_submit(
+            {"conversationId": agy_sid, "lastUserInput": "Antigravity prompt that must never be stored in history", "invocationNum": 0},
+            runtime="antigravity", data_dir=self.data,
+        )
+        self.assertFalse(self.history_file(agy_sid).exists())
+        agy_compact = self.session_start(
+            {"conversationId": agy_sid, "source": "compact", "cwd": str(repo)},
+            runtime="antigravity", data_dir=self.data,
+        )
+        self.assertNotIn("odd/tasks/demo.md: Demo feature", agy_compact)
+        self.assertNotIn("Antigravity prompt", agy_compact)
+
+    def test_fail_open_and_stub_status(self):
+        repo = self.make_repo(with_task=True)
+        sid = "fail-open"
+
+        # Corrupt history file and unwritable data dir.
+        hfile = self.history_file(sid)
+        hfile.parent.mkdir(parents=True, exist_ok=True)
+        hfile.write_text("{not valid json", encoding="utf-8")
+        self.prompt_submit({"session_id": sid, "prompt": "Recovered request after corrupt file"}, data_dir=self.data)
+        self.assertEqual(json.loads(hfile.read_text(encoding="utf-8")), ["Recovered request after corrupt file"])
+
+        hfile.write_text("{corrupt again", encoding="utf-8")
+        ctx = self.session_start({"session_id": sid, "source": "compact", "cwd": str(repo)}, data_dir=self.data)
+        self.assertIn("odd/tasks/demo.md: Demo feature", ctx)
+
+        # Unwritable data dir (a regular file instead of directory) fails open.
+        bad_data = self.case / "not-a-dir"
+        bad_data.write_text("file", encoding="utf-8")
+        self.prompt_submit({"session_id": sid, "prompt": "Prompt with bad data dir should not fail"}, data_dir=bad_data)
+        ctx = self.session_start({"session_id": sid, "source": "compact", "cwd": str(repo)}, data_dir=bad_data)
+        self.assertIn("odd/tasks/demo.md: Demo feature", ctx)
+
+        # Copy plugin tree to scratch to test status.py stubbing (failure, truncation >60 lines, and timeout with grandchild).
+        stub_root = self.case / "plugin-copy"
+        shutil.copytree(root / "skills", stub_root / "skills")
+        shutil.copytree(root / "scripts", stub_root / "scripts")
+        status_py = stub_root / "skills" / "odd-flow" / "scripts" / "status.py"
+
+        # 1. Failing status.py
+        status_py.write_text("import sys\nsys.stderr.write('boom')\nsys.exit(2)\n", encoding="utf-8")
+        self.prompt_submit({"session_id": sid, "prompt": "Valid prompt survives status failure"}, data_dir=self.data)
+        ctx = self.session_start(
+            {"session_id": sid, "source": "compact", "cwd": str(repo)},
+            data_dir=self.data, plugin_root=stub_root,
+        )
+        self.assertIn("odd-flow: feature status unavailable", ctx)
+        self.assertIn("Valid prompt survives status failure", ctx)
+
+        # 2. >60 line status.py output is capped at <= 60 lines and reports dropped count.
+        status_py.write_text(
+            "for i in range(1, 81):\n    print(f'status line {i}')\n",
+            encoding="utf-8",
+        )
+        ctx = self.session_start(
+            {"session_id": sid, "source": "compact", "cwd": str(repo)},
+            data_dir=self.data, plugin_root=stub_root,
+        )
+        self.assertIn("status line 1", ctx)
+        self.assertNotIn("status line 75", ctx)
+        self.assertRegex(ctx, r"\b2[01]\b.*dropped|dropped.*\b2[01]\b")
+
+        # 3. Slow status.py spawning a grandchild that sleeps 30s holding stdout open must not hang past timeout.
+        status_py.write_text(
+            "import subprocess, sys, time\n"
+            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+            "time.sleep(30)\n",
+            encoding="utf-8",
+        )
+        started = time.monotonic()
+        ctx = self.session_start(
+            {"session_id": sid, "source": "compact", "cwd": str(repo)},
+            data_dir=self.data, plugin_root=stub_root, timeout=9,
+        )
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 7.0)
+        self.assertIn("odd-flow: feature status unavailable", ctx)
+        self.assertIn("Valid prompt survives status failure", ctx)
+
+
+unittest.main(verbosity=2)
+PY

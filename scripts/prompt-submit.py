@@ -34,6 +34,47 @@ MAIN_LINE = "# odd-flow: main"
 WORKER_ROLES = r"(explore|write|verify|review|refute|advise)"
 WORKER_ROLE = re.compile(rf"# Role: {WORKER_ROLES}", re.IGNORECASE | re.ASCII)
 WORKER_MARKER = re.compile(rf"odd-flow-worker: {WORKER_ROLES} ((?-i:[0-9a-f]{{32}}))", re.IGNORECASE | re.ASCII)
+PROMPT_HISTORY_LIMIT = 5
+PROMPT_HISTORY_MAX_CHARS = 600
+PROMPT_MIN_CHARS = 10
+SINGLE_WORD_CONFIRMATIONS = frozenset({"continue", "proceed", "yes", "ok", "go", "si", "sí", "dale"})
+HARNESS_WRAPPER_RE = re.compile(
+    r"^<(?:task-notification|system-reminder|command-name|command-message|"
+    r"local-command-stdout|local-command-caveat|bash-input|bash-stdout)(?:>|\s)",
+    re.IGNORECASE,
+)
+COMPACTION_SUMMARY_PREFIX = "This session is being continued from a previous conversation"
+ORCA_MAIL_MARKER = "──── From:"
+SLASH_COMMAND_RE = re.compile(r"^/[^\s/]+(?:\s|$)")
+PEM_PRIVATE_KEY_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?"
+    r"-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
+)
+PEM_UNTERMINATED_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:[ \t]*\r?\n[A-Za-z0-9+/= \t]+)*"
+)
+AUTH_HEADER_RE = re.compile(r"(?i)\b(Authorization\s*:\s*(?:Bearer|Basic)\s+)([^\s\"'`]+)")
+URL_USERINFO_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://[^:/\s@]+:)([^@\s]+)(@)")
+KNOWN_TOKEN_PATTERNS = (
+    (re.compile(r"(?<![A-Za-z0-9_-])(?:gh[pousr]_[A-Za-z0-9_]{6,}|github_pat_[A-Za-z0-9_]{6,})"), "GitHub token"),
+    (re.compile(r"(?<![A-Za-z0-9_-])sk-ant-[A-Za-z0-9_-]{8,}"), "Anthropic key"),
+    (re.compile(r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{12,}"), "API key"),
+    (re.compile(r"(?<![A-Za-z0-9_-])xox[A-Za-z]-[A-Za-z0-9-]{8,}"), "Slack token"),
+    (re.compile(r"(?<![A-Za-z0-9_])(?:AKIA|ASIA)[A-Z0-9]{12,}"), "AWS key"),
+    (re.compile(r"(?<![A-Za-z0-9_-])AIza[A-Za-z0-9_-]{12,}"), "Google API key"),
+    (re.compile(r"(?<![A-Za-z0-9_-])glpat-[A-Za-z0-9_-]{8,}"), "GitLab token"),
+    (re.compile(r"(?<![A-Za-z0-9_-])[sr]k_live_[A-Za-z0-9_]{8,}"), "Stripe key"),
+    (re.compile(r"(?<![A-Za-z0-9_-])npm_[A-Za-z0-9]{8,}"), "npm token"),
+    (re.compile(r"(?<![A-Za-z0-9_.-])eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}(?![A-Za-z0-9_.-])"), "JWT"),
+)
+KEY_VALUE_SECRET_RE = re.compile(
+    r"(?i)(?<![A-Za-z0-9_.-])"
+    r"(?P<prefix>[\"']?[A-Za-z0-9_.-]*(?P<kw>password|passwd|pwd|secret|token|api[_-]?key|apikey|"
+    r"access[_-]?key|private[_-]?key|client[_-]?secret|credential)[A-Za-z0-9_.-]*[\"']?\s*[:=]\s*)"
+    r"(?:(?P<dq>\")(?P<dq_val>[^\"\r\n]+)\"|(?P<sq>')(?P<sq_val>[^'\r\n]+)'|(?P<raw>[^\s,;\"'`\r\n]+))"
+)
+GENERIC_TOKEN_RE = re.compile(r"[^\s\"'`<>()\[\]{},;:=]{32,}")
+HEX_RE = re.compile(r"[0-9a-fA-F]+")
 
 
 def session_marker(session_id, bucket="prompt-sessions"):
@@ -300,6 +341,149 @@ def is_worker_session(session_id):
         return False
 
 
+def prompt_history_path(session_id):
+    data = os.environ.get(DATA_VAR)
+    if not data or not isinstance(session_id, str) or not session_id:
+        return None
+    key = hashlib.sha256(("prompt-history:" + session_id).encode("utf-8", errors="surrogatepass")).hexdigest()
+    return Path(data) / "prompt-sessions" / key
+
+
+def _keyword_label(keyword):
+    lowered = keyword.lower().replace("-", "_")
+    if lowered in ("password", "passwd", "pwd"):
+        return "password"
+    if lowered == "token":
+        return "token"
+    if lowered in ("api_key", "apikey", "access_key"):
+        return "API key"
+    if lowered == "private_key":
+        return "private key"
+    if lowered in ("secret", "client_secret"):
+        return "secret"
+    return "credential"
+
+
+def _redact_key_value(match):
+    prefix = match.group("prefix")
+    label = _keyword_label(match.group("kw"))
+    if match.group("dq") is not None:
+        value = match.group("dq_val")
+        quote = '"'
+    elif match.group("sq") is not None:
+        value = match.group("sq_val")
+        quote = "'"
+    else:
+        value = match.group("raw")
+        quote = ""
+    if value.startswith("<redacted:"):
+        return match.group(0)
+    return f"{prefix}{quote}<redacted: {label}>{quote}"
+
+
+def _redact_generic_token(match):
+    token = match.group(0)
+    stripped = token.rstrip(".,;:!?")
+    suffix = token[len(stripped):]
+    if len(stripped) < 32 or "/" in stripped or "\\" in stripped or HEX_RE.fullmatch(stripped):
+        return match.group(0)
+    if (
+        any("A" <= ch <= "Z" for ch in stripped)
+        and any("a" <= ch <= "z" for ch in stripped)
+        and any("0" <= ch <= "9" for ch in stripped)
+    ):
+        return f"<redacted: secret>{suffix}"
+    return match.group(0)
+
+
+def redact_secrets(text):
+    text = PEM_PRIVATE_KEY_RE.sub("<redacted: private key>", text)
+    text = PEM_UNTERMINATED_RE.sub("<redacted: private key>", text)
+    text = URL_USERINFO_RE.sub(r"\1<redacted: password>\3", text)
+    text = AUTH_HEADER_RE.sub(r"\1<redacted: token>", text)
+    for pattern, label in KNOWN_TOKEN_PATTERNS:
+        text = pattern.sub(f"<redacted: {label}>", text)
+    text = KEY_VALUE_SECRET_RE.sub(_redact_key_value, text)
+    text = GENERIC_TOKEN_RE.sub(_redact_generic_token, text)
+    return text
+
+
+def should_skip_prompt(stripped):
+    if not stripped:
+        return True
+    collapsed = " ".join(stripped.split())
+    if len(collapsed) < PROMPT_MIN_CHARS or collapsed.lower() in SINGLE_WORD_CONFIRMATIONS:
+        return True
+    if SLASH_COMMAND_RE.match(stripped):
+        return True
+    if HARNESS_WRAPPER_RE.match(stripped) or stripped.startswith(COMPACTION_SUMMARY_PREFIX):
+        return True
+    if stripped.startswith(ORCA_WORKER_PREFIXES):
+        return True
+    if any(line.lstrip().startswith(ORCA_MAIL_MARKER) for line in stripped.splitlines()):
+        return True
+    return False
+
+
+def filter_and_redact_prompt(prompt):
+    if not isinstance(prompt, str):
+        return None
+    stripped = prompt.strip()
+    if should_skip_prompt(stripped):
+        return None
+    redacted = redact_secrets(stripped)
+    if len(redacted) > PROMPT_HISTORY_MAX_CHARS:
+        redacted = redacted[:PROMPT_HISTORY_MAX_CHARS - 1] + "…"
+    return redacted
+
+
+def read_prompt_history(session_id):
+    path = prompt_history_path(session_id)
+    if path is None:
+        return []
+    try:
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(path, flags)
+        with os.fdopen(fd, "r", encoding="utf-8") as stream:
+            loaded = json.load(stream)
+    except (OSError, ValueError):
+        return []
+    if not isinstance(loaded, list):
+        return []
+    return [item for item in loaded if isinstance(item, str) and item][-PROMPT_HISTORY_LIMIT:]
+
+
+def write_prompt_history(session_id, entries):
+    path = prompt_history_path(session_id)
+    if path is None:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(path, flags, 0o600)
+        try:
+            if os.name != "nt" and hasattr(os, "fchmod"):
+                os.fchmod(fd, 0o600)
+        except Exception:
+            os.close(fd)
+            raise
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(entries[-PROMPT_HISTORY_LIMIT:], stream, ensure_ascii=False)
+    except (OSError, ValueError):
+        pass
+
+
+def record_prompt_history(session_id, prompt):
+    if ANTIGRAVITY or is_worker_session(session_id) or prompt_history_path(session_id) is None:
+        return
+    cleaned = filter_and_redact_prompt(prompt)
+    if cleaned is None:
+        return
+    entries = read_prompt_history(session_id)
+    entries.append(cleaned)
+    write_prompt_history(session_id, entries[-PROMPT_HISTORY_LIMIT:])
+
+
 def mode_state(session_id):
     session_keys = (
         "CLAUDE_CODE_SESSION_ID",
@@ -411,7 +595,9 @@ def main():
         payload = {}
     session_id = payload.get("session_id") if isinstance(payload, dict) else None
     if isinstance(payload, dict):
-        mark_first_prompt(session_id, payload.get("prompt"))
+        prompt = payload.get("prompt")
+        mark_first_prompt(session_id, prompt)
+        record_prompt_history(session_id, prompt)
     context = prompt_context(session_id)
     if context or CODEX:
         emit_context(context)
