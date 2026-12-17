@@ -799,22 +799,25 @@ def check_writer_brief(surface, text, source=None):
 ENV_ASSIGNMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
-def scan_command_segments(command):
-    """Split a command into segments with per-character quoting context and command word."""
+def scan_command_segments(command, *, backslash_escapes=True):
+    """Split a command into segments with quoting contexts, command word, separator, and > flag."""
     segments = []
     buf = []
     contexts = []
     quote = None
     quote_id = 0
     next_quote_id = 1
+    word_quote_id = None
     cmd_word = None
     word_chars = []
     word_active = False
     word_quoted_or_escaped = False
     word_is_assignment = False
+    has_unquoted_gt = False
 
     def finish_word():
-        nonlocal cmd_word, word_active, word_quoted_or_escaped, word_is_assignment
+        nonlocal cmd_word, word_active, word_quoted_or_escaped, word_is_assignment, word_quote_id
+        word_quote_id = None
         if not word_active:
             return
         word = "".join(word_chars)
@@ -830,21 +833,22 @@ def scan_command_segments(command):
             return
         cmd_word = word
 
-    def finish_segment():
-        nonlocal cmd_word
+    def finish_segment(sep):
+        nonlocal cmd_word, has_unquoted_gt
         finish_word()
         if buf:
-            segments.append(("".join(buf), contexts.copy(), cmd_word))
+            segments.append(("".join(buf), contexts.copy(), cmd_word, sep, has_unquoted_gt))
             buf.clear()
             contexts.clear()
         cmd_word = None
+        has_unquoted_gt = False
 
     i = 0
     n = len(command)
     while i < n:
         ch = command[i]
         if quote is None:
-            if ch == "\\" and i + 1 < n:
+            if backslash_escapes and ch == "\\" and i + 1 < n:
                 nxt = command[i + 1]
                 if nxt == "\n":
                     i += 2
@@ -864,18 +868,32 @@ def scan_command_segments(command):
                 continue
             if ch in ("'", '"'):
                 quote = ch
-                quote_id = next_quote_id
-                next_quote_id += 1
+                if word_quote_id is None:
+                    word_quote_id = next_quote_id
+                    next_quote_id += 1
+                quote_id = word_quote_id
                 buf.append(ch)
                 contexts.append(quote_id)
                 if cmd_word is None:
                     word_active = True
                     word_quoted_or_escaped = True
             elif ch in ("\n", "\r", ";", "&", "|", "(", ")"):
-                finish_segment()
+                sep = ch
+                step = 1
+                if ch == "|" and i + 1 < n and command[i + 1] in ("|", "&"):
+                    sep = ch + command[i + 1]
+                    step = 2
+                elif ch == "&" and i + 1 < n and command[i + 1] == "&":
+                    sep = "&&"
+                    step = 2
+                finish_segment(sep)
+                i += step
+                continue
             else:
                 buf.append(ch)
                 contexts.append(0)
+                if ch == ">":
+                    has_unquoted_gt = True
                 if ch in (" ", "\t"):
                     finish_word()
                 elif cmd_word is None:
@@ -895,7 +913,7 @@ def scan_command_segments(command):
                 word_active = True
                 word_chars.append(ch)
         else:
-            if ch == "\\" and i + 1 < n:
+            if backslash_escapes and ch == "\\" and i + 1 < n:
                 nxt = command[i + 1]
                 if nxt == "\n":
                     i += 2
@@ -923,37 +941,33 @@ def scan_command_segments(command):
                 word_active = True
                 word_chars.append(ch)
         i += 1
-    finish_segment()
+    finish_segment(None)
     return segments
 
 
 def split_command_segments(command):
-    return [segment for segment, _contexts, _cmd_word in scan_command_segments(command)]
+    return [segment for segment, _contexts, _cmd_word, _sep, _has_gt in scan_command_segments(command)]
 
 
-def spec_file_flag_index(segment, match):
-    start = match.start()
-    return start if segment[start] == "-" else start + 1
-
-
-def check_launch_command(command, cwd):
+def _check_launch_scan(command, cwd, *, backslash_escapes):
     if any(sep in command for sep in UNSUPPORTED_LAUNCH_SYNTAX):
         return None
-    segments = scan_command_segments(command)
-    if any(DIR_CHANGE.match(segment) for segment, _contexts, _cmd_word in segments):
+    segments = scan_command_segments(command, backslash_escapes=backslash_escapes)
+    if any(DIR_CHANGE.match(segment) for segment, _contexts, _cmd_word, _sep, _has_gt in segments):
         return None
     surface = None
-    for segment, contexts, cmd_word in segments:
+    for segment, contexts, cmd_word, sep, has_unquoted_gt in segments:
+        ignore_quoted = cmd_word in ("echo", "printf") and sep not in ("|", "|&") and not has_unquoted_gt
         launch_contexts = {
             contexts[match.start()]
             for match in LAUNCH_COMMAND.finditer(segment)
-            if not (contexts[match.start()] != 0 and cmd_word in ("echo", "printf"))
+            if not (contexts[match.start()] != 0 and ignore_quoted)
         }
         if not launch_contexts:
             continue
         matches = [
             match for match in LITERAL_SPEC_FILE.finditer(segment)
-            if contexts[spec_file_flag_index(segment, match)] in launch_contexts
+            if contexts[match.start()] in launch_contexts
         ]
         if not matches:
             continue
@@ -971,6 +985,14 @@ def check_launch_command(command, cwd):
             reason = check_writer_brief(surface, spec, f"spec file {raw_path!r}")
             if reason:
                 return reason
+    return None
+
+
+def check_launch_command(command, cwd):
+    for backslash_escapes in (True, False):
+        reason = _check_launch_scan(command, cwd, backslash_escapes=backslash_escapes)
+        if reason:
+            return reason
     return None
 
 
