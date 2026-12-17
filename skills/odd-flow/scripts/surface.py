@@ -10,6 +10,7 @@ import ntpath
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 
 ROLE = "# Role: write"
@@ -211,7 +212,10 @@ def _workspace_root(cwd, timeout=10):
     raise SurfaceError(f"cannot determine git repository root for {cwd!r}: {detail}")
 
 
-def _resolve_entry_for_overlap(entry, real_root):
+OVERLAP_SCAN_BUDGET = 20000
+
+
+def _split_entry_for_overlap(entry, real_root):
     parts, flags = _compile_entry(entry, root=real_root)
     lead = []
     rest = []
@@ -221,7 +225,117 @@ def _resolve_entry_for_overlap(entry, real_root):
             break
         lead.append(part)
     resolved_prefix = os.path.realpath(os.path.join(real_root, *lead)) if lead else real_root
+    return resolved_prefix, rest, parts, flags
+
+
+def _resolve_entry_for_overlap(entry, real_root):
+    resolved_prefix, rest, _, _ = _split_entry_for_overlap(entry, real_root)
     return [(part, False) for part in Path(resolved_prefix).parts] + rest
+
+
+def _collapse_globstars(segs):
+    collapsed = []
+    for seg in segs:
+        if seg == ("**", True) and collapsed and collapsed[-1] == ("**", True):
+            continue
+        collapsed.append(seg)
+    return tuple(collapsed)
+
+
+def _is_regular_file_target(path):
+    try:
+        return stat.S_ISREG(os.stat(path).st_mode)
+    except OSError:
+        return False
+
+
+def _expand_entry_for_overlap(entry, real_root, budget):
+    resolved_prefix, rest, parts, flags = _split_entry_for_overlap(entry, real_root)
+    base_form = tuple((part, False) for part in Path(resolved_prefix).parts) + tuple(rest)
+    forms = [base_form]
+    if not rest:
+        return forms
+
+    seen_forms = {base_form}
+    allow_dot_git = any(not is_glob and part.casefold() == ".git" for part, is_glob in zip(parts, flags))
+    visited = set()
+    stack = [(resolved_prefix, _collapse_globstars(rest))]
+
+    def scan_step():
+        budget[0] -= 1
+        if budget[0] < 0:
+            raise SurfaceError(
+                f"surface entry {entry!r} exceeded the overlap directory scan budget ({OVERLAP_SCAN_BUDGET} entries); narrow the glob"
+            )
+
+    def push_symlink(link_path, next_rem):
+        # A symlink to a regular file cannot satisfy patterns requiring child segments below it.
+        if any(part != "**" or not is_glob for part, is_glob in next_rem) and _is_regular_file_target(link_path):
+            return
+        target = os.path.realpath(link_path)
+        form = tuple((part, False) for part in Path(target).parts) + next_rem
+        if form not in seen_forms:
+            seen_forms.add(form)
+            forms.append(form)
+        if next_rem:
+            stack.append((target, next_rem))
+
+    while stack:
+        dir_path, rem = stack.pop()
+        if not rem:
+            continue
+        real_dir = os.path.realpath(dir_path)
+        if not os.path.isdir(real_dir):
+            continue
+        state = (real_dir, rem)
+        if state in visited:
+            continue
+        visited.add(state)
+
+        pat, is_glob = rem[0]
+        tail = rem[1:]
+        if not is_glob:
+            child = os.path.join(real_dir, pat)
+            try:
+                st = os.lstat(child)
+            except OSError:
+                continue
+            if stat.S_ISLNK(st.st_mode):
+                push_symlink(child, tail)
+            elif tail and stat.S_ISDIR(st.st_mode):
+                stack.append((child, tail))
+            continue
+
+        if pat == "**" and tail:
+            stack.append((real_dir, tail))
+        next_rem = rem if pat == "**" else tail
+        symlinks = []
+        subdirs = []
+        try:
+            with os.scandir(real_dir) as entries:
+                for de in entries:
+                    scan_step()
+                    try:
+                        is_link = de.is_symlink()
+                        is_dir = False if is_link else de.is_dir(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if de.name == ".git" and not allow_dot_git and is_dir:
+                        continue
+                    if pat != "**" and not _segments_overlap(pat, True, de.name, False):
+                        continue
+                    if is_link:
+                        symlinks.append(de.path)
+                    elif next_rem and is_dir:
+                        subdirs.append(de.path)
+        except OSError:
+            continue
+        for link_path in symlinks:
+            push_symlink(link_path, next_rem)
+        for sub_path in subdirs:
+            stack.append((sub_path, next_rem))
+
+    return forms
 
 
 def _segments_overlap(p1, g1, p2, g2):
@@ -260,14 +374,15 @@ def _resolved_entries_overlap(segs1, segs2):
 def find_surface_overlaps(named_surfaces, root):
     """Return (label1, entry1, label2, entry2) for overlapping surface entries under root."""
     real_root = os.path.realpath(root)
+    budget = [OVERLAP_SCAN_BUDGET]
     resolved_groups = [
-        (label, [(entry, _resolve_entry_for_overlap(entry, real_root)) for entry in entries])
+        (label, [(entry, _expand_entry_for_overlap(entry, real_root, budget)) for entry in entries])
         for label, entries in named_surfaces
     ]
     conflicts = []
     for (label1, items1), (label2, items2) in combinations(resolved_groups, 2):
-        for (e1, segs1), (e2, segs2) in product(items1, items2):
-            if _resolved_entries_overlap(segs1, segs2):
+        for (e1, forms1), (e2, forms2) in product(items1, items2):
+            if any(_resolved_entries_overlap(segs1, segs2) for segs1 in forms1 for segs2 in forms2):
                 conflicts.append((label1, e1, label2, e2))
     return conflicts
 

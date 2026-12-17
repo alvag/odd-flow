@@ -22,7 +22,9 @@ DELEGATE_TOOLS = (
     ("mcp__t3_code__delegate_task", "mcp__t3_code_direct__delegate_task") if CODEX
     else ("mcp__t3-code__delegate_task",)
 )
-LAUNCH_COMMAND = re.compile(r"(?<![\w-])orca[ \t]+orchestration[ \t]+(?:worker-start|task-create)(?![\w-])")
+LAUNCH_COMMAND = re.compile(
+    r"(?<![\w-])orca(?:\.(?i:exe))?[ \t]+orchestration[ \t]+(?:worker-start|task-create)(?![\w-])"
+)
 LITERAL_SPEC_FILE = re.compile(
     r"(?:^|[ \t])--spec-file(?:[ \t]+|=)"
     r"(?:'([^'$`*?~%\r\n]+)'|\"([^\"$`*?~%\r\n]+)\"|([^\s'\"$`*?~%\r\n]+))"
@@ -796,7 +798,8 @@ def check_writer_brief(surface, text, source=None):
     return None
 
 
-def split_command_segments(command):
+def scan_command_segments(command, *, backslash_escapes, double_quote_escapes):
+    """Split a command into raw segment strings with runtime-specific backslash rules."""
     segments = []
     buf = []
     quote = None
@@ -812,6 +815,11 @@ def split_command_segments(command):
                     continue
                 if nxt == "\r" and i + 2 < n and command[i + 2] == "\n":
                     i += 3
+                    continue
+                if backslash_escapes:
+                    buf.append(ch)
+                    buf.append(nxt)
+                    i += 2
                     continue
             if ch in ("'", '"'):
                 quote = ch
@@ -835,7 +843,7 @@ def split_command_segments(command):
                 if nxt == "\r" and i + 2 < n and command[i + 2] == "\n":
                     i += 3
                     continue
-                if nxt in ('"', "\\"):
+                if double_quote_escapes and nxt in ('"', "\\"):
                     buf.append(ch)
                     buf.append(nxt)
                     i += 2
@@ -849,13 +857,28 @@ def split_command_segments(command):
     return segments
 
 
-def check_launch_command(command, cwd):
-    if any(sep in command for sep in UNSUPPORTED_LAUNCH_SYNTAX):
-        return None
-    segments = split_command_segments(command)
+BASE_SCAN_MODE = (False, True)
+
+
+def launch_scan_modes(tool, runtime):
+    if runtime == "claude" and tool == "PowerShell":
+        mode = (False, False)
+    elif runtime in ("codex", "antigravity") and sys.platform == "win32":
+        # Windows Codex/Antigravity shell is unknown, so keep base single-scan rules.
+        mode = BASE_SCAN_MODE
+    else:
+        mode = (True, True)
+    return (mode,) if mode == BASE_SCAN_MODE else (mode, BASE_SCAN_MODE)
+
+
+def _check_launch_scan(command, cwd, *, backslash_escapes, double_quote_escapes, surface=None):
+    segments = scan_command_segments(
+        command,
+        backslash_escapes=backslash_escapes,
+        double_quote_escapes=double_quote_escapes,
+    )
     if any(DIR_CHANGE.match(segment) for segment in segments):
-        return None
-    surface = None
+        return None, surface
     for segment in segments:
         if not LAUNCH_COMMAND.search(segment):
             continue
@@ -863,10 +886,7 @@ def check_launch_command(command, cwd):
         if not matches:
             continue
         if surface is None:
-            try:
-                surface = load_surface()
-            except Exception:
-                return None
+            surface = load_surface()
         for groups in matches:
             raw_path = next(group for group in groups if group)
             try:
@@ -875,7 +895,26 @@ def check_launch_command(command, cwd):
                 continue
             reason = check_writer_brief(surface, spec, f"spec file {raw_path!r}")
             if reason:
-                return reason
+                return reason, surface
+    return None, surface
+
+
+def check_launch_command(command, cwd, *, tool="Bash", runtime="claude"):
+    if any(sep in command for sep in UNSUPPORTED_LAUNCH_SYNTAX):
+        return None
+    surface = None
+    for backslash_escapes, double_quote_escapes in launch_scan_modes(tool, runtime):
+        try:
+            reason, surface = _check_launch_scan(
+                command, cwd,
+                backslash_escapes=backslash_escapes,
+                double_quote_escapes=double_quote_escapes,
+                surface=surface,
+            )
+        except Exception:
+            return None
+        if reason:
+            return reason
     return None
 
 
@@ -899,8 +938,9 @@ def denial_reason(payload):
         command = tool_input.get("command")
         if not isinstance(command, str):
             return None
+        runtime = "codex" if CODEX else "antigravity" if ANTIGRAVITY else "claude"
         try:
-            return check_launch_command(command, payload.get("cwd") or os.getcwd())
+            return check_launch_command(command, payload.get("cwd") or os.getcwd(), tool=tool, runtime=runtime)
         except Exception:
             return None
     return None

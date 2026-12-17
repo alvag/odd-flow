@@ -614,10 +614,13 @@ def check_disjoint_writer_surfaces(workers):
         roots.setdefault(_git_toplevel(worker["abs_cwd"]), []).append(worker)
 
     for root, group in roots.items():
-        conflicts = surface.find_surface_overlaps(
-            [(worker["name"], worker["surface_entries"]) for worker in group],
-            root,
-        )
+        try:
+            conflicts = surface.find_surface_overlaps(
+                [(worker["name"], worker["surface_entries"]) for worker in group],
+                root,
+            )
+        except surface.SurfaceError as exc:
+            raise profile.ProfileError(str(exc)) from exc
         if conflicts:
             name1, e1, name2, e2 = conflicts[0]
             raise profile.ProfileError(
