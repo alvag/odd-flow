@@ -1551,4 +1551,281 @@ odd_tasks_df_reject() {
 }
 expect odd_tasks_df_reject
 
+# Post-glob symlink resolution, loop safety, budget, and .git skip in overlap.
+cat >"$T/ov_pg_star_link_file.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `a/*/link/file.py`
+EOF
+cat >"$T/ov_pg_globstar_file.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `a/**/file.py`
+EOF
+cat >"$T/ov_pg_star_file.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `a/*/file.py`
+EOF
+cat >"$T/ov_pg_star_py.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `a/*.py`
+EOF
+cat >"$T/ov_pg_b_file.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `b/file.py`
+EOF
+cat >"$T/ov_pg_b_deep_file.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `b/deep/file.py`
+EOF
+cat >"$T/ov_pg_b_real_py.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `b/real.py`
+EOF
+cat >"$T/ov_pg_c_file.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `c/file.py`
+EOF
+
+# Missing on disk: all post-glob pairs stay exit 0.
+R_OV_EMPTY="$T/repo_ov_empty"
+mkdir -p "$R_OV_EMPTY"
+git -C "$R_OV_EMPTY" init -q
+
+for pair in \
+  "ov_pg_star_link_file|ov_pg_b_file|a/*/link/file.py vs b/file.py" \
+  "ov_pg_globstar_file|ov_pg_b_file|a/**/file.py vs b/file.py" \
+  "ov_pg_star_file|ov_pg_b_file|a/*/file.py vs b/file.py" \
+  "ov_pg_globstar_file|ov_pg_b_deep_file|a/**/file.py vs b/deep/file.py" \
+  "ov_pg_star_py|ov_pg_b_real_py|a/*.py vs b/real.py"; do
+  IFS='|' read -r s1 s2 desc <<<"$pair"
+  python3 -I "$CLI" overlap --cwd "$R_OV_EMPTY" "$native_t/$s1.md" "$native_t/$s2.md" >"$T/out" 2>"$T/err"
+  code=$?
+  label="overlap exits 0 when nothing exists on disk ($desc)"
+  ov_empty_ok() { [[ "$code" == 0 && ! -s "$T/out" && ! -s "$T/err" ]]; }
+  expect ov_empty_ok
+done
+
+if [[ -z "$windows" ]]; then
+  # 1) a/*/link/file.py vs b/file.py with a/x/link -> ../../b (and disjoint a/x/link -> ../../c)
+  R_OV1="$T/repo_ov1"
+  mkdir -p "$R_OV1/a/x" "$R_OV1/b" "$R_OV1/c"
+  git -C "$R_OV1" init -q
+  ln -s ../../b "$R_OV1/a/x/link"
+  python3 -I "$CLI" overlap --cwd "$R_OV1" "$native_t/ov_pg_star_link_file.md" "$native_t/ov_pg_b_file.md" >"$T/out" 2>"$T/err"
+  code=$?
+  label='overlap exits 1 for a/*/link/file.py vs b/file.py via a/x/link -> ../../b'
+  ov_pg1_hit() { [[ "$code" == 1 && ! -s "$T/out" ]] && grep -F "'a/*/link/file.py'" "$T/err" | grep -Fq "'b/file.py'"; }
+  expect ov_pg1_hit
+
+  rm "$R_OV1/a/x/link"
+  ln -s ../../c "$R_OV1/a/x/link"
+  python3 -I "$CLI" overlap --cwd "$R_OV1" "$native_t/ov_pg_star_link_file.md" "$native_t/ov_pg_b_file.md" >"$T/out" 2>"$T/err"
+  code=$?
+  label='overlap exits 0 for a/*/link/file.py vs b/file.py when a/x/link -> ../../c'
+  ov_pg1_miss() { [[ "$code" == 0 && ! -s "$T/out" && ! -s "$T/err" ]]; }
+  expect ov_pg1_miss
+
+  # 2) a/**/file.py vs b/file.py (depth >= 2 dir symlink) and a/**/file.py vs b/deep/file.py (** continues past link)
+  R_OV2="$T/repo_ov2"
+  mkdir -p "$R_OV2/a/x/y" "$R_OV2/b/deep" "$R_OV2/c/deep"
+  git -C "$R_OV2" init -q
+  ln -s ../../../b "$R_OV2/a/x/y/link"
+  python3 -I "$CLI" overlap --cwd "$R_OV2" "$native_t/ov_pg_globstar_file.md" "$native_t/ov_pg_b_file.md" >"$T/out" 2>"$T/err"
+  code=$?
+  label='overlap exits 1 for a/**/file.py vs b/file.py via depth-2 dir symlink a/x/y/link -> ../../../b'
+  ov_pg2_hit() { [[ "$code" == 1 && ! -s "$T/out" ]] && grep -F "'a/**/file.py'" "$T/err" | grep -Fq "'b/file.py'"; }
+  expect ov_pg2_hit
+
+  python3 -I "$CLI" overlap --cwd "$R_OV2" "$native_t/ov_pg_globstar_file.md" "$native_t/ov_pg_b_deep_file.md" >"$T/out" 2>"$T/err"
+  code=$?
+  label='overlap exits 1 for a/**/file.py vs b/deep/file.py (** continues past symlink)'
+  ov_pg2_deep_hit() { [[ "$code" == 1 && ! -s "$T/out" ]] && grep -F "'a/**/file.py'" "$T/err" | grep -Fq "'b/deep/file.py'"; }
+  expect ov_pg2_deep_hit
+
+  rm "$R_OV2/a/x/y/link"
+  ln -s ../../../c "$R_OV2/a/x/y/link"
+  python3 -I "$CLI" overlap --cwd "$R_OV2" "$native_t/ov_pg_globstar_file.md" "$native_t/ov_pg_b_file.md" >"$T/out" 2>"$T/err"
+  code=$?
+  label='overlap exits 0 for a/**/file.py vs b/file.py when depth-2 link points to c'
+  ov_pg2_miss() { [[ "$code" == 0 && ! -s "$T/out" && ! -s "$T/err" ]]; }
+  expect ov_pg2_miss
+
+  python3 -I "$CLI" overlap --cwd "$R_OV2" "$native_t/ov_pg_globstar_file.md" "$native_t/ov_pg_b_deep_file.md" >"$T/out" 2>"$T/err"
+  code=$?
+  label='overlap exits 0 for a/**/file.py vs b/deep/file.py when depth-2 link points to c'
+  ov_pg2_deep_miss() { [[ "$code" == 0 && ! -s "$T/out" && ! -s "$T/err" ]]; }
+  expect ov_pg2_deep_miss
+
+  # 3) a/*/file.py vs b/file.py with a/link -> ../b (and disjoint a/link -> ../c)
+  R_OV3="$T/repo_ov3"
+  mkdir -p "$R_OV3/a" "$R_OV3/b" "$R_OV3/c"
+  git -C "$R_OV3" init -q
+  ln -s ../b "$R_OV3/a/link"
+  python3 -I "$CLI" overlap --cwd "$R_OV3" "$native_t/ov_pg_star_file.md" "$native_t/ov_pg_b_file.md" >"$T/out" 2>"$T/err"
+  code=$?
+  label='overlap exits 1 for a/*/file.py vs b/file.py via glob-matched symlink a/link -> ../b'
+  ov_pg3_hit() { [[ "$code" == 1 && ! -s "$T/out" ]] && grep -F "'a/*/file.py'" "$T/err" | grep -Fq "'b/file.py'"; }
+  expect ov_pg3_hit
+
+  rm "$R_OV3/a/link"
+  ln -s ../c "$R_OV3/a/link"
+  python3 -I "$CLI" overlap --cwd "$R_OV3" "$native_t/ov_pg_star_file.md" "$native_t/ov_pg_b_file.md" >"$T/out" 2>"$T/err"
+  code=$?
+  label='overlap exits 0 for a/*/file.py vs b/file.py when a/link -> ../c'
+  ov_pg3_miss() { [[ "$code" == 0 && ! -s "$T/out" && ! -s "$T/err" ]]; }
+  expect ov_pg3_miss
+
+  # 4) File symlink: a/*.py vs b/real.py with a/l.py -> ../b/real.py (and disjoint a/l.py -> ../c/other.py)
+  R_OV4="$T/repo_ov4"
+  mkdir -p "$R_OV4/a" "$R_OV4/b" "$R_OV4/c"
+  git -C "$R_OV4" init -q
+  printf 'real\n' >"$R_OV4/b/real.py"
+  printf 'other\n' >"$R_OV4/c/other.py"
+  ln -s ../b/real.py "$R_OV4/a/l.py"
+  python3 -I "$CLI" overlap --cwd "$R_OV4" "$native_t/ov_pg_star_py.md" "$native_t/ov_pg_b_real_py.md" >"$T/out" 2>"$T/err"
+  code=$?
+  label='overlap exits 1 for a/*.py vs b/real.py via file symlink a/l.py -> ../b/real.py'
+  ov_pg4_hit() { [[ "$code" == 1 && ! -s "$T/out" ]] && grep -F "'a/*.py'" "$T/err" | grep -Fq "'b/real.py'"; }
+  expect ov_pg4_hit
+
+  rm "$R_OV4/a/l.py"
+  ln -s ../c/other.py "$R_OV4/a/l.py"
+  python3 -I "$CLI" overlap --cwd "$R_OV4" "$native_t/ov_pg_star_py.md" "$native_t/ov_pg_b_real_py.md" >"$T/out" 2>"$T/err"
+  code=$?
+  label='overlap exits 0 for a/*.py vs b/real.py when file symlink points to c/other.py'
+  ov_pg4_miss() { [[ "$code" == 0 && ! -s "$T/out" && ! -s "$T/err" ]]; }
+  expect ov_pg4_miss
+
+  # 5) Loop safety: symlink cycle a/x/loop -> .. finishes cleanly with correct overlap/non-overlap result
+  R_OV_LOOP="$T/repo_ov_loop"
+  mkdir -p "$R_OV_LOOP/a/x" "$R_OV_LOOP/b" "$R_OV_LOOP/c"
+  git -C "$R_OV_LOOP" init -q
+  ln -s .. "$R_OV_LOOP/a/x/loop"
+  python3 -I "$CLI" overlap --cwd "$R_OV_LOOP" "$native_t/ov_pg_globstar_file.md" "$native_t/ov_pg_c_file.md" >"$T/out" 2>"$T/err"
+  code=$?
+  label='overlap terminates cleanly with exit 0 on symlink cycle a/x/loop -> .. when disjoint'
+  ov_loop_disjoint() { [[ "$code" == 0 && ! -s "$T/out" && ! -s "$T/err" ]]; }
+  expect ov_loop_disjoint
+
+  ln -s ../../b "$R_OV_LOOP/a/x/to_b"
+  python3 -I "$CLI" overlap --cwd "$R_OV_LOOP" "$native_t/ov_pg_globstar_file.md" "$native_t/ov_pg_b_file.md" >"$T/out" 2>"$T/err"
+  code=$?
+  label='overlap terminates cleanly with exit 1 on symlink cycle alongside a/x/to_b -> ../../b'
+  ov_loop_hit() { [[ "$code" == 1 && ! -s "$T/out" ]] && grep -F "'a/**/file.py'" "$T/err" | grep -Fq "'b/file.py'"; }
+  expect ov_loop_hit
+fi
+
+# 6) Budget (>20000 directory entries) exits 2 naming the entry, and hc_worker.py batch exits 2 without traceback.
+R_OV_BUDGET="$T/repo_ov_budget"
+mkdir -p "$R_OV_BUDGET"
+git -C "$R_OV_BUDGET" init -q
+python3 -I - "$R_OV_BUDGET/big" <<'PY'
+import os, sys
+root = sys.argv[1]
+os.makedirs(root, exist_ok=True)
+for i in range(210):
+    d = os.path.join(root, f"d{i:03d}")
+    os.mkdir(d)
+    for j in range(100):
+        open(os.path.join(d, f"f{j:02d}"), "wb").close()
+PY
+cat >"$T/ov_pg_big.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `big/**/f.py`
+EOF
+cat >"$T/ov_pg_other.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `other/f.py`
+EOF
+
+python3 -I "$CLI" overlap --cwd "$R_OV_BUDGET" "$native_t/ov_pg_big.md" "$native_t/ov_pg_other.md" >"$T/out" 2>"$T/err"
+code=$?
+label='overlap exits 2 naming the entry when traversal budget is exhausted'
+ov_budget_ok() {
+  [[ "$code" == 2 && ! -s "$T/out" ]] &&
+    grep -Fq 'odd-flow: ' "$T/err" &&
+    grep -Fq 'big/**/f.py' "$T/err"
+}
+expect ov_budget_ok
+
+cat >"$T/ov_hc_budget_manifest.json" <<EOF
+[
+  {"spec_file": "$native_t/ov_pg_big.md", "name": "w-big"},
+  {"spec_file": "$native_t/ov_pg_other.md", "name": "w-other"}
+]
+EOF
+mkdir -p "$T/ov_hc_home" "$T/ov_hc_odd"
+printf '{"default":"test","profiles":{"test":{"write":{"agent":"claude"}}}}\n' >"$T/ov_hc_odd/profiles.json"
+env -u HC_TERMINAL_ID -u CLAUDE_PLUGIN_DATA -u PLUGIN_DATA HOME="$T/ov_hc_home" ODD_FLOW_HOME="$T/ov_hc_odd" \
+  python3 -I "$ROOT/skills/odd-flow/scripts/hc_worker.py" batch \
+  --manifest "$native_t/ov_hc_budget_manifest.json" --cwd "$R_OV_BUDGET" --json >"$T/out" 2>"$T/err"
+code=$?
+label='hc_worker.py batch exits 2 cleanly without traceback when overlap hits traversal budget'
+ov_hc_budget_ok() {
+  [[ "$code" == 2 && ! -s "$T/out" ]] &&
+    grep -Fq 'odd-flow: ' "$T/err" &&
+    grep -Fq 'big/**/f.py' "$T/err" &&
+    ! grep -Fq 'Traceback' "$T/err"
+}
+expect ov_hc_budget_ok
+
+# 7) .git skip: many directories inside .git do not exhaust the budget for **, while real content still overlaps.
+R_OV_GIT="$T/repo_ov_git"
+mkdir -p "$R_OV_GIT/sub/real"
+git -C "$R_OV_GIT" init -q
+python3 -I - "$R_OV_GIT/sub/.git/objects" <<'PY'
+import os, sys
+root = sys.argv[1]
+os.makedirs(root, exist_ok=True)
+for i in range(210):
+    d = os.path.join(root, f"g{i:03d}")
+    os.mkdir(d)
+    for j in range(100):
+        os.mkdir(os.path.join(d, f"s{j:02d}"))
+PY
+printf 'x\n' >"$R_OV_GIT/sub/real/f.py"
+cat >"$T/ov_pg_sub_globstar.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `sub/**/f.py`
+EOF
+cat >"$T/ov_pg_sub_real.md" <<'EOF'
+# Role: write
+
+## Allowed edit surfaces
+- `sub/real/f.py`
+EOF
+
+python3 -I "$CLI" overlap --cwd "$R_OV_GIT" "$native_t/ov_pg_sub_globstar.md" "$native_t/ov_pg_other.md" >"$T/out" 2>"$T/err"
+code=$?
+label='overlap skips .git directories under ** so large .git trees do not hit the budget'
+ov_git_skip_ok() { [[ "$code" == 0 && ! -s "$T/out" && ! -s "$T/err" ]]; }
+expect ov_git_skip_ok
+
+python3 -I "$CLI" overlap --cwd "$R_OV_GIT" "$native_t/ov_pg_sub_globstar.md" "$native_t/ov_pg_sub_real.md" >"$T/out" 2>"$T/err"
+code=$?
+label='overlap still detects real overlap alongside a large skipped .git directory'
+ov_git_skip_real_hit() { [[ "$code" == 1 && ! -s "$T/out" ]] && grep -F "'sub/**/f.py'" "$T/err" | grep -Fq "'sub/real/f.py'"; }
+expect ov_git_skip_real_hit
+
 [ "$fail" -eq 0 ]
