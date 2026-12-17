@@ -216,7 +216,7 @@ class CompactReinjectCheck(unittest.TestCase):
         prompts = [
             f"Tokens: {ghp} {gho} {ghu} {ghs} {ghr} {ghpat} {sk_oai} {sk_ant}",
             f"More: {slack} {aws_akia} {aws_asia} {google} {gitlab} {stripe_sk} {stripe_rk} {npm_tok}",
-            f"Auth: Authorization: Bearer bearerSecret999 | Authorization: Basic dXNlcjpwYXNz | JWT {jwt} | {generic}",
+            f"Header: Authorization: Bearer bearerSecret999 | Authorization: Basic dXNlcjpwYXNz | JWT {jwt} | {generic}",
             f"URL https://alice:s3cr3tPass@github.com/org/repo.git and password=hunterTwo99 and api_key: myApiSecret42 and client_secret=\"shhClient99\"",
             "URLs redis://:Sup3rS3cretPw@cache.internal:6379/0 and https://deploy:Pa55@word9@host and https://alice:s3cr3tHost@host",
             f"Keep {sha1} {sha256} {posix_path} {win_path} task-something-123456 and strip:\n{pem}",
@@ -224,7 +224,18 @@ class CompactReinjectCheck(unittest.TestCase):
         for p in prompts:
             self.prompt_submit({"session_id": sid, "prompt": p}, data_dir=self.data)
 
+        sid_quotes = "sess-redact-quotes"
+        quote_prompts = [
+            'JSON {"password":"a\\"privateTail9"} and {\'password\':\'b\\\'singleTail9\'}',
+            "Backtick password: `hunter2pass` and password=`hunter3pass`",
+            'Auth JSON {"Authorization":"Basic dXNlcjpwYXNz"} and {"Authorization": "Bearer jsonBearerSecret9"} and "auth": "authSecretVal99" and the author: Ana',
+            "Colon tail pwd=abc123: and token: xyz789: next and Auth: Authorization: Bearer authHeaderTok9",
+        ]
+        for p in quote_prompts:
+            self.prompt_submit({"session_id": sid_quotes, "prompt": p}, data_dir=self.data)
+
         stored = json.loads(self.history_file(sid).read_text(encoding="utf-8"))
+        stored.extend(json.loads(self.history_file(sid_quotes).read_text(encoding="utf-8")))
         joined = "\n".join(stored)
         for secret in (
             ghp, gho, ghu, ghs, ghr, ghpat, sk_oai, sk_ant,
@@ -232,6 +243,8 @@ class CompactReinjectCheck(unittest.TestCase):
             jwt, "bearerSecret999", "dXNlcjpwYXNz", generic,
             "s3cr3tPass", "Sup3rS3cretPw", "Pa55", "word9", "s3cr3tHost",
             "hunterTwo99", "myApiSecret42", "shhClient99",
+            "privateTail9", "singleTail9", "hunter2pass", "hunter3pass",
+            "jsonBearerSecret9", "authSecretVal99", "abc123:", "xyz789:", "authHeaderTok9",
             "MIIEowIBAAKCAQEAtokenBody123",
         ):
             self.assertNotIn(secret, joined, f"secret leaked: {secret}")
@@ -240,6 +253,16 @@ class CompactReinjectCheck(unittest.TestCase):
         self.assertIn("redis://:<redacted: password>@cache.internal:6379/0", joined)
         self.assertIn("https://deploy:<redacted: password>@host", joined)
         self.assertIn("https://alice:<redacted: password>@host", joined)
+        self.assertIn('{"password":"<redacted: password>"}', joined)
+        self.assertIn("{'password':'<redacted: password>'}", joined)
+        self.assertIn("password: `<redacted: password>`", joined)
+        self.assertIn("password=`<redacted: password>`", joined)
+        self.assertIn('{"Authorization":"<redacted: credential>"}', joined)
+        self.assertIn('{"Authorization": "<redacted: credential>"}', joined)
+        self.assertIn('"auth": "<redacted: credential>"', joined)
+        self.assertIn("the author: Ana", joined)
+        self.assertIn("pwd=<redacted: password>", joined)
+        self.assertIn("token: <redacted: token> next", joined)
         self.assertIn("Authorization: Bearer <redacted:", joined)
         self.assertIn("password=<redacted:", joined)
         self.assertIn("api_key: <redacted:", joined)
@@ -478,6 +501,22 @@ class CompactReinjectCheck(unittest.TestCase):
         self.assertNotIn("RawPass99", joined)
         self.assertNotIn("authTok999", joined)
         self.assertIn(("A" * 599) + "…", stored[1])
+
+    def test_redact_secrets_linear_time_on_100k_inputs(self):
+        redact = runpy.run_path(str(root / "scripts/prompt-submit.py"))["redact_secrets"]
+        cases = {
+            "a_run": "a" * 100_000,
+            "hex_run": "0123456789abcdef" * 6250,
+            "ab1_run": ("ab1" * 33_333) + "a",
+            "xeq_run": "x=" * 50_000,
+        }
+        for label, payload in cases.items():
+            with self.subTest(case=label):
+                started = time.perf_counter()
+                out = redact(payload)
+                elapsed = time.perf_counter() - started
+                self.assertEqual(out, payload)
+                self.assertLess(elapsed, 1.0, f"{label} took {elapsed:.3f}s")
 
 
 unittest.main(verbosity=2)

@@ -36,7 +36,15 @@ WORKER_ROLE = re.compile(rf"# Role: {WORKER_ROLES}", re.IGNORECASE | re.ASCII)
 WORKER_MARKER = re.compile(rf"odd-flow-worker: {WORKER_ROLES} ((?-i:[0-9a-f]{{32}}))", re.IGNORECASE | re.ASCII)
 PROMPT_HISTORY_LIMIT = 5
 PROMPT_HISTORY_MAX_CHARS = 600
+PROMPT_RAW_MAX_CHARS = 4096
 PROMPT_MIN_CHARS = 10
+_POSSESSIVE = sys.version_info >= (3, 11)
+_URL_SCHEME = r"[A-Za-z][A-Za-z0-9+.-]*+" if _POSSESSIVE else r"[A-Za-z][A-Za-z0-9+.-]*"
+_URL_USER = r"[^:/?#\s@]*+" if _POSSESSIVE else r"[^:/?#\s@]*"
+_DQ_VAL = r'(?:[^"\\\r\n]++|\\.)++' if _POSSESSIVE else r'(?:[^"\\\r\n]|\\.)+'
+_SQ_VAL = r"(?:[^'\\\r\n]++|\\.)++" if _POSSESSIVE else r"(?:[^'\\\r\n]|\\.)+"
+_BQ_VAL = r"(?:[^`\\\r\n]++|\\.)++" if _POSSESSIVE else r"(?:[^`\\\r\n]|\\.)+"
+_RAW_VAL = r"[^\s,;\"'`\r\n]++" if _POSSESSIVE else r"[^\s,;\"'`\r\n]+"
 SINGLE_WORD_CONFIRMATIONS = frozenset({"continue", "proceed", "yes", "ok", "go", "si", "sí", "dale"})
 HARNESS_WRAPPER_RE = re.compile(
     r"^<(?:task-notification|system-reminder|command-name|command-message|"
@@ -54,7 +62,9 @@ PEM_UNTERMINATED_RE = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:[ \t]*\r?\n[A-Za-z0-9+/= \t]+)*"
 )
 AUTH_HEADER_RE = re.compile(r"(?i)\b(Authorization\s*:\s*(?:Bearer|Basic)\s+)(?!<redacted:)([^\s\"'`]+)")
-URL_USERINFO_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://[^:/?#\s@]*:)(?!<redacted:)([^\s/?#]+)(@[^\s/?#@]+)")
+URL_USERINFO_RE = re.compile(
+    rf"((?<![A-Za-z0-9+.-]){_URL_SCHEME}://{_URL_USER}:)(?!<redacted:)([^\s/?#]+)(@[^\s/?#@]+)"
+)
 KNOWN_TOKEN_PATTERNS = (
     (re.compile(r"(?<![A-Za-z0-9_-])(?:gh[pousr]_[A-Za-z0-9_]{6,}|github_pat_[A-Za-z0-9_]{6,})"), "GitHub token"),
     (re.compile(r"(?<![A-Za-z0-9_-])sk-ant-[A-Za-z0-9_-]{8,}"), "Anthropic key"),
@@ -69,9 +79,11 @@ KNOWN_TOKEN_PATTERNS = (
 )
 KEY_VALUE_SECRET_RE = re.compile(
     r"(?i)(?<![A-Za-z0-9_.-])"
-    r"(?P<prefix>[\"']?[A-Za-z0-9_.-]*(?P<kw>password|passwd|pwd|secret|token|api[_-]?key|apikey|"
-    r"access[_-]?key|private[_-]?key|client[_-]?secret|credential)[A-Za-z0-9_.-]*[\"']?\s*[:=]\s*)"
-    r"(?:(?P<dq>\")(?P<dq_val>[^\"\r\n]+)\"|(?P<sq>')(?P<sq_val>[^'\r\n]+)'|(?P<raw>[^\s,;\"'`\r\n]+))"
+    r"(?P<prefix>[\"']?(?:[A-Za-z0-9_.-]*(?P<kw>password|passwd|pwd|secret|token|api[_-]?key|apikey|"
+    r"access[_-]?key|private[_-]?key|client[_-]?secret|credential|authorization)[A-Za-z0-9_.-]*|"
+    r"(?P<kw_exact>auth))[\"']?[ \t]*[:=][ \t]*)"
+    rf"(?:(?P<dq>\")(?P<dq_val>{_DQ_VAL})\"|(?P<sq>')(?P<sq_val>{_SQ_VAL})'|"
+    rf"(?P<bq>`)(?P<bq_val>{_BQ_VAL})`|(?P<raw>{_RAW_VAL}))"
 )
 GENERIC_TOKEN_RE = re.compile(r"[^\s\"'`<>()\[\]{},;:=]{32,}")
 HEX_RE = re.compile(r"[0-9a-fA-F]+")
@@ -366,16 +378,19 @@ def _keyword_label(keyword):
 
 def _redact_key_value(match):
     prefix = match.group("prefix")
-    label = _keyword_label(match.group("kw"))
+    keyword = match.group("kw") or match.group("kw_exact")
+    label = _keyword_label(keyword)
     if match.group("dq") is not None:
-        value = match.group("dq_val")
-        quote = '"'
+        value, quote = match.group("dq_val"), '"'
     elif match.group("sq") is not None:
-        value = match.group("sq_val")
-        quote = "'"
+        value, quote = match.group("sq_val"), "'"
+    elif match.group("bq") is not None:
+        value, quote = match.group("bq_val"), "`"
     else:
-        value = match.group("raw")
-        quote = ""
+        value, quote = match.group("raw"), ""
+        if keyword.lower() == "authorization" and value.lower() in ("bearer", "basic"):
+            if match.string[match.end():].lstrip().startswith("<redacted:"):
+                return match.group(0)
     if value.startswith("<redacted:"):
         return match.group(0)
     return f"{prefix}{quote}<redacted: {label}>{quote}"
@@ -397,13 +412,16 @@ def _redact_generic_token(match):
 
 
 def redact_secrets(text):
-    text = PEM_PRIVATE_KEY_RE.sub("<redacted: private key>", text)
-    text = PEM_UNTERMINATED_RE.sub("<redacted: private key>", text)
-    text = URL_USERINFO_RE.sub(r"\1<redacted: password>\3", text)
+    if "PRIVATE KEY" in text:
+        text = PEM_PRIVATE_KEY_RE.sub("<redacted: private key>", text)
+        text = PEM_UNTERMINATED_RE.sub("<redacted: private key>", text)
+    if "://" in text and "@" in text:
+        text = URL_USERINFO_RE.sub(r"\1<redacted: password>\3", text)
     text = AUTH_HEADER_RE.sub(r"\1<redacted: token>", text)
     for pattern, label in KNOWN_TOKEN_PATTERNS:
         text = pattern.sub(f"<redacted: {label}>", text)
-    text = KEY_VALUE_SECRET_RE.sub(_redact_key_value, text)
+    if ":" in text or "=" in text:
+        text = KEY_VALUE_SECRET_RE.sub(_redact_key_value, text)
     text = GENERIC_TOKEN_RE.sub(_redact_generic_token, text)
     return text
 
@@ -431,6 +449,8 @@ def _sanitize_history_entry(text):
     stripped = text.strip()
     if not stripped:
         return None
+    if len(stripped) > PROMPT_RAW_MAX_CHARS:
+        stripped = stripped[:PROMPT_RAW_MAX_CHARS]
     redacted = redact_secrets(stripped)
     if len(redacted) > PROMPT_HISTORY_MAX_CHARS:
         redacted = redacted[:PROMPT_HISTORY_MAX_CHARS - 1] + "…"
