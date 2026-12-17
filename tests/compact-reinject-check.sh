@@ -630,6 +630,38 @@ class CompactReinjectCheck(unittest.TestCase):
                 stored = json.loads(self.history_file("py39-test").read_text(encoding="utf-8"))
                 self.assertEqual(stored, ["Test older python runtime with <redacted: GitHub token>"])
 
+    def test_crlf_and_lone_cr_pem_cut_boundary_and_e2e(self):
+        sanitize = runpy.run_path(str(root / "scripts/prompt-submit.py"))["_sanitize_history_entry"]
+        rng = random.Random(5)
+        body = ["".join(rng.choice(string.ascii_letters + string.digits + "+/") for _ in range(64)) for _ in range(60)]
+        keys = {
+            "plain": "-----BEGIN PRIVATE KEY-----\n" + "\n".join(body) + "\n-----END PRIVATE KEY-----",
+            "encrypted": "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,2A3B4C5D\n\n"
+            + "\n".join(body) + "\n-----END RSA PRIVATE KEY-----",
+        }
+        for name, key in keys.items():
+            for eol in ("\n", "\r\n", "\r"):
+                with self.subTest(key=name, eol=repr(eol)):
+                    eol_key = key.replace("\n", eol)
+                    for start in range(100, 4000, 13):
+                        prompt = ("Please rotate this key. " * 300)[:start] + eol + eol_key + eol + "thanks"
+                        if len(prompt) <= 4096:
+                            continue
+                        stored = sanitize(prompt) or ""
+                        for line in body:
+                            self.assertNotIn(line[:12], stored)
+
+        e2e_prompt = "Please rotate this deploy key for prod:\r\n" + keys["encrypted"].replace("\n", "\r\n") + "\r\nthanks"
+        for runtime in ("claude", "codex"):
+            with self.subTest(e2e_runtime=runtime):
+                sid = f"crlf-e2e-{runtime}"
+                data = self.case / f"data-{runtime}"
+                self.prompt_submit({"session_id": sid, "prompt": e2e_prompt}, runtime=runtime, data_dir=data)
+                ctx = self.session_start({"session_id": sid, "source": "compact", "cwd": str(self.case)}, runtime=runtime, data_dir=data)
+                self.assertIn("<redacted: private key>", ctx)
+                for line in body:
+                    self.assertNotIn(line, ctx)
+
 
 unittest.main(verbosity=2)
 PY

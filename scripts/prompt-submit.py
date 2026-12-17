@@ -60,16 +60,17 @@ PEM_PRIVATE_KEY_RE = re.compile(
 )
 _PEM_B64 = r"[A-Za-z0-9+/=]++" if _POSSESSIVE else r"[A-Za-z0-9+/=]+"
 _PEM_WS = r"[ \t]*+" if _POSSESSIVE else r"[ \t]*"
-_PEM_NL_WS = rf"(?:{_PEM_WS}\r?\n)"
+_PEM_EOL = r"(?:\r\n|\n|\r)"
+_PEM_NL_WS = rf"(?:{_PEM_WS}{_PEM_EOL})"
 _PEM_HDR_VAL = r"[^\r\n]*+" if _POSSESSIVE else r"[^\r\n]*"
 _PEM_HDR_LINES = (
-    rf"(?:{_PEM_WS}\r?\n[A-Za-z][A-Za-z0-9-]*:{_PEM_HDR_VAL})" + ("++" if _POSSESSIVE else "+")
+    rf"(?:{_PEM_WS}{_PEM_EOL}[A-Za-z][A-Za-z0-9-]*:{_PEM_HDR_VAL})" + ("++" if _POSSESSIVE else "+")
 )
-_PEM_B64_LINE = rf"{_PEM_WS}\r?\n{_PEM_WS}{_PEM_B64}{_PEM_WS}(?=\r?\n|$)"
+_PEM_B64_LINE = rf"{_PEM_WS}{_PEM_EOL}{_PEM_WS}{_PEM_B64}{_PEM_WS}(?=\r|\n|$)"
 _PEM_B64_LINES = rf"(?:{_PEM_B64_LINE})" + ("*+" if _POSSESSIVE else "*")
 PEM_UNTERMINATED_RE = re.compile(
     rf"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
-    rf"(?:{_PEM_HDR_LINES}(?:{_PEM_NL_WS}+{_PEM_WS}{_PEM_B64}{_PEM_WS}(?=\r?\n|$))?)?"
+    rf"(?:{_PEM_HDR_LINES}(?:{_PEM_NL_WS}+{_PEM_WS}{_PEM_B64}{_PEM_WS}(?=\r|\n|$))?)?"
     rf"{_PEM_B64_LINES}"
 )
 AUTH_HEADER_RE = re.compile(r"(?i)\b(Authorization\s*:\s*(?:Bearer|Basic)\s+)(?!<redacted:)([^\s\"'`]+)")
@@ -464,7 +465,7 @@ def _sanitize_history_entry(text):
         chunk = stripped[:PROMPT_RAW_MAX_CHARS]
         last_nl = max(chunk.rfind("\n"), chunk.rfind("\r"))
         if last_nl >= PROMPT_HISTORY_MAX_CHARS:
-            redacted = redact_secrets(chunk[:last_nl]).strip()
+            redacted = redact_secrets(chunk[:last_nl].rstrip("\r\n")).strip()
         else:
             redacted = redact_secrets(chunk)
             redacted = redacted[:-512].strip() if len(redacted) > 512 else ""
