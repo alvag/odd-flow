@@ -11,10 +11,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import random
 import re
 import runpy
 import shutil
 import stat
+import string
 import subprocess
 import sys
 import time
@@ -517,6 +519,116 @@ class CompactReinjectCheck(unittest.TestCase):
                 elapsed = time.perf_counter() - started
                 self.assertEqual(out, payload)
                 self.assertLess(elapsed, 1.0, f"{label} took {elapsed:.3f}s")
+
+    def test_cap_boundary_secret_straddling_and_e2e(self):
+        ns = runpy.run_path(str(root / "scripts/prompt-submit.py"))
+        sanitize = ns["_sanitize_history_entry"]
+        raw_cap = ns.get("PROMPT_RAW_MAX_CHARS", 4096)
+        rng = random.Random(7)
+
+        def b64(n):
+            return "".join(rng.choice(string.ascii_letters + string.digits + "+/") for _ in range(n))
+
+        rsa = "-----BEGIN RSA PRIVATE KEY-----\n" + "\n".join(b64(64) for _ in range(50)) + "\n" + b64(40) + "\n-----END RSA PRIVATE KEY-----"
+        ec = "-----BEGIN EC PRIVATE KEY-----\n" + "\n".join(b64(64) for _ in range(3)) + "\n" + b64(35) + "\n-----END EC PRIVATE KEY-----"
+        prefix = "Here are the RSA and EC deploy keys:\n" + rsa + "\n" + ec + "\nand the app config below.\n"
+        secrets_map = {
+            "quoted": ('db_password: "Hunter2privateTail9"', "Hunter"),
+            "url": ("postgres://admin:Hunter2privateTail9@db/x", "Hunter2"),
+            "generic": ("Zq8Wk3Lm9Pq2Rt7Xv4Bn6Hj1Cd5Fg0Ys8Ue2", "Zq8Wk3Lm9Pq2"),
+            "github": ("ghp_Zq8Wk3Lm9Pq2Rt7Xv4Bn6Hj1Cd5Fg0Ys8Ue2", "ghp_Zq8W"),
+        }
+        for name, (secret, fragment) in secrets_map.items():
+            with self.subTest(straddle=name):
+                for cut_in in range(1, len(secret)):
+                    filler = ("The service reads these at boot. " * 200)[: raw_cap - len(prefix) - cut_in - 1] + " "
+                    stored = sanitize(prefix + filler + secret + " and more text after")
+                    self.assertNotIn(fragment, stored or "")
+
+        # End-to-end hook check across Claude Code and Codex.
+        e2e_secret = "postgres://admin:Hunter2privateTail9@db/x"
+        e2e_filler = ("The service reads these at boot. " * 200)[: raw_cap - len(prefix) - 30 - 1] + " "
+        e2e_prompt = prefix + e2e_filler + e2e_secret + " and more text after"
+        for runtime in ("claude", "codex"):
+            with self.subTest(e2e_runtime=runtime):
+                sid = f"cap-e2e-{runtime}"
+                data = self.case / f"data-{runtime}"
+                self.prompt_submit({"session_id": sid, "prompt": e2e_prompt}, runtime=runtime, data_dir=data)
+                ctx = self.session_start({"session_id": sid, "source": "compact", "cwd": str(self.case)}, runtime=runtime, data_dir=data)
+                self.assertNotIn("Hunter2", ctx)
+                self.assertNotIn("postgres://", ctx)
+
+        # Single long line (>4096 chars, no newline >= 600) drops last 512 chars after redaction.
+        single_line = ("Note: " + ("a " * 2040))[: raw_cap - 18] + "postgres://admin:Hunter2privateTail9@db/x"
+        self.assertGreater(len(single_line), raw_cap)
+        single_out = sanitize(single_line)
+        self.assertIsNotNone(single_out)
+        self.assertNotIn("Hunter2", single_out)
+        self.assertNotIn("postgres://", single_out)
+
+        # Single long line whose redacted output is <= 512 chars drops to None and stores nothing.
+        collapsing_line = ("ghp_" + ("A" * 4085)) + " postgres://admin:Hunter2privateTail9@db/x"
+        self.assertIsNone(sanitize(collapsing_line))
+        self.prompt_submit({"session_id": "cap-empty", "prompt": collapsing_line}, data_dir=self.data)
+        self.assertFalse(self.history_file("cap-empty").exists())
+
+        # Unterminated encrypted PEM block cut at the 4096 boundary leaves no header/DEK-Info/base64 lines.
+        enc_lines = [b64(64) for _ in range(70)]
+        enc_pem = (
+            "-----BEGIN RSA PRIVATE KEY-----\n"
+            "Proc-Type: 4,ENCRYPTED\n"
+            "DEK-Info: AES-256-CBC,0123456789ABCDEF0123456789ABCDEF\n\n"
+            + "\n".join(enc_lines)
+        )
+        enc_out = sanitize(enc_pem)
+        self.assertEqual(enc_out, "<redacted: private key>")
+        self.assertNotIn("DEK-Info", enc_out)
+        self.assertNotIn(enc_lines[0][:20], enc_out)
+
+        # Removing PROMPT_RAW_MAX_CHARS would let text after a >4096 PEM block survive.
+        long_pem = "-----BEGIN RSA PRIVATE KEY-----\n" + "\n".join(b64(64) for _ in range(70)) + "\n-----END RSA PRIVATE KEY-----\nAFTER_CAP_TEXT"
+        long_out = sanitize(long_pem)
+        self.assertEqual(long_out, "<redacted: private key>")
+        self.assertNotIn("AFTER_CAP_TEXT", long_out)
+
+    def test_non_possessive_fallback_matches_possessive_and_runs_on_older_python(self):
+        script = root / "scripts/prompt-submit.py"
+        source = script.read_text(encoding="utf-8")
+        needle = "_POSSESSIVE = sys.version_info >= (3, 11)"
+        self.assertIn(needle, source)
+        fallback_ns = {"__file__": str(script), "__name__": "prompt_submit_fallback"}
+        exec(compile(source.replace(needle, "_POSSESSIVE = False", 1), str(script), "exec"), fallback_ns)
+        normal_ns = runpy.run_path(str(script))
+
+        samples = [
+            "Check ghp_AbCdEf1234567890 and https://deploy:Pa55@word9@host",
+            'JSON {"password":"a\\"privateTail9"} and {"Authorization":"Basic dXNlcjpwYXNz"} and password=`hunter2pass`',
+            "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,0123456789ABCDEF\n\nMIIEowIBAAKCAQEA+/==\n",
+            "Note: " + ("a " * 2040) + "postgres://admin:Hunter2privateTail9@db/x",
+            "Here are keys:\n" + ("a" * 3800) + "\n" + ("b" * 280) + " postgres://admin:Hunter2privateTail9@db/x",
+        ]
+        for sample in samples:
+            self.assertEqual(fallback_ns["redact_secrets"](sample), normal_ns["redact_secrets"](sample))
+            self.assertEqual(fallback_ns["_sanitize_history_entry"](sample), normal_ns["_sanitize_history_entry"](sample))
+
+        old_py = Path("/usr/bin/python3")
+        if old_py.is_file():
+            ver = subprocess.run(
+                [str(old_py), "-I", "-c", "import sys; print(sys.version_info < (3, 11))"],
+                capture_output=True, text=True, check=True,
+            ).stdout.strip()
+            if ver == "True":
+                res = subprocess.run(
+                    [str(old_py), "-I", str(script)],
+                    input=json.dumps({"session_id": "py39-test", "prompt": "Test older python runtime with ghp_FakeSecret123456"}).encode("utf-8"),
+                    env=dict(self.env, CLAUDE_PLUGIN_DATA=str(self.data)),
+                    cwd=str(self.case),
+                    capture_output=True,
+                    timeout=10,
+                )
+                self.assertEqual((res.returncode, res.stderr), (0, b""))
+                stored = json.loads(self.history_file("py39-test").read_text(encoding="utf-8"))
+                self.assertEqual(stored, ["Test older python runtime with <redacted: GitHub token>"])
 
 
 unittest.main(verbosity=2)
