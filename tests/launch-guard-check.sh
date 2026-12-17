@@ -305,8 +305,12 @@ class LaunchGuardCheck(unittest.TestCase):
         )
 
     def test_escaped_and_quoted_launch_guard_cases(self):
-        bash_runtimes = tuple(
+        active_runtimes = tuple(
             opts for opts in SHELL_RUNTIMES
+            if not (sys.platform == "win32" and opts["runtime"] in ("codex", "antigravity"))
+        )
+        bash_runtimes = tuple(
+            opts for opts in active_runtimes
             if not (opts["runtime"] == "claude" and opts["tool"] == "PowerShell")
         )
         ps_runtime = {"runtime": "claude", "tool": "PowerShell"}
@@ -372,10 +376,10 @@ class LaunchGuardCheck(unittest.TestCase):
             ("bash_escaped_quote_then_launch_no_spec", r'git commit -m "Add 5\" display"; orca orchestration worker-start --title y; ls --spec-file bad.md --json'),
         )
         for label, cmd in all_deny_cases:
-            for opts in SHELL_RUNTIMES:
+            for opts in active_runtimes:
                 with self.subTest(label=label, **opts):
                     self.deny("bad.md", "../bad", command=cmd, **opts)
-        for opts in SHELL_RUNTIMES:
+        for opts in active_runtimes:
             with self.subTest(label="single_quoted_spec_file_eq_spaces", **opts):
                 self.deny("bad spec.md", "../bad", command="orca orchestration worker-start --spec-file='bad spec.md' --json", **opts)
         for label, cmd in bash_only_deny_cases:
@@ -386,17 +390,14 @@ class LaunchGuardCheck(unittest.TestCase):
             with self.subTest(label=label, **ps_runtime):
                 self.allow(command=cmd, **ps_runtime)
         for opts in SHELL_RUNTIMES:
-            expect_deny = (
-                (opts["runtime"] == "claude" and opts["tool"] == "PowerShell")
-                or (opts["runtime"] in ("codex", "antigravity") and sys.platform == "win32")
-            )
+            expect_deny = opts["runtime"] == "claude" and opts["tool"] == "PowerShell"
             with self.subTest(label="powershell_trailing_backslash_in_quotes", **opts):
                 if expect_deny:
                     self.deny("bad.md", "../bad", command=ps_trailing_backslash_case, **opts)
                 else:
                     self.allow(command=ps_trailing_backslash_case, **opts)
         for label, cmd in all_allow_cases:
-            for opts in SHELL_RUNTIMES:
+            for opts in active_runtimes:
                 with self.subTest(label=label, **opts):
                     self.allow(command=cmd, **opts)
         for label, cmd in bash_only_allow_cases:

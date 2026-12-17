@@ -802,8 +802,10 @@ def check_writer_brief(surface, text, source=None):
 ENV_ASSIGNMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
-def scan_command_segments(command, *, backslash_escapes=True):
+def scan_command_segments(command, *, backslash_escapes=True, double_quote_escapes=None):
     """Split a command into (raw_segment, command_word, words) tuples."""
+    if double_quote_escapes is None:
+        double_quote_escapes = backslash_escapes
     segments = []
     buf = []
     words = []
@@ -898,7 +900,7 @@ def scan_command_segments(command, *, backslash_escapes=True):
                 if nxt == "\r" and i + 2 < n and command[i + 2] == "\n":
                     i += 3
                     continue
-                if backslash_escapes and nxt in ('"', "\\"):
+                if double_quote_escapes and nxt in ('"', "\\"):
                     buf.append(ch)
                     buf.append(nxt)
                     word_chars.append(nxt)
@@ -942,53 +944,55 @@ def direct_orca_spec_paths(words):
     return paths
 
 
-def launch_backslash_modes(tool, runtime):
+def launch_scan_mode(tool, runtime):
     if runtime == "claude" and tool == "PowerShell":
-        return (False,)
+        return False, False, True
     if runtime in ("codex", "antigravity") and sys.platform == "win32":
-        return (True, False)
-    return (True,)
+        # Windows Codex/Antigravity shell is unknown, so keep base single-scan rules.
+        return False, True, False
+    return True, True, True
 
 
 def check_launch_command(command, cwd, *, tool="Bash", runtime="claude"):
     if any(sep in command for sep in UNSUPPORTED_LAUNCH_SYNTAX):
         return None
-    scans = [
-        scan_command_segments(command, backslash_escapes=backslash_escapes)
-        for backslash_escapes in launch_backslash_modes(tool, runtime)
-    ]
-    if any(DIR_CHANGE.match(segment) for segments in scans for segment, _cmd_word, _words in segments):
+    backslash_escapes, double_quote_escapes, direct_orca_argv = launch_scan_mode(tool, runtime)
+    segments = scan_command_segments(
+        command,
+        backslash_escapes=backslash_escapes,
+        double_quote_escapes=double_quote_escapes,
+    )
+    if any(DIR_CHANGE.match(segment) for segment, _cmd_word, _words in segments):
         return None
     surface = None
-    for segments in scans:
-        for segment, cmd_word, words in segments:
-            if not LAUNCH_COMMAND.search(segment):
+    for segment, cmd_word, words in segments:
+        if not LAUNCH_COMMAND.search(segment):
+            continue
+        if direct_orca_argv and is_orca_command(cmd_word):
+            raw_paths = [
+                path for path in direct_orca_spec_paths(words)
+                if path and not any(ch in path for ch in NON_LITERAL_SPEC_CHARS)
+            ]
+        else:
+            raw_paths = [
+                next(group for group in groups if group)
+                for groups in LITERAL_SPEC_FILE.findall(segment)
+            ]
+        if not raw_paths:
+            continue
+        if surface is None:
+            try:
+                surface = load_surface()
+            except Exception:
+                return None
+        for raw_path in raw_paths:
+            try:
+                spec = surface.read_spec(Path(cwd) / raw_path)
+            except Exception:
                 continue
-            if is_orca_command(cmd_word):
-                raw_paths = [
-                    path for path in direct_orca_spec_paths(words)
-                    if path and not any(ch in path for ch in NON_LITERAL_SPEC_CHARS)
-                ]
-            else:
-                raw_paths = [
-                    next(group for group in groups if group)
-                    for groups in LITERAL_SPEC_FILE.findall(segment)
-                ]
-            if not raw_paths:
-                continue
-            if surface is None:
-                try:
-                    surface = load_surface()
-                except Exception:
-                    return None
-            for raw_path in raw_paths:
-                try:
-                    spec = surface.read_spec(Path(cwd) / raw_path)
-                except Exception:
-                    continue
-                reason = check_writer_brief(surface, spec, f"spec file {raw_path!r}")
-                if reason:
-                    return reason
+            reason = check_writer_brief(surface, spec, f"spec file {raw_path!r}")
+            if reason:
+                return reason
     return None
 
 

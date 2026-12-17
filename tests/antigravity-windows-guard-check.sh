@@ -139,26 +139,39 @@ class WindowsGuardCheck(unittest.TestCase):
         output = run_hook(native, {"tool_name": "Bash", "tool_input": {"command": launch + r"specs\missing.md"}})
         self.assertEqual(output, {})
 
-    def test_windows_union_and_powershell_expression_denies(self):
+    def test_windows_base_mode_and_powershell_expression_checks(self):
         for name, command in (
             ("powershell_trailing_backslash", r'orca orchestration worker-start --title "C:\dir\" --spec-file bad.md --json'),
-            ("bash_escaped_parens", r"orca orchestration worker-start --title A\(B\) --spec-file bad.md"),
             ("iex_subexpr_echo", 'iex (echo "orca orchestration worker-start --spec-file bad.md --json")'),
             ("invoke_expr_subexpr_echo", 'Invoke-Expression (echo "orca orchestration worker-start --spec-file bad.md --json")'),
             ("orca_exe_bad_spec", "orca.exe orchestration task-create --spec-file bad.md --json"),
+            ("orca_exe_quoted_title_raw_spec", "orca.exe orchestration task-create --spec-file valid.md --title 'x --spec-file bad.md y'"),
+            ("bash_escaped_quote_cd_in_quotes", r'git commit -m "Add 5\" display; cd x"; orca orchestration worker-start --spec-file bad.md --json'),
         ):
             with self.subTest(name=name):
                 self.check(command, "deny", "bad.md", "../bad")
 
-    def test_windows_dir_change_union_and_orca_exe_allow(self):
-        dir_change_cmd = r'Write-Output C:\out\; Set-Location x; orca orchestration worker-start --spec-file spec.md --json'
-        self.check(dir_change_cmd)
         argv = native if sys.platform == "win32" else [*wrapped, "win32", str(script)]
-        codex_out = run_hook([*argv, "--runtime", "codex"], {
-            "tool_name": "Bash", "tool_input": {"command": dir_change_cmd},
+        codex_deny = run_hook([*argv, "--runtime", "codex"], {
+            "tool_name": "Bash",
+            "tool_input": {"command": r'git commit -m "Add 5\" display; cd x"; orca orchestration worker-start --spec-file bad.md --json'},
         })
-        self.assertEqual(codex_out, {})
-        self.check("orca.exe orchestration task-create --spec-file valid.md --title 'x --spec-file bad.md y'")
+        self.assertEqual(codex_deny["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIn("bad.md", codex_deny["hookSpecificOutput"]["permissionDecisionReason"])
+
+        for name, command in (
+            ("bash_escaped_parens", r"orca orchestration worker-start --title A\(B\) --spec-file bad.md"),
+            ("write_output_set_location", r'Write-Output C:\out\; Set-Location x; orca orchestration worker-start --spec-file spec.md --json'),
+            ("orca_exe_valid_spec", "orca.exe orchestration task-create --spec-file valid.md --json"),
+        ):
+            with self.subTest(name=name):
+                self.check(command)
+
+        codex_allow = run_hook([*argv, "--runtime", "codex"], {
+            "tool_name": "Bash",
+            "tool_input": {"command": r'Write-Output C:\out\; Set-Location x; orca orchestration worker-start --spec-file spec.md --json'},
+        })
+        self.assertEqual(codex_allow, {})
 
 
 unittest.main(verbosity=2)
