@@ -32,7 +32,7 @@ invalid = "# Role: write\n\n## Allowed edit surfaces\n../bad\n"
 # Only the shell reader is emulated; the hook uses the host filesystem.
 for name, spec in (
     (r"specs\valid.md", valid), (r"specs\with spaces.md", valid),
-    (r"specs\invalid.md", invalid), ("it's.md", valid), ("its.md", valid),
+    (r"specs\invalid.md", invalid), ("bad.md", invalid), ("it's.md", valid), ("its.md", valid),
     ("~tilde.md", valid), ("bad/it's.md", invalid), ("bad/its.md", valid),
     ("a^b.md", valid), ("ab.md", valid), ("x%OS%y.md", valid), ("-its.md", valid),
 ):
@@ -137,6 +137,16 @@ class WindowsGuardCheck(unittest.TestCase):
         self.check(launch + r"specs\missing.md", platform=platform)
         output = run_hook(native, {"tool_name": "Bash", "tool_input": {"command": launch + r"specs\missing.md"}})
         self.assertEqual(output, {})
+
+    def test_windows_union_and_powershell_expression_denies(self):
+        for name, command in (
+            ("powershell_trailing_backslash", r'orca orchestration worker-start --title "C:\dir\" --spec-file bad.md --json'),
+            ("bash_escaped_parens", r"orca orchestration worker-start --title A\(B\) --spec-file bad.md"),
+            ("iex_subexpr_echo", 'iex (echo "orca orchestration worker-start --spec-file bad.md --json")'),
+            ("invoke_expr_subexpr_echo", 'Invoke-Expression (echo "orca orchestration worker-start --spec-file bad.md --json")'),
+        ):
+            with self.subTest(name=name):
+                self.check(command, "deny", "bad.md", "../bad")
 
 
 unittest.main(verbosity=2)

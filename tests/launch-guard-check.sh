@@ -37,7 +37,10 @@ marker = f"# Role: write\n\nodd-flow-worker: write {'0' * 32}\n\n"
 (scratch / "bad spec.md").write_text(bad, encoding="utf-8")
 (scratch / "missing-heading.md").write_text(missing_heading, encoding="utf-8")
 (scratch / "explore.md").write_text(explore, encoding="utf-8")
+(scratch / "spec.md").write_text(bad, encoding="utf-8")
 (scratch / "dir").mkdir()
+(scratch / "x").mkdir()
+(scratch / "x" / "spec.md").write_text(valid, encoding="utf-8")
 
 SHELL_RUNTIMES = (
     {"runtime": "claude", "tool": "Bash"},
@@ -302,12 +305,12 @@ class LaunchGuardCheck(unittest.TestCase):
         )
 
     def test_escaped_and_quoted_launch_guard_cases(self):
-        deny_cases = (
-            ("escaped_parens_worker_start", r"orca orchestration worker-start --title A\(B\) --spec-file bad.md"),
-            ("escaped_parens_task_create", r"orca orchestration task-create --title A\(B\) --spec-file bad.md"),
-            ("escaped_semicolon", r"orca orchestration worker-start --title x\;y --spec-file bad.md"),
-            ("escaped_single_quote", r"orca orchestration worker-start --title it\'s --spec-file bad.md"),
-            ("echo_escaped_quote_then_launch", r"echo don\'t && orca orchestration worker-start --spec-file bad.md"),
+        bash_runtimes = tuple(
+            opts for opts in SHELL_RUNTIMES
+            if not (opts["runtime"] == "claude" and opts["tool"] == "PowerShell")
+        )
+        ps_runtime = {"runtime": "claude", "tool": "PowerShell"}
+        all_deny_cases = (
             ("bash_c_double_quoted_launch", 'bash -c "orca orchestration worker-start --spec-file bad.md --json"'),
             ("sh_c_single_quoted_launch", "sh -c 'orca orchestration task-create --spec-file bad.md --json'"),
             ("eval_double_quoted_launch", 'eval "orca orchestration worker-start --spec-file bad.md --json"'),
@@ -319,28 +322,75 @@ class LaunchGuardCheck(unittest.TestCase):
             ("echo_redirect_then_sh", 'echo "orca orchestration worker-start --spec-file bad.md --json" > run.sh && sh run.sh'),
             ("adjacent_quotes_double_single", 'bash -c "orca orchestration worker-start "\' --spec-file bad.md --json\''),
             ("adjacent_quotes_single_double", '''bash -c 'orca orchestration worker-start '" --spec-file bad.md "'''),
-            ("powershell_trailing_backslash_in_quotes", r'orca orchestration worker-start --title "C:\dir\" --spec-file bad.md --json'),
+            ("brace_echo_quoted_launch", '{ echo "orca orchestration worker-start --spec-file bad.md --json"; }'),
+            ("subshell_echo_pipe_sh", '(echo "orca orchestration worker-start --spec-file bad.md --json") | sh'),
+            ("brace_echo_pipe_sh", '{ echo "orca orchestration worker-start --spec-file bad.md --json"; } | sh'),
+            ("process_sub_sh_echo", 'sh <(echo "orca orchestration worker-start --spec-file bad.md --json")'),
+            ("process_sub_bash_printf", 'bash <(printf "%s" "orca orchestration worker-start --spec-file bad.md --json")'),
+            ("iex_subexpr_echo", 'iex (echo "orca orchestration worker-start --spec-file bad.md --json")'),
+            ("invoke_expr_subexpr_echo", 'Invoke-Expression (echo "orca orchestration worker-start --spec-file bad.md --json")'),
+            ("invoke_expr_lowercase_subexpr_echo", 'invoke-expression (echo "orca orchestration worker-start --spec-file bad.md --json")'),
+            ("printf_v_eval", 'printf -v c "orca orchestration worker-start --spec-file bad.md --json"; eval "$c"'),
+            ("printf_v_attached_eval", 'printf -vc "orca orchestration worker-start --spec-file bad.md --json"; eval "$c"'),
+            ("echo_then_source", 'echo "orca orchestration worker-start --spec-file bad.md --json"; source run.sh'),
+            ("echo_then_dot", 'echo "orca orchestration worker-start --spec-file bad.md --json"; . run.sh'),
         )
-        allow_cases = (
+        bash_only_deny_cases = (
+            ("escaped_parens_worker_start", r"orca orchestration worker-start --title A\(B\) --spec-file bad.md"),
+            ("escaped_parens_task_create", r"orca orchestration task-create --title A\(B\) --spec-file bad.md"),
+            ("escaped_semicolon", r"orca orchestration worker-start --title x\;y --spec-file bad.md"),
+            ("escaped_single_quote", r"orca orchestration worker-start --title it\'s --spec-file bad.md"),
+            ("echo_escaped_quote_then_launch", r"echo don\'t && orca orchestration worker-start --spec-file bad.md"),
+        )
+        ps_trailing_backslash_case = r'orca orchestration worker-start --title "C:\dir\" --spec-file bad.md --json'
+        all_allow_cases = (
             ("double_quoted_title_spec_file", 'orca orchestration worker-start --spec-file valid.md --title "fix --spec-file bad.md now"'),
             ("single_quoted_title_spec_file", "orca orchestration worker-start --spec-file valid.md --title 'fix --spec-file bad.md now'"),
             ("echo_double_quoted_launch", 'echo "orca orchestration worker-start --spec-file bad.md --json"; ls'),
             ("echo_single_quoted_launch", "echo 'orca orchestration worker-start --spec-file bad.md --json'; ls"),
             ("echo_or_true", 'echo "orca orchestration worker-start --spec-file bad.md --json" || true'),
-            ("brace_echo_quoted_launch", '{ echo "orca orchestration worker-start --spec-file bad.md --json"; }'),
             ("negated_echo_quoted_launch", '! echo "orca orchestration worker-start --spec-file bad.md --json"'),
             ("env_prefixed_echo_quoted_launch", 'FOO="1 2" echo "orca orchestration worker-start --spec-file bad.md --json"'),
             ("printf_double_quoted_launch", r'''printf '%s\n' "orca orchestration task-create --spec-file bad.md --json"'''),
+            ("printf_ddash_before_v", r'''printf -- -v "orca orchestration worker-start --spec-file bad.md --json"'''),
+            ("echo_quoted_specials", 'echo "orca orchestration worker-start --spec-file bad.md --json" "< ( ) { }"'),
             ("batch_echo_bad_then_valid_launch", 'echo "orca orchestration worker-start --spec-file bad.md --json" && orca orchestration worker-start --spec-file valid.md --json'),
         )
-        for label, cmd in deny_cases:
+        bash_only_allow_cases = (
+            ("bash_escaped_quote_then_cd_semicolon", r'git commit -m "Add 5\" display"; cd x; orca orchestration worker-start --spec-file spec.md --json'),
+            ("bash_escaped_quote_then_cd_and", r'git commit -m "Add 5\" display" && cd x && orca orchestration worker-start --spec-file spec.md --json'),
+            ("bash_escaped_quote_then_launch_no_spec", r'git commit -m "Add 5\" display"; orca orchestration worker-start --title y; ls --spec-file bad.md --json'),
+        )
+        for label, cmd in all_deny_cases:
             for opts in SHELL_RUNTIMES:
                 with self.subTest(label=label, **opts):
                     self.deny("bad.md", "../bad", command=cmd, **opts)
-        for label, cmd in allow_cases:
+        for label, cmd in bash_only_deny_cases:
+            for opts in bash_runtimes:
+                with self.subTest(label=label, **opts):
+                    self.deny("bad.md", "../bad", command=cmd, **opts)
+            with self.subTest(label=label, **ps_runtime):
+                self.allow(command=cmd, **ps_runtime)
+        for opts in SHELL_RUNTIMES:
+            expect_deny = (
+                (opts["runtime"] == "claude" and opts["tool"] == "PowerShell")
+                or (opts["runtime"] in ("codex", "antigravity") and sys.platform == "win32")
+            )
+            with self.subTest(label="powershell_trailing_backslash_in_quotes", **opts):
+                if expect_deny:
+                    self.deny("bad.md", "../bad", command=ps_trailing_backslash_case, **opts)
+                else:
+                    self.allow(command=ps_trailing_backslash_case, **opts)
+        for label, cmd in all_allow_cases:
             for opts in SHELL_RUNTIMES:
                 with self.subTest(label=label, **opts):
                     self.allow(command=cmd, **opts)
+        for label, cmd in bash_only_allow_cases:
+            for opts in bash_runtimes:
+                with self.subTest(label=label, **opts):
+                    self.allow(command=cmd, **opts)
+            with self.subTest(label=label, **ps_runtime):
+                self.deny("../bad", command=cmd, **ps_runtime)
 
     def test_everyday_non_launch_commands_allow(self):
         commands = (

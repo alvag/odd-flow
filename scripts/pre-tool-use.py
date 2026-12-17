@@ -797,10 +797,12 @@ def check_writer_brief(surface, text, source=None):
 
 
 ENV_ASSIGNMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+DISALLOWED_ECHO_IGNORE_COMMANDS = frozenset({"eval", "source", "."})
+DISALLOWED_ECHO_IGNORE_COMMANDS_CI = frozenset({"iex", "invoke-expression"})
 
 
 def scan_command_segments(command, *, backslash_escapes=True):
-    """Split a command into segments with quoting contexts, command word, separator, and > flag."""
+    """Split a command into segments with quoting contexts, command word, and echo-ignore eligibility."""
     segments = []
     buf = []
     contexts = []
@@ -813,10 +815,12 @@ def scan_command_segments(command, *, backslash_escapes=True):
     word_active = False
     word_quoted_or_escaped = False
     word_is_assignment = False
-    has_unquoted_gt = False
+    printf_seen_ddash = False
+    allow_echo_ignore = True
 
     def finish_word():
-        nonlocal cmd_word, word_active, word_quoted_or_escaped, word_is_assignment, word_quote_id
+        nonlocal cmd_word, printf_seen_ddash, allow_echo_ignore
+        nonlocal word_active, word_quoted_or_escaped, word_is_assignment, word_quote_id
         word_quote_id = None
         if not word_active:
             return
@@ -827,28 +831,37 @@ def scan_command_segments(command, *, backslash_escapes=True):
         word_active = False
         word_quoted_or_escaped = False
         word_is_assignment = False
-        if cmd_word is not None or is_assignment:
+        if cmd_word is None:
+            if is_assignment:
+                return
+            if not quoted_or_escaped and word in ("{", "!"):
+                return
+            cmd_word = word
+            if word in DISALLOWED_ECHO_IGNORE_COMMANDS or word.lower() in DISALLOWED_ECHO_IGNORE_COMMANDS_CI:
+                allow_echo_ignore = False
             return
-        if not quoted_or_escaped and word in ("{", "!"):
-            return
-        cmd_word = word
+        if cmd_word == "printf" and not printf_seen_ddash:
+            if word == "--":
+                printf_seen_ddash = True
+            elif word.startswith("-v"):
+                allow_echo_ignore = False
 
-    def finish_segment(sep):
-        nonlocal cmd_word, has_unquoted_gt
+    def finish_segment():
+        nonlocal cmd_word, printf_seen_ddash
         finish_word()
         if buf:
-            segments.append(("".join(buf), contexts.copy(), cmd_word, sep, has_unquoted_gt))
+            segments.append(("".join(buf), contexts.copy(), cmd_word))
             buf.clear()
             contexts.clear()
         cmd_word = None
-        has_unquoted_gt = False
+        printf_seen_ddash = False
 
     i = 0
     n = len(command)
     while i < n:
         ch = command[i]
         if quote is None:
-            if backslash_escapes and ch == "\\" and i + 1 < n:
+            if ch == "\\" and i + 1 < n:
                 nxt = command[i + 1]
                 if nxt == "\n":
                     i += 2
@@ -856,16 +869,18 @@ def scan_command_segments(command, *, backslash_escapes=True):
                 if nxt == "\r" and i + 2 < n and command[i + 2] == "\n":
                     i += 3
                     continue
-                buf.append(ch)
-                buf.append(nxt)
-                contexts.append(0)
-                contexts.append(0)
-                if cmd_word is None:
-                    word_active = True
-                    word_quoted_or_escaped = True
-                    word_chars.append(nxt)
-                i += 2
-                continue
+                if backslash_escapes:
+                    buf.append(ch)
+                    buf.append(nxt)
+                    contexts.append(0)
+                    contexts.append(0)
+                    if cmd_word is None or cmd_word == "printf":
+                        word_active = True
+                        if cmd_word is None:
+                            word_quoted_or_escaped = True
+                        word_chars.append(nxt)
+                    i += 2
+                    continue
             if ch in ("'", '"'):
                 quote = ch
                 if word_quote_id is None:
@@ -874,9 +889,10 @@ def scan_command_segments(command, *, backslash_escapes=True):
                 quote_id = word_quote_id
                 buf.append(ch)
                 contexts.append(quote_id)
-                if cmd_word is None:
+                if cmd_word is None or cmd_word == "printf":
                     word_active = True
-                    word_quoted_or_escaped = True
+                    if cmd_word is None:
+                        word_quoted_or_escaped = True
             elif ch in ("\n", "\r", ";", "&", "|", "(", ")"):
                 sep = ch
                 step = 1
@@ -886,19 +902,21 @@ def scan_command_segments(command, *, backslash_escapes=True):
                 elif ch == "&" and i + 1 < n and command[i + 1] == "&":
                     sep = "&&"
                     step = 2
-                finish_segment(sep)
+                if ch in ("(", ")") or sep in ("|", "|&"):
+                    allow_echo_ignore = False
+                finish_segment()
                 i += step
                 continue
             else:
                 buf.append(ch)
                 contexts.append(0)
-                if ch == ">":
-                    has_unquoted_gt = True
+                if ch in ("<", ">", "{", "}", "`"):
+                    allow_echo_ignore = False
                 if ch in (" ", "\t"):
                     finish_word()
-                elif cmd_word is None:
+                elif cmd_word is None or cmd_word == "printf":
                     word_active = True
-                    if ch == "=" and not word_quoted_or_escaped and not word_is_assignment:
+                    if cmd_word is None and ch == "=" and not word_quoted_or_escaped and not word_is_assignment:
                         if ENV_ASSIGNMENT_NAME.fullmatch("".join(word_chars)):
                             word_is_assignment = True
                     word_chars.append(ch)
@@ -907,13 +925,13 @@ def scan_command_segments(command, *, backslash_escapes=True):
             contexts.append(quote_id)
             if ch == "'":
                 quote = None
-                if cmd_word is None:
+                if cmd_word is None or cmd_word == "printf":
                     word_active = True
-            elif cmd_word is None:
+            elif cmd_word is None or cmd_word == "printf":
                 word_active = True
                 word_chars.append(ch)
         else:
-            if backslash_escapes and ch == "\\" and i + 1 < n:
+            if ch == "\\" and i + 1 < n:
                 nxt = command[i + 1]
                 if nxt == "\n":
                     i += 2
@@ -921,43 +939,46 @@ def scan_command_segments(command, *, backslash_escapes=True):
                 if nxt == "\r" and i + 2 < n and command[i + 2] == "\n":
                     i += 3
                     continue
-                if nxt in ('"', "\\"):
+                if backslash_escapes and nxt in ('"', "\\"):
                     buf.append(ch)
                     buf.append(nxt)
                     contexts.append(quote_id)
                     contexts.append(quote_id)
-                    if cmd_word is None:
+                    if cmd_word is None or cmd_word == "printf":
                         word_active = True
                         word_chars.append(nxt)
                     i += 2
                     continue
             buf.append(ch)
             contexts.append(quote_id)
+            if ch == "`":
+                allow_echo_ignore = False
             if ch == '"':
                 quote = None
-                if cmd_word is None:
+                if cmd_word is None or cmd_word == "printf":
                     word_active = True
-            elif cmd_word is None:
+            elif cmd_word is None or cmd_word == "printf":
                 word_active = True
                 word_chars.append(ch)
         i += 1
-    finish_segment(None)
-    return segments
+    finish_segment()
+    return segments, allow_echo_ignore
 
 
 def split_command_segments(command):
-    return [segment for segment, _contexts, _cmd_word, _sep, _has_gt in scan_command_segments(command)]
+    segments, _allow_echo_ignore = scan_command_segments(command)
+    return [segment for segment, _contexts, _cmd_word in segments]
 
 
 def _check_launch_scan(command, cwd, *, backslash_escapes):
     if any(sep in command for sep in UNSUPPORTED_LAUNCH_SYNTAX):
         return None
-    segments = scan_command_segments(command, backslash_escapes=backslash_escapes)
-    if any(DIR_CHANGE.match(segment) for segment, _contexts, _cmd_word, _sep, _has_gt in segments):
+    segments, allow_echo_ignore = scan_command_segments(command, backslash_escapes=backslash_escapes)
+    if any(DIR_CHANGE.match(segment) for segment, _contexts, _cmd_word in segments):
         return None
     surface = None
-    for segment, contexts, cmd_word, sep, has_unquoted_gt in segments:
-        ignore_quoted = cmd_word in ("echo", "printf") and sep not in ("|", "|&") and not has_unquoted_gt
+    for segment, contexts, cmd_word in segments:
+        ignore_quoted = allow_echo_ignore and cmd_word in ("echo", "printf")
         launch_contexts = {
             contexts[match.start()]
             for match in LAUNCH_COMMAND.finditer(segment)
@@ -988,8 +1009,16 @@ def _check_launch_scan(command, cwd, *, backslash_escapes):
     return None
 
 
-def check_launch_command(command, cwd):
-    for backslash_escapes in (True, False):
+def launch_backslash_modes(tool, runtime):
+    if runtime == "claude" and tool == "PowerShell":
+        return (False,)
+    if runtime in ("codex", "antigravity") and sys.platform == "win32":
+        return (True, False)
+    return (True,)
+
+
+def check_launch_command(command, cwd, *, tool="Bash", runtime="claude"):
+    for backslash_escapes in launch_backslash_modes(tool, runtime):
         reason = _check_launch_scan(command, cwd, backslash_escapes=backslash_escapes)
         if reason:
             return reason
@@ -1016,8 +1045,9 @@ def denial_reason(payload):
         command = tool_input.get("command")
         if not isinstance(command, str):
             return None
+        runtime = "codex" if CODEX else "antigravity" if ANTIGRAVITY else "claude"
         try:
-            return check_launch_command(command, payload.get("cwd") or os.getcwd())
+            return check_launch_command(command, payload.get("cwd") or os.getcwd(), tool=tool, runtime=runtime)
         except Exception:
             return None
     return None
