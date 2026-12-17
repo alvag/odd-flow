@@ -796,10 +796,49 @@ def check_writer_brief(surface, text, source=None):
     return None
 
 
-def split_command_segments(command):
+ENV_ASSIGNMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def scan_command_segments(command):
+    """Split a command into segments with per-character quoting context and command word."""
     segments = []
     buf = []
+    contexts = []
     quote = None
+    quote_id = 0
+    next_quote_id = 1
+    cmd_word = None
+    word_chars = []
+    word_active = False
+    word_quoted_or_escaped = False
+    word_is_assignment = False
+
+    def finish_word():
+        nonlocal cmd_word, word_active, word_quoted_or_escaped, word_is_assignment
+        if not word_active:
+            return
+        word = "".join(word_chars)
+        word_chars.clear()
+        is_assignment = word_is_assignment
+        quoted_or_escaped = word_quoted_or_escaped
+        word_active = False
+        word_quoted_or_escaped = False
+        word_is_assignment = False
+        if cmd_word is not None or is_assignment:
+            return
+        if not quoted_or_escaped and word in ("{", "!"):
+            return
+        cmd_word = word
+
+    def finish_segment():
+        nonlocal cmd_word
+        finish_word()
+        if buf:
+            segments.append(("".join(buf), contexts.copy(), cmd_word))
+            buf.clear()
+            contexts.clear()
+        cmd_word = None
+
     i = 0
     n = len(command)
     while i < n:
@@ -813,19 +852,48 @@ def split_command_segments(command):
                 if nxt == "\r" and i + 2 < n and command[i + 2] == "\n":
                     i += 3
                     continue
+                buf.append(ch)
+                buf.append(nxt)
+                contexts.append(0)
+                contexts.append(0)
+                if cmd_word is None:
+                    word_active = True
+                    word_quoted_or_escaped = True
+                    word_chars.append(nxt)
+                i += 2
+                continue
             if ch in ("'", '"'):
                 quote = ch
+                quote_id = next_quote_id
+                next_quote_id += 1
                 buf.append(ch)
+                contexts.append(quote_id)
+                if cmd_word is None:
+                    word_active = True
+                    word_quoted_or_escaped = True
             elif ch in ("\n", "\r", ";", "&", "|", "(", ")"):
-                if buf:
-                    segments.append("".join(buf))
-                    buf.clear()
+                finish_segment()
             else:
                 buf.append(ch)
+                contexts.append(0)
+                if ch in (" ", "\t"):
+                    finish_word()
+                elif cmd_word is None:
+                    word_active = True
+                    if ch == "=" and not word_quoted_or_escaped and not word_is_assignment:
+                        if ENV_ASSIGNMENT_NAME.fullmatch("".join(word_chars)):
+                            word_is_assignment = True
+                    word_chars.append(ch)
         elif quote == "'":
             buf.append(ch)
+            contexts.append(quote_id)
             if ch == "'":
                 quote = None
+                if cmd_word is None:
+                    word_active = True
+            elif cmd_word is None:
+                word_active = True
+                word_chars.append(ch)
         else:
             if ch == "\\" and i + 1 < n:
                 nxt = command[i + 1]
@@ -838,28 +906,55 @@ def split_command_segments(command):
                 if nxt in ('"', "\\"):
                     buf.append(ch)
                     buf.append(nxt)
+                    contexts.append(quote_id)
+                    contexts.append(quote_id)
+                    if cmd_word is None:
+                        word_active = True
+                        word_chars.append(nxt)
                     i += 2
                     continue
             buf.append(ch)
+            contexts.append(quote_id)
             if ch == '"':
                 quote = None
+                if cmd_word is None:
+                    word_active = True
+            elif cmd_word is None:
+                word_active = True
+                word_chars.append(ch)
         i += 1
-    if buf:
-        segments.append("".join(buf))
+    finish_segment()
     return segments
+
+
+def split_command_segments(command):
+    return [segment for segment, _contexts, _cmd_word in scan_command_segments(command)]
+
+
+def spec_file_flag_index(segment, match):
+    start = match.start()
+    return start if segment[start] == "-" else start + 1
 
 
 def check_launch_command(command, cwd):
     if any(sep in command for sep in UNSUPPORTED_LAUNCH_SYNTAX):
         return None
-    segments = split_command_segments(command)
-    if any(DIR_CHANGE.match(segment) for segment in segments):
+    segments = scan_command_segments(command)
+    if any(DIR_CHANGE.match(segment) for segment, _contexts, _cmd_word in segments):
         return None
     surface = None
-    for segment in segments:
-        if not LAUNCH_COMMAND.search(segment):
+    for segment, contexts, cmd_word in segments:
+        launch_contexts = {
+            contexts[match.start()]
+            for match in LAUNCH_COMMAND.finditer(segment)
+            if not (contexts[match.start()] != 0 and cmd_word in ("echo", "printf"))
+        }
+        if not launch_contexts:
             continue
-        matches = LITERAL_SPEC_FILE.findall(segment)
+        matches = [
+            match for match in LITERAL_SPEC_FILE.finditer(segment)
+            if contexts[spec_file_flag_index(segment, match)] in launch_contexts
+        ]
         if not matches:
             continue
         if surface is None:
@@ -867,8 +962,8 @@ def check_launch_command(command, cwd):
                 surface = load_surface()
             except Exception:
                 return None
-        for groups in matches:
-            raw_path = next(group for group in groups if group)
+        for match in matches:
+            raw_path = next(group for group in match.groups() if group)
             try:
                 spec = surface.read_spec(Path(cwd) / raw_path)
             except Exception:

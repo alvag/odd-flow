@@ -301,6 +301,52 @@ class LaunchGuardCheck(unittest.TestCase):
             hook_env=parent_env,
         )
 
+    def test_escaped_and_quoted_launch_guard_cases(self):
+        deny_cases = (
+            ("escaped_parens_worker_start", r"orca orchestration worker-start --title A\(B\) --spec-file bad.md"),
+            ("escaped_parens_task_create", r"orca orchestration task-create --title A\(B\) --spec-file bad.md"),
+            ("escaped_semicolon", r"orca orchestration worker-start --title x\;y --spec-file bad.md"),
+            ("escaped_single_quote", r"orca orchestration worker-start --title it\'s --spec-file bad.md"),
+            ("echo_escaped_quote_then_launch", r"echo don\'t && orca orchestration worker-start --spec-file bad.md"),
+            ("bash_c_double_quoted_launch", 'bash -c "orca orchestration worker-start --spec-file bad.md --json"'),
+            ("sh_c_single_quoted_launch", "sh -c 'orca orchestration task-create --spec-file bad.md --json'"),
+            ("eval_double_quoted_launch", 'eval "orca orchestration worker-start --spec-file bad.md --json"'),
+            ("bad_spec_before_quoted_valid_spec", 'orca orchestration worker-start --spec-file bad.md --title "has --spec-file valid.md"'),
+        )
+        allow_cases = (
+            ("double_quoted_title_spec_file", 'orca orchestration worker-start --spec-file valid.md --title "fix --spec-file bad.md now"'),
+            ("single_quoted_title_spec_file", "orca orchestration worker-start --spec-file valid.md --title 'fix --spec-file bad.md now'"),
+            ("echo_double_quoted_launch", 'echo "orca orchestration worker-start --spec-file bad.md --json"; ls'),
+            ("echo_single_quoted_launch", "echo 'orca orchestration worker-start --spec-file bad.md --json'; ls"),
+            ("env_prefixed_echo_quoted_launch", 'FOO="1 2" echo "orca orchestration worker-start --spec-file bad.md --json"'),
+            ("printf_double_quoted_launch", r'''printf '%s\n' "orca orchestration task-create --spec-file bad.md --json"'''),
+            ("batch_echo_bad_then_valid_launch", 'echo "orca orchestration worker-start --spec-file bad.md --json" && orca orchestration worker-start --spec-file valid.md --json'),
+        )
+        for label, cmd in deny_cases:
+            for opts in SHELL_RUNTIMES:
+                with self.subTest(label=label, **opts):
+                    self.deny("bad.md", "../bad", command=cmd, **opts)
+        for label, cmd in allow_cases:
+            for opts in SHELL_RUNTIMES:
+                with self.subTest(label=label, **opts):
+                    self.allow(command=cmd, **opts)
+
+    def test_everyday_non_launch_commands_allow(self):
+        commands = (
+            "git status",
+            "ls -la",
+            'grep -rn "spec-file" scripts',
+            "python3 -m pytest -q",
+            'git commit -m "fix (scope): x; y"',
+            r"echo a\(b\)",
+            "cd 'dir' && ls",
+            r"printf 'x\n'",
+        )
+        for cmd in commands:
+            for opts in SHELL_RUNTIMES:
+                with self.subTest(cmd=cmd, **opts):
+                    self.allow(command=cmd, **opts)
+
 
 unittest.main(verbosity=2)
 PY
