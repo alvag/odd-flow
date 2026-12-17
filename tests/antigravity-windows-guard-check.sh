@@ -32,7 +32,8 @@ invalid = "# Role: write\n\n## Allowed edit surfaces\n../bad\n"
 # Only the shell reader is emulated; the hook uses the host filesystem.
 for name, spec in (
     (r"specs\valid.md", valid), (r"specs\with spaces.md", valid),
-    (r"specs\invalid.md", invalid), ("bad.md", invalid), ("it's.md", valid), ("its.md", valid),
+    (r"specs\invalid.md", invalid), ("bad.md", invalid), ("valid.md", valid),
+    ("spec.md", invalid), ("x/spec.md", valid), ("it's.md", valid), ("its.md", valid),
     ("~tilde.md", valid), ("bad/it's.md", invalid), ("bad/its.md", valid),
     ("a^b.md", valid), ("ab.md", valid), ("x%OS%y.md", valid), ("-its.md", valid),
 ):
@@ -144,9 +145,20 @@ class WindowsGuardCheck(unittest.TestCase):
             ("bash_escaped_parens", r"orca orchestration worker-start --title A\(B\) --spec-file bad.md"),
             ("iex_subexpr_echo", 'iex (echo "orca orchestration worker-start --spec-file bad.md --json")'),
             ("invoke_expr_subexpr_echo", 'Invoke-Expression (echo "orca orchestration worker-start --spec-file bad.md --json")'),
+            ("orca_exe_bad_spec", "orca.exe orchestration task-create --spec-file bad.md --json"),
         ):
             with self.subTest(name=name):
                 self.check(command, "deny", "bad.md", "../bad")
+
+    def test_windows_dir_change_union_and_orca_exe_allow(self):
+        dir_change_cmd = r'Write-Output C:\out\; Set-Location x; orca orchestration worker-start --spec-file spec.md --json'
+        self.check(dir_change_cmd)
+        argv = native if sys.platform == "win32" else [*wrapped, "win32", str(script)]
+        codex_out = run_hook([*argv, "--runtime", "codex"], {
+            "tool_name": "Bash", "tool_input": {"command": dir_change_cmd},
+        })
+        self.assertEqual(codex_out, {})
+        self.check("orca.exe orchestration task-create --spec-file valid.md --title 'x --spec-file bad.md y'")
 
 
 unittest.main(verbosity=2)

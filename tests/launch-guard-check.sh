@@ -334,18 +334,14 @@ class LaunchGuardCheck(unittest.TestCase):
             ("printf_v_attached_eval", 'printf -vc "orca orchestration worker-start --spec-file bad.md --json"; eval "$c"'),
             ("echo_then_source", 'echo "orca orchestration worker-start --spec-file bad.md --json"; source run.sh'),
             ("echo_then_dot", 'echo "orca orchestration worker-start --spec-file bad.md --json"; . run.sh'),
-        )
-        bash_only_deny_cases = (
-            ("escaped_parens_worker_start", r"orca orchestration worker-start --title A\(B\) --spec-file bad.md"),
-            ("escaped_parens_task_create", r"orca orchestration task-create --title A\(B\) --spec-file bad.md"),
-            ("escaped_semicolon", r"orca orchestration worker-start --title x\;y --spec-file bad.md"),
-            ("escaped_single_quote", r"orca orchestration worker-start --title it\'s --spec-file bad.md"),
+            ("eval_joined_launch_args", 'eval "orca orchestration worker-start --title x" --spec-file bad.md --json'),
+            ("printf_ansic_v_launch", r'''printf $'-v' c "orca orchestration worker-start --spec-file bad.md --json"; $c'''),
+            ("echo_outvariable_launch", 'echo "orca orchestration worker-start --spec-file bad.md --json" -OutVariable c; bash -c "$c"'),
+            ("double_quoted_spec_file_flag", 'orca orchestration worker-start "--spec-file" bad.md --json'),
+            ("double_quoted_spec_file_eq_value", 'orca orchestration worker-start --spec-file="bad.md" --json'),
+            ("env_prefixed_launch", "env FOO=1 orca orchestration worker-start --spec-file bad.md"),
+            ("orca_exe_bad_spec", "orca.exe orchestration task-create --spec-file bad.md --json"),
             ("echo_escaped_quote_then_launch", r"echo don\'t && orca orchestration worker-start --spec-file bad.md"),
-        )
-        ps_trailing_backslash_case = r'orca orchestration worker-start --title "C:\dir\" --spec-file bad.md --json'
-        all_allow_cases = (
-            ("double_quoted_title_spec_file", 'orca orchestration worker-start --spec-file valid.md --title "fix --spec-file bad.md now"'),
-            ("single_quoted_title_spec_file", "orca orchestration worker-start --spec-file valid.md --title 'fix --spec-file bad.md now'"),
             ("echo_double_quoted_launch", 'echo "orca orchestration worker-start --spec-file bad.md --json"; ls'),
             ("echo_single_quoted_launch", "echo 'orca orchestration worker-start --spec-file bad.md --json'; ls"),
             ("echo_or_true", 'echo "orca orchestration worker-start --spec-file bad.md --json" || true'),
@@ -356,6 +352,20 @@ class LaunchGuardCheck(unittest.TestCase):
             ("echo_quoted_specials", 'echo "orca orchestration worker-start --spec-file bad.md --json" "< ( ) { }"'),
             ("batch_echo_bad_then_valid_launch", 'echo "orca orchestration worker-start --spec-file bad.md --json" && orca orchestration worker-start --spec-file valid.md --json'),
         )
+        bash_only_deny_cases = (
+            ("escaped_parens_worker_start", r"orca orchestration worker-start --title A\(B\) --spec-file bad.md"),
+            ("escaped_parens_task_create", r"orca orchestration task-create --title A\(B\) --spec-file bad.md"),
+            ("escaped_semicolon", r"orca orchestration worker-start --title x\;y --spec-file bad.md"),
+            ("escaped_single_quote", r"orca orchestration worker-start --title it\'s --spec-file bad.md"),
+            ("powershell_escaped_semicolon_before_set_location", r"Write-Output C:\out\; Set-Location x; orca orchestration worker-start --spec-file spec.md --json"),
+        )
+        ps_trailing_backslash_case = r'orca orchestration worker-start --title "C:\dir\" --spec-file bad.md --json'
+        all_allow_cases = (
+            ("double_quoted_title_spec_file", 'orca orchestration worker-start --spec-file valid.md --title "fix --spec-file bad.md now"'),
+            ("single_quoted_title_spec_file", "orca orchestration worker-start --spec-file valid.md --title 'fix --spec-file bad.md now'"),
+            ("orca_exe_single_quoted_title_spec_file", "orca.exe orchestration task-create --spec-file valid.md --title 'x --spec-file bad.md y'"),
+            ("env_prefixed_direct_orca_title_spec_file", 'FOO="1 2" orca orchestration worker-start --spec-file valid.md --title "fix --spec-file bad.md now"'),
+        )
         bash_only_allow_cases = (
             ("bash_escaped_quote_then_cd_semicolon", r'git commit -m "Add 5\" display"; cd x; orca orchestration worker-start --spec-file spec.md --json'),
             ("bash_escaped_quote_then_cd_and", r'git commit -m "Add 5\" display" && cd x && orca orchestration worker-start --spec-file spec.md --json'),
@@ -365,10 +375,14 @@ class LaunchGuardCheck(unittest.TestCase):
             for opts in SHELL_RUNTIMES:
                 with self.subTest(label=label, **opts):
                     self.deny("bad.md", "../bad", command=cmd, **opts)
+        for opts in SHELL_RUNTIMES:
+            with self.subTest(label="single_quoted_spec_file_eq_spaces", **opts):
+                self.deny("bad spec.md", "../bad", command="orca orchestration worker-start --spec-file='bad spec.md' --json", **opts)
         for label, cmd in bash_only_deny_cases:
+            hint = "spec.md" if label == "powershell_escaped_semicolon_before_set_location" else "bad.md"
             for opts in bash_runtimes:
                 with self.subTest(label=label, **opts):
-                    self.deny("bad.md", "../bad", command=cmd, **opts)
+                    self.deny(hint, "../bad", command=cmd, **opts)
             with self.subTest(label=label, **ps_runtime):
                 self.allow(command=cmd, **ps_runtime)
         for opts in SHELL_RUNTIMES:
