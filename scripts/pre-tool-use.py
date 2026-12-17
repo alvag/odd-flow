@@ -815,8 +815,9 @@ def scan_command_segments(command, *, backslash_escapes=True, double_quote_escap
     word_active = False
     word_quoted_or_escaped = False
     word_is_assignment = False
-    understood = True
+    plain = True
     prev_dollar = False
+    just_closed_quote = None
 
     def finish_word():
         nonlocal cmd_word, word_active, word_quoted_or_escaped, word_is_assignment
@@ -841,16 +842,18 @@ def scan_command_segments(command, *, backslash_escapes=True, double_quote_escap
                 cmd_word = word
 
     def finish_segment():
-        nonlocal cmd_word, understood, prev_dollar
-        segment_understood = understood and quote is None
+        nonlocal cmd_word, plain, prev_dollar, just_closed_quote
+        segment_plain = plain and quote is None
         finish_word()
         if buf:
-            segments.append(("".join(buf), cmd_word, words.copy() if segment_understood else None))
+            raw = "".join(buf)
+            segments.append((raw, cmd_word, words.copy() if segment_plain and raw.isascii() else None))
             buf.clear()
             words.clear()
         cmd_word = None
-        understood = True
+        plain = True
         prev_dollar = False
+        just_closed_quote = None
 
     i = 0
     n = len(command)
@@ -860,13 +863,16 @@ def scan_command_segments(command, *, backslash_escapes=True, double_quote_escap
             if ch == "\\" and i + 1 < n:
                 nxt = command[i + 1]
                 if nxt == "\n":
+                    just_closed_quote = None
                     i += 2
                     continue
                 if nxt == "\r" and i + 2 < n and command[i + 2] == "\n":
+                    just_closed_quote = None
                     i += 3
                     continue
                 if backslash_escapes:
                     prev_dollar = False
+                    just_closed_quote = None
                     buf.append(ch)
                     buf.append(nxt)
                     word_active = True
@@ -876,8 +882,11 @@ def scan_command_segments(command, *, backslash_escapes=True, double_quote_escap
                     continue
             if ch in ("'", '"'):
                 if backslash_escapes and prev_dollar:
-                    understood = False
+                    plain = False
+                if not backslash_escapes and just_closed_quote == ch:
+                    plain = False
                 prev_dollar = False
+                just_closed_quote = None
                 quote = ch
                 buf.append(ch)
                 word_active = True
@@ -886,6 +895,9 @@ def scan_command_segments(command, *, backslash_escapes=True, double_quote_escap
                 finish_segment()
             else:
                 prev_dollar = ch == "$"
+                just_closed_quote = None
+                if ch == "#" or (not backslash_escapes and ch == "`"):
+                    plain = False
                 buf.append(ch)
                 if ch in (" ", "\t"):
                     finish_word()
@@ -899,7 +911,10 @@ def scan_command_segments(command, *, backslash_escapes=True, double_quote_escap
             buf.append(ch)
             if ch == "'":
                 quote = None
+                just_closed_quote = "'"
             else:
+                if ch in ("\n", "\r"):
+                    plain = False
                 word_chars.append(ch)
         else:
             if ch == "\\" and i + 1 < n:
@@ -919,7 +934,10 @@ def scan_command_segments(command, *, backslash_escapes=True, double_quote_escap
             buf.append(ch)
             if ch == '"':
                 quote = None
+                just_closed_quote = '"'
             else:
+                if ch in ("\n", "\r"):
+                    plain = False
                 word_chars.append(ch)
         i += 1
     finish_segment()

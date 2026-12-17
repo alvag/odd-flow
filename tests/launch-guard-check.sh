@@ -35,6 +35,7 @@ marker = f"# Role: write\n\nodd-flow-worker: write {'0' * 32}\n\n"
 (scratch / "valid spec.md").write_text(valid, encoding="utf-8")
 (scratch / "bad.md").write_text(bad, encoding="utf-8")
 (scratch / "bad spec.md").write_text(bad, encoding="utf-8")
+(scratch / "ba'd.md").write_text(valid, encoding="utf-8")
 (scratch / "missing-heading.md").write_text(missing_heading, encoding="utf-8")
 (scratch / "explore.md").write_text(explore, encoding="utf-8")
 (scratch / "spec.md").write_text(bad, encoding="utf-8")
@@ -360,6 +361,9 @@ class LaunchGuardCheck(unittest.TestCase):
             ("bash_ansi_c_quote_launch", r"""orca orchestration worker-start --title $'don\'t' --spec-file bad.md --json"""),
             ("bash_comment_apostrophe_newline_launch", "orca --version # don't wait\norca orchestration worker-start --spec-file bad.md --json"),
             ("bash_locale_quote_launch", 'orca orchestration worker-start --title $"x" --spec-file bad.md --json'),
+            ("multiline_comments_single_quotes", "orca orchestration worker-start --spec-file valid.md --json # writer A, it's fine\norca orchestration worker-start --spec-file bad.md --json # writer B, don't wait"),
+            ("multiline_comments_double_quotes", 'orca orchestration worker-start --spec-file valid.md --json # "a\norca orchestration worker-start --spec-file bad.md --json # b"'),
+            ("version_comment_then_launch_comment", "orca --version # it's fine\norca orchestration worker-start --spec-file bad.md --json # that's all"),
         )
         bash_only_deny_cases = (
             ("escaped_parens_worker_start", r"orca orchestration worker-start --title A\(B\) --spec-file bad.md"),
@@ -367,6 +371,10 @@ class LaunchGuardCheck(unittest.TestCase):
             ("escaped_semicolon", r"orca orchestration worker-start --title x\;y --spec-file bad.md"),
             ("powershell_escaped_semicolon_before_set_location", r"Write-Output C:\out\; Set-Location x; orca orchestration worker-start --spec-file spec.md --json"),
             ("bash_locale_quote_hiding_spec_file", 'orca orchestration worker-start --spec-file valid.md --title $"fix --spec-file bad.md now"'),
+        )
+        ps_only_deny_cases = (
+            ("ps_curly_quotes_single_apostrophe", "orca orchestration worker-start --title \u201cit's\u201d --spec-file bad.md --json --note \u201cthat's\u201d"),
+            ("ps_block_comment_apostrophes", "orca orchestration worker-start <# ' #> --spec-file bad.md --json <# ' #>"),
         )
         all_allow_cases = (
             ("double_quoted_title_spec_file", 'orca orchestration worker-start --spec-file valid.md --title "fix --spec-file bad.md now"'),
@@ -378,6 +386,7 @@ class LaunchGuardCheck(unittest.TestCase):
             ("bash_escaped_quote_then_cd_semicolon", r'git commit -m "Add 5\" display"; cd x; orca orchestration worker-start --spec-file spec.md --json'),
             ("bash_escaped_quote_then_cd_and", r'git commit -m "Add 5\" display" && cd x && orca orchestration worker-start --spec-file spec.md --json'),
             ("bash_escaped_quote_then_launch_no_spec", r'git commit -m "Add 5\" display"; orca orchestration worker-start --title y; ls --spec-file bad.md --json'),
+            ("bash_comment_quoted_spec_file", 'orca orchestration worker-start --spec-file valid.md --json # try "--spec-file" bad.md'),
         )
         for label, cmd in all_deny_cases:
             for opts in active_runtimes:
@@ -393,6 +402,9 @@ class LaunchGuardCheck(unittest.TestCase):
                     self.deny(hint, "../bad", command=cmd, **opts)
             with self.subTest(label=label, **ps_runtime):
                 self.allow(command=cmd, **ps_runtime)
+        for label, cmd in ps_only_deny_cases:
+            with self.subTest(label=label, **ps_runtime):
+                self.deny("bad.md", "../bad", command=cmd, **ps_runtime)
         for label, cmd in all_allow_cases:
             for opts in active_runtimes:
                 with self.subTest(label=label, **opts):
@@ -401,8 +413,11 @@ class LaunchGuardCheck(unittest.TestCase):
             for opts in bash_runtimes:
                 with self.subTest(label=label, **opts):
                     self.allow(command=cmd, **opts)
-            with self.subTest(label=label, **ps_runtime):
-                self.deny("../bad", command=cmd, **ps_runtime)
+            if label != "bash_comment_quoted_spec_file":
+                with self.subTest(label=label, **ps_runtime):
+                    self.deny("../bad", command=cmd, **ps_runtime)
+        with self.subTest(label="ps_doubled_single_quote_valid_spec", **ps_runtime):
+            self.allow(command="orca orchestration worker-start --spec-file 'ba''d.md' --json", **ps_runtime)
 
     def test_everyday_non_launch_commands_allow(self):
         commands = (
