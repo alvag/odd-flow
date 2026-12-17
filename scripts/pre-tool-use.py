@@ -815,6 +815,8 @@ def scan_command_segments(command, *, backslash_escapes=True, double_quote_escap
     word_active = False
     word_quoted_or_escaped = False
     word_is_assignment = False
+    understood = True
+    prev_dollar = False
 
     def finish_word():
         nonlocal cmd_word, word_active, word_quoted_or_escaped, word_is_assignment
@@ -839,13 +841,16 @@ def scan_command_segments(command, *, backslash_escapes=True, double_quote_escap
                 cmd_word = word
 
     def finish_segment():
-        nonlocal cmd_word
+        nonlocal cmd_word, understood, prev_dollar
+        segment_understood = understood and quote is None
         finish_word()
         if buf:
-            segments.append(("".join(buf), cmd_word, words.copy()))
+            segments.append(("".join(buf), cmd_word, words.copy() if segment_understood else None))
             buf.clear()
             words.clear()
         cmd_word = None
+        understood = True
+        prev_dollar = False
 
     i = 0
     n = len(command)
@@ -861,6 +866,7 @@ def scan_command_segments(command, *, backslash_escapes=True, double_quote_escap
                     i += 3
                     continue
                 if backslash_escapes:
+                    prev_dollar = False
                     buf.append(ch)
                     buf.append(nxt)
                     word_active = True
@@ -869,6 +875,9 @@ def scan_command_segments(command, *, backslash_escapes=True, double_quote_escap
                     i += 2
                     continue
             if ch in ("'", '"'):
+                if backslash_escapes and prev_dollar:
+                    understood = False
+                prev_dollar = False
                 quote = ch
                 buf.append(ch)
                 word_active = True
@@ -876,6 +885,7 @@ def scan_command_segments(command, *, backslash_escapes=True, double_quote_escap
             elif ch in ("\n", "\r", ";", "&", "|", "(", ")"):
                 finish_segment()
             else:
+                prev_dollar = ch == "$"
                 buf.append(ch)
                 if ch in (" ", "\t"):
                     finish_word()
@@ -968,7 +978,7 @@ def check_launch_command(command, cwd, *, tool="Bash", runtime="claude"):
     for segment, cmd_word, words in segments:
         if not LAUNCH_COMMAND.search(segment):
             continue
-        if direct_orca_argv and is_orca_command(cmd_word):
+        if direct_orca_argv and words is not None and is_orca_command(cmd_word):
             raw_paths = [
                 path for path in direct_orca_spec_paths(words)
                 if path and not any(ch in path for ch in NON_LITERAL_SPEC_CHARS)
