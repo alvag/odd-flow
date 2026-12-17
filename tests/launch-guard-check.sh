@@ -428,6 +428,44 @@ class LaunchGuardCheck(unittest.TestCase):
                 with self.subTest(cmd=cmd, **opts):
                     self.allow(command=cmd, **opts)
 
+    # Inside $'...' bash reads \' and \" as escapes, so the escape-pair scan leaves the string early
+    # and splits on a ; or & that bash keeps in the title.
+    def test_ansi_c_title_does_not_split_a_launch(self):
+        for cmd in (
+            "orca orchestration worker-start --title $'Don\\'t say \\\"x; y\\\"' --spec-file bad.md --json",
+            "orca orchestration worker-start --title $'it\\'s \\\"done\\\" & more' --spec-file bad.md --json",
+        ):
+            for opts in SHELL_RUNTIMES:
+                if opts["tool"] == "PowerShell":
+                    continue
+                with self.subTest(cmd=cmd, **opts):
+                    self.deny("bad.md", "../bad", command=cmd, **opts)
+
+    # The launch runs in the current directory before the cd; base kept the cd inside its open quote.
+    def test_trailing_directory_change_after_escaped_quote_still_denies(self):
+        for cmd in (
+            "orca orchestration worker-start --title it\\'s --spec-file bad.md --json; cd x",
+            "orca orchestration worker-start --spec-file bad.md --title don\\'t-wait --json && cd ..",
+            'orca orchestration worker-start --title 5\\" --spec-file bad.md --json; cd x',
+        ):
+            for opts in SHELL_RUNTIMES:
+                if opts["tool"] == "PowerShell":
+                    continue
+                with self.subTest(cmd=cmd, **opts):
+                    self.deny("bad.md", "../bad", command=cmd, **opts)
+
+    # pwsh hides the ; in a block comment, after --%, or in a curly-quoted string, while the
+    # literal-backslash scan closes the double quote at \" and splits there.
+    def test_powershell_hidden_separator_does_not_split_a_launch(self):
+        opts = {"runtime": "claude", "tool": "PowerShell"}
+        for cmd in (
+            'orca orchestration worker-start <# "x\\" ; #> --spec-file bad.md --json',
+            'orca orchestration worker-start --% "x\\" ; " --spec-file bad.md --json',
+            'orca orchestration worker-start --title \u201c"\\" ; \u201d --spec-file bad.md --json',
+        ):
+            with self.subTest(cmd=cmd):
+                self.deny("bad.md", "../bad", command=cmd, **opts)
+
 
 unittest.main(verbosity=2)
 PY

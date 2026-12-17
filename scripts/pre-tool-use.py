@@ -857,27 +857,28 @@ def scan_command_segments(command, *, backslash_escapes, double_quote_escapes):
     return segments
 
 
-def launch_scan_mode(tool, runtime):
+BASE_SCAN_MODE = (False, True)
+
+
+def launch_scan_modes(tool, runtime):
     if runtime == "claude" and tool == "PowerShell":
-        return False, False
-    if runtime in ("codex", "antigravity") and sys.platform == "win32":
+        mode = (False, False)
+    elif runtime in ("codex", "antigravity") and sys.platform == "win32":
         # Windows Codex/Antigravity shell is unknown, so keep base single-scan rules.
-        return False, True
-    return True, True
+        mode = BASE_SCAN_MODE
+    else:
+        mode = (True, True)
+    return (mode,) if mode == BASE_SCAN_MODE else (mode, BASE_SCAN_MODE)
 
 
-def check_launch_command(command, cwd, *, tool="Bash", runtime="claude"):
-    if any(sep in command for sep in UNSUPPORTED_LAUNCH_SYNTAX):
-        return None
-    backslash_escapes, double_quote_escapes = launch_scan_mode(tool, runtime)
+def _check_launch_scan(command, cwd, *, backslash_escapes, double_quote_escapes, surface=None):
     segments = scan_command_segments(
         command,
         backslash_escapes=backslash_escapes,
         double_quote_escapes=double_quote_escapes,
     )
     if any(DIR_CHANGE.match(segment) for segment in segments):
-        return None
-    surface = None
+        return None, surface
     for segment in segments:
         if not LAUNCH_COMMAND.search(segment):
             continue
@@ -885,10 +886,7 @@ def check_launch_command(command, cwd, *, tool="Bash", runtime="claude"):
         if not matches:
             continue
         if surface is None:
-            try:
-                surface = load_surface()
-            except Exception:
-                return None
+            surface = load_surface()
         for groups in matches:
             raw_path = next(group for group in groups if group)
             try:
@@ -897,7 +895,26 @@ def check_launch_command(command, cwd, *, tool="Bash", runtime="claude"):
                 continue
             reason = check_writer_brief(surface, spec, f"spec file {raw_path!r}")
             if reason:
-                return reason
+                return reason, surface
+    return None, surface
+
+
+def check_launch_command(command, cwd, *, tool="Bash", runtime="claude"):
+    if any(sep in command for sep in UNSUPPORTED_LAUNCH_SYNTAX):
+        return None
+    surface = None
+    for backslash_escapes, double_quote_escapes in launch_scan_modes(tool, runtime):
+        try:
+            reason, surface = _check_launch_scan(
+                command, cwd,
+                backslash_escapes=backslash_escapes,
+                double_quote_escapes=double_quote_escapes,
+                surface=surface,
+            )
+        except Exception:
+            return None
+        if reason:
+            return reason
     return None
 
 
