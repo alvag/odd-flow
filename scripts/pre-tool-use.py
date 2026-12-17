@@ -30,7 +30,6 @@ LITERAL_SPEC_FILE = re.compile(
     r"(?:'([^'$`*?~%\r\n]+)'|\"([^\"$`*?~%\r\n]+)\"|([^\s'\"$`*?~%\r\n]+))"
     r"(?=[ \t]|\Z)"
 )
-NON_LITERAL_SPEC_CHARS = "$`*?~%\r\n"
 UNSUPPORTED_LAUNCH_SYNTAX = ("<<", "$(", "`")
 DIR_CHANGE = re.compile(
     r"^[ \t]*(?:[{!][ \t]*)*(?:[A-Za-z_][A-Za-z0-9_]*=[^\s]*[ \t]+)*"
@@ -799,62 +798,11 @@ def check_writer_brief(surface, text, source=None):
     return None
 
 
-ENV_ASSIGNMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-
-
-def scan_command_segments(command, *, backslash_escapes=True, double_quote_escapes=None):
-    """Split a command into (raw_segment, command_word, words) tuples."""
-    if double_quote_escapes is None:
-        double_quote_escapes = backslash_escapes
+def scan_command_segments(command, *, backslash_escapes, double_quote_escapes):
+    """Split a command into raw segment strings with runtime-specific backslash rules."""
     segments = []
     buf = []
-    words = []
     quote = None
-    cmd_word = None
-    word_chars = []
-    word_active = False
-    word_quoted_or_escaped = False
-    word_is_assignment = False
-    plain = True
-    prev_dollar = False
-    just_closed_quote = None
-
-    def finish_word():
-        nonlocal cmd_word, word_active, word_quoted_or_escaped, word_is_assignment
-        if not word_active:
-            return
-        word = "".join(word_chars)
-        word_chars.clear()
-        is_assignment = word_is_assignment
-        quoted_or_escaped = word_quoted_or_escaped
-        unclosed = quote is not None
-        word_active = False
-        word_quoted_or_escaped = False
-        word_is_assignment = False
-        if not unclosed:
-            words.append(word)
-        if cmd_word is None:
-            if is_assignment:
-                return
-            if not quoted_or_escaped and word in ("{", "!"):
-                return
-            if not unclosed:
-                cmd_word = word
-
-    def finish_segment():
-        nonlocal cmd_word, plain, prev_dollar, just_closed_quote
-        segment_plain = plain and quote is None
-        finish_word()
-        if buf:
-            raw = "".join(buf)
-            segments.append((raw, cmd_word, words.copy() if segment_plain and raw.isascii() else None))
-            buf.clear()
-            words.clear()
-        cmd_word = None
-        plain = True
-        prev_dollar = False
-        just_closed_quote = None
-
     i = 0
     n = len(command)
     while i < n:
@@ -863,59 +811,29 @@ def scan_command_segments(command, *, backslash_escapes=True, double_quote_escap
             if ch == "\\" and i + 1 < n:
                 nxt = command[i + 1]
                 if nxt == "\n":
-                    just_closed_quote = None
                     i += 2
                     continue
                 if nxt == "\r" and i + 2 < n and command[i + 2] == "\n":
-                    just_closed_quote = None
                     i += 3
                     continue
                 if backslash_escapes:
-                    prev_dollar = False
-                    just_closed_quote = None
                     buf.append(ch)
                     buf.append(nxt)
-                    word_active = True
-                    word_quoted_or_escaped = True
-                    word_chars.append(nxt)
                     i += 2
                     continue
             if ch in ("'", '"'):
-                if backslash_escapes and prev_dollar:
-                    plain = False
-                if not backslash_escapes and just_closed_quote == ch:
-                    plain = False
-                prev_dollar = False
-                just_closed_quote = None
                 quote = ch
                 buf.append(ch)
-                word_active = True
-                word_quoted_or_escaped = True
             elif ch in ("\n", "\r", ";", "&", "|", "(", ")"):
-                finish_segment()
+                if buf:
+                    segments.append("".join(buf))
+                    buf.clear()
             else:
-                prev_dollar = ch == "$"
-                just_closed_quote = None
-                if ch == "#" or (not backslash_escapes and ch == "`"):
-                    plain = False
                 buf.append(ch)
-                if ch in (" ", "\t"):
-                    finish_word()
-                else:
-                    word_active = True
-                    if cmd_word is None and ch == "=" and not word_quoted_or_escaped and not word_is_assignment:
-                        if ENV_ASSIGNMENT_NAME.fullmatch("".join(word_chars)):
-                            word_is_assignment = True
-                    word_chars.append(ch)
         elif quote == "'":
             buf.append(ch)
             if ch == "'":
                 quote = None
-                just_closed_quote = "'"
-            else:
-                if ch in ("\n", "\r"):
-                    plain = False
-                word_chars.append(ch)
         else:
             if ch == "\\" and i + 1 < n:
                 nxt = command[i + 1]
@@ -928,92 +846,51 @@ def scan_command_segments(command, *, backslash_escapes=True, double_quote_escap
                 if double_quote_escapes and nxt in ('"', "\\"):
                     buf.append(ch)
                     buf.append(nxt)
-                    word_chars.append(nxt)
                     i += 2
                     continue
             buf.append(ch)
             if ch == '"':
                 quote = None
-                just_closed_quote = '"'
-            else:
-                if ch in ("\n", "\r"):
-                    plain = False
-                word_chars.append(ch)
         i += 1
-    finish_segment()
+    if buf:
+        segments.append("".join(buf))
     return segments
-
-
-def split_command_segments(command):
-    return [segment for segment, _cmd_word, _words in scan_command_segments(command)]
-
-
-def is_orca_command(cmd_word):
-    if not cmd_word:
-        return False
-    base = PureWindowsPath(cmd_word).name
-    return base == "orca" or (base.startswith("orca.") and base.lower() == "orca.exe")
-
-
-def direct_orca_spec_paths(words):
-    paths = []
-    i = 0
-    n = len(words)
-    while i < n:
-        word = words[i]
-        if word == "--spec-file":
-            if i + 1 < n:
-                paths.append(words[i + 1])
-                i += 2
-                continue
-        elif word.startswith("--spec-file="):
-            paths.append(word[len("--spec-file="):])
-        i += 1
-    return paths
 
 
 def launch_scan_mode(tool, runtime):
     if runtime == "claude" and tool == "PowerShell":
-        return False, False, True
+        return False, False
     if runtime in ("codex", "antigravity") and sys.platform == "win32":
         # Windows Codex/Antigravity shell is unknown, so keep base single-scan rules.
-        return False, True, False
-    return True, True, True
+        return False, True
+    return True, True
 
 
 def check_launch_command(command, cwd, *, tool="Bash", runtime="claude"):
     if any(sep in command for sep in UNSUPPORTED_LAUNCH_SYNTAX):
         return None
-    backslash_escapes, double_quote_escapes, direct_orca_argv = launch_scan_mode(tool, runtime)
+    backslash_escapes, double_quote_escapes = launch_scan_mode(tool, runtime)
     segments = scan_command_segments(
         command,
         backslash_escapes=backslash_escapes,
         double_quote_escapes=double_quote_escapes,
     )
-    if any(DIR_CHANGE.match(segment) for segment, _cmd_word, _words in segments):
+    if any(DIR_CHANGE.match(segment) for segment in segments):
         return None
     surface = None
-    for segment, cmd_word, words in segments:
+    for segment in segments:
         if not LAUNCH_COMMAND.search(segment):
             continue
-        if direct_orca_argv and words is not None and is_orca_command(cmd_word):
-            raw_paths = [
-                path for path in direct_orca_spec_paths(words)
-                if path and not any(ch in path for ch in NON_LITERAL_SPEC_CHARS)
-            ]
-        else:
-            raw_paths = [
-                next(group for group in groups if group)
-                for groups in LITERAL_SPEC_FILE.findall(segment)
-            ]
-        if not raw_paths:
+        matches = LITERAL_SPEC_FILE.findall(segment)
+        if not matches:
             continue
         if surface is None:
             try:
                 surface = load_surface()
             except Exception:
                 return None
-        for raw_path in raw_paths:
+        for groups in matches:
+            raw_path = next(group for group in groups if group)
             try:
                 spec = surface.read_spec(Path(cwd) / raw_path)
             except Exception:
