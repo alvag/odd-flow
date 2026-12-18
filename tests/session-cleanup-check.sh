@@ -116,8 +116,8 @@ class SessionCleanupCheck(unittest.TestCase):
                 capture_output=True,
             )
             self.assertEqual((submitted.returncode, submitted.stderr), (0, b""))
-        old_history = self.data / "prompt-sessions" / key("prompt-history:old-history")
-        fresh_history = self.data / "prompt-sessions" / key("prompt-history:fresh-history")
+        old_history = self.data / "prompt-sessions" / hashlib.sha256(b"\xff" + b"old-history").hexdigest()
+        fresh_history = self.data / "prompt-sessions" / hashlib.sha256(b"\xff" + b"fresh-history").hexdigest()
         self.assertTrue(old_history.is_file())
         self.assertTrue(fresh_history.is_file())
         set_age(old_history, 31)

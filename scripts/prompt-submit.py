@@ -38,6 +38,15 @@ PROMPT_HISTORY_LIMIT = 5
 PROMPT_HISTORY_MAX_CHARS = 600
 PROMPT_RAW_MAX_CHARS = 4096
 PROMPT_MIN_CHARS = 10
+PROMPT_HISTORY_MAX_AGE_SECONDS = 30 * 86400
+_DIR_FD_SUPPORTED = (
+    os.name != "nt"
+    and hasattr(os, "O_DIRECTORY")
+    and hasattr(os, "O_NOFOLLOW")
+    and os.open in os.supports_dir_fd
+    and (os.replace in os.supports_dir_fd or os.rename in os.supports_dir_fd)
+    and os.unlink in os.supports_dir_fd
+)
 _POSSESSIVE = sys.version_info >= (3, 11)
 _URL_SCHEME = r"[A-Za-z][A-Za-z0-9+.-]*+" if _POSSESSIVE else r"[A-Za-z][A-Za-z0-9+.-]*"
 _URL_SCHEME_RE = re.compile(rf"(?<![A-Za-z0-9+.-]){_URL_SCHEME}://")
@@ -135,6 +144,41 @@ def session_marker(session_id, bucket="prompt-sessions"):
         return None
     key = hashlib.sha256(session_id.encode("utf-8", errors="surrogatepass")).hexdigest()
     return Path(data) / bucket / key
+
+
+def open_prompt_sessions_dir(*, create=False):
+    """Open prompt-sessions/ with O_RDONLY | O_DIRECTORY | O_NOFOLLOW; create 0o700 if missing."""
+    data = os.environ.get(DATA_VAR)
+    if not data:
+        return None
+    bucket = Path(data) / "prompt-sessions"
+    if create:
+        bucket.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return os.open(bucket, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+
+
+def _open_prompt_session_read(path):
+    """Open an existing regular file in prompt-sessions/ without following symlinks."""
+    if _DIR_FD_SUPPORTED:
+        dir_fd = open_prompt_sessions_dir(create=False)
+        if dir_fd is None:
+            return None
+        try:
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+        finally:
+            os.close(dir_fd)
+    else:
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(path, flags)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            os.close(fd)
+            return None
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd, info
 
 
 def record_session_mode(marker, mode):
@@ -371,9 +415,28 @@ def mark_first_prompt(session_id, prompt):
     prompt = prompt.lstrip() if isinstance(prompt, str) else ""
     lines = prompt.rstrip().splitlines()
     try:
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        # Exclusive creation keeps any later prompt from changing the recorded role.
-        with marker.open("x", encoding="ascii") as stream:
+        if _DIR_FD_SUPPORTED:
+            dir_fd = open_prompt_sessions_dir(create=True)
+            if dir_fd is None:
+                return
+            try:
+                # Exclusive creation keeps any later prompt from changing the recorded role.
+                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+                fd = os.open(marker.name, flags, 0o600, dir_fd=dir_fd)
+            finally:
+                os.close(dir_fd)
+            try:
+                if hasattr(os, "fchmod"):
+                    os.fchmod(fd, 0o600)
+                stream = os.fdopen(fd, "w", encoding="ascii")
+            except BaseException:
+                os.close(fd)
+                raise
+        else:
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            # Exclusive creation keeps any later prompt from changing the recorded role.
+            stream = marker.open("x", encoding="ascii")
+        with stream:
             # Claude Code and T3 Code can wrap a brief in their own text, so the marker may be on any line.
             # any() stops at the first valid token, so one prompt never consumes two.
             token_valid = any(consume_worker_token(line.strip()) for line in lines)
@@ -387,8 +450,22 @@ def mark_first_prompt(session_id, prompt):
 
 def is_worker_session(session_id):
     marker = session_marker(session_id)
+    if marker is None:
+        return False
     try:
-        return marker is not None and marker.read_bytes() == b"worker"
+        if not _DIR_FD_SUPPORTED:
+            return marker.read_bytes() == b"worker"
+        opened = _open_prompt_session_read(marker)
+        if opened is None:
+            return False
+        fd, _info = opened
+        try:
+            stream = os.fdopen(fd, "rb")
+        except BaseException:
+            os.close(fd)
+            raise
+        with stream:
+            return stream.read(7) == b"worker"
     except (OSError, ValueError):
         return False
 
@@ -397,7 +474,8 @@ def prompt_history_path(session_id):
     data = os.environ.get(DATA_VAR)
     if not data or not isinstance(session_id, str) or not session_id:
         return None
-    key = hashlib.sha256(("prompt-history:" + session_id).encode("utf-8", errors="surrogatepass")).hexdigest()
+    # Non-UTF-8 0xff prefix prevents any valid UTF-8 session_id from colliding with a worker marker key.
+    key = hashlib.sha256(b"\xff" + session_id.encode("utf-8", errors="surrogatepass")).hexdigest()
     return Path(data) / "prompt-sessions" / key
 
 
@@ -628,11 +706,21 @@ def read_prompt_history(session_id):
     if path is None:
         return []
     try:
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(path, flags)
-        with os.fdopen(fd, "r", encoding="utf-8") as stream:
+        opened = _open_prompt_session_read(path)
+        if opened is None:
+            return []
+        fd, info = opened
+        try:
+            if time.time() - info.st_mtime > PROMPT_HISTORY_MAX_AGE_SECONDS:
+                os.close(fd)
+                return []
+            stream = os.fdopen(fd, "r", encoding="utf-8")
+        except BaseException:
+            os.close(fd)
+            raise
+        with stream:
             loaded = json.load(stream)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return []
     if not isinstance(loaded, list):
         return []
@@ -653,20 +741,50 @@ def write_prompt_history(session_id, entries):
         entry = _sanitize_history_entry(item)
         if entry is not None:
             sanitized.append(entry)
+    payload = sanitized[-PROMPT_HISTORY_LIMIT:]
+    dir_fd = None
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(path, flags, 0o600)
+        tmp_name = secrets.token_hex(32)
+        if _DIR_FD_SUPPORTED:
+            dir_fd = open_prompt_sessions_dir(create=True)
+            if dir_fd is None:
+                return
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+            fd = os.open(tmp_name, flags, 0o600, dir_fd=dir_fd)
+            tmp_target = tmp_name
+            dst_target = path.name
+            replace_kwargs = {"src_dir_fd": dir_fd, "dst_dir_fd": dir_fd}
+            unlink_kwargs = {"dir_fd": dir_fd}
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+            tmp_target = path.parent / tmp_name
+            dst_target = path
+            fd = os.open(tmp_target, flags, 0o600)
+            replace_kwargs = {}
+            unlink_kwargs = {}
         try:
-            if os.name != "nt" and hasattr(os, "fchmod"):
-                os.fchmod(fd, 0o600)
-        except Exception:
-            os.close(fd)
+            try:
+                if os.name != "nt" and hasattr(os, "fchmod"):
+                    os.fchmod(fd, 0o600)
+                stream = os.fdopen(fd, "w", encoding="utf-8")
+            except BaseException:
+                os.close(fd)
+                raise
+            with stream:
+                json.dump(payload, stream, ensure_ascii=False)
+            os.replace(tmp_target, dst_target, **replace_kwargs)
+        except BaseException:
+            try:
+                os.unlink(tmp_target, **unlink_kwargs)
+            except OSError:
+                pass
             raise
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(sanitized[-PROMPT_HISTORY_LIMIT:], stream, ensure_ascii=False)
-    except (OSError, ValueError):
+    except (OSError, ValueError, TypeError):
         pass
+    finally:
+        if dir_fd is not None:
+            os.close(dir_fd)
 
 
 def record_prompt_history(session_id, prompt):

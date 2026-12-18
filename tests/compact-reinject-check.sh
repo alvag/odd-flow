@@ -21,6 +21,7 @@ import subprocess
 import sys
 import time
 import unittest
+import unittest.mock
 
 root, scratch = map(Path, sys.argv[1:])
 sys.argv[1:] = []
@@ -103,7 +104,8 @@ class CompactReinjectCheck(unittest.TestCase):
         return repo
 
     def history_file(self, session_id, data_dir=None):
-        return (data_dir or self.data) / "prompt-sessions" / key_for("prompt-history:" + session_id)
+        key = hashlib.sha256(b"\xff" + session_id.encode("utf-8", errors="surrogatepass")).hexdigest()
+        return (data_dir or self.data) / "prompt-sessions" / key
 
     def test_storage_key_permissions_and_bounds(self):
         sid = "sess-storage"
@@ -930,6 +932,218 @@ class CompactReinjectCheck(unittest.TestCase):
         self.assertIn("odd-flow: feature status unavailable", closed_ctx)
         self.assertNotIn("hunter2hunter2", closed_ctx)
         self.assertNotIn("odd-flow active feature status", closed_ctx)
+
+    def test_history_key_isolation_and_no_old_key_fallback(self):
+        ns = runpy.run_path(str(root / "scripts/prompt-submit.py"))
+        repo = self.make_repo("key-repo", with_task=True)
+        sid = "sess-key-iso"
+        with unittest.mock.patch.dict(os.environ, {"CLAUDE_PLUGIN_DATA": str(self.data)}):
+            hpath = ns["prompt_history_path"](sid)
+            self.assertIsNotNone(hpath)
+            self.assertNotEqual(hpath.name, key_for("prompt-history:" + sid))
+            self.assertNotEqual(hpath.name, key_for(sid))
+            for crafted in ("prompt-history:" + sid, "\xff" + sid, "\udcff" + sid):
+                self.assertNotEqual(hpath, ns["session_marker"](crafted))
+
+            old_file = self.data / "prompt-sessions" / key_for("prompt-history:" + sid)
+            old_file.parent.mkdir(parents=True, exist_ok=True)
+            old_file.write_text(json.dumps(["Legacy old-key request"]), encoding="utf-8")
+            self.assertEqual(ns["read_prompt_history"](sid), [])
+        ctx = self.session_start({"session_id": sid, "source": "compact", "cwd": str(repo)}, data_dir=self.data)
+        self.assertNotIn("Legacy old-key request", ctx)
+
+    def test_symlinked_prompt_sessions_and_symlinked_files(self):
+        if os.name == "nt":
+            self.skipTest("O_NOFOLLOW/O_DIRECTORY bucket guard is POSIX-specific")
+        ns = runpy.run_path(str(root / "scripts/prompt-submit.py"))
+        repo = self.make_repo("sym-repo", with_task=True)
+        sid = "sess-sym"
+        outside = self.case / "outside-bucket"
+        outside.mkdir(parents=True)
+        self.data.mkdir(parents=True, exist_ok=True)
+        (self.data / "prompt-sessions").symlink_to(outside, target_is_directory=True)
+
+        # Empty outside dir remains empty after UserPromptSubmit + compact SessionStart.
+        for runtime in ("claude", "codex"):
+            res = self.prompt_submit(
+                {"session_id": sid, "prompt": "Request that must never escape to outside dir"},
+                runtime=runtime, data_dir=self.data,
+            )
+            if runtime == "codex":
+                parsed = json.loads(res.stdout.decode("utf-8"))
+                self.assertIn("hookSpecificOutput", parsed)
+            ctx = self.session_start(
+                {"session_id": sid, "source": "compact", "cwd": str(repo)},
+                runtime=runtime, data_dir=self.data,
+            )
+            self.assertNotIn("Recent user requests", ctx)
+            self.assertNotIn("Request that must never escape", ctx)
+        self.assertEqual(list(outside.iterdir()), [])
+
+        # Worker prompt with a valid one-time token does not create a marker or consume the token via symlinked bucket.
+        token = "a" * 32
+        state_dir = self.case / "state"
+        tokens_dir = state_dir / "worker-tokens"
+        tokens_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        tok_file = tokens_dir / key_for(token)
+        with os.fdopen(os.open(tok_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="ascii") as fh:
+            json.dump({"role": "write", "issuedAt": time.time_ns() // 1_000_000}, fh)
+        self.prompt_submit(
+            {"session_id": sid, "prompt": f"# Role: write\nodd-flow-worker: write {token}"},
+            data_dir=self.data,
+        )
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertTrue(tok_file.exists())
+
+        # Pre-existing history and worker marker in outside dir are not read through symlinked bucket.
+        out_hist = outside / self.history_file(sid).name
+        out_hist.write_text(json.dumps(["Outside secret prompt"]), encoding="utf-8")
+        out_marker = outside / key_for(sid)
+        out_marker.write_text("worker", encoding="ascii")
+        with unittest.mock.patch.dict(os.environ, {"CLAUDE_PLUGIN_DATA": str(self.data)}):
+            self.assertFalse(ns["is_worker_session"](sid))
+            self.assertEqual(ns["read_prompt_history"](sid), [])
+        ctx = self.session_start({"session_id": sid, "source": "compact", "cwd": str(repo)}, data_dir=self.data)
+        self.assertNotEqual(ctx, WORKER_REMINDER)
+        self.assertNotIn("Outside secret prompt", ctx)
+
+        # Normal prompt-sessions/ directory rejects symlinked history and marker files inside it.
+        (self.data / "prompt-sessions").unlink()
+        bucket = self.data / "prompt-sessions"
+        bucket.mkdir(mode=0o700)
+        sym_sid = "sess-sym-file"
+        self.history_file(sym_sid).symlink_to(out_hist)
+        (bucket / key_for(sym_sid)).symlink_to(out_marker)
+        with unittest.mock.patch.dict(os.environ, {"CLAUDE_PLUGIN_DATA": str(self.data)}):
+            self.assertFalse(ns["is_worker_session"](sym_sid))
+            self.assertEqual(ns["read_prompt_history"](sym_sid), [])
+            ns["mark_first_prompt"](sym_sid, "Normal parent prompt")
+        self.assertEqual(out_marker.read_text(encoding="ascii"), "worker")
+        ctx = self.session_start({"session_id": sym_sid, "source": "compact", "cwd": str(repo)}, data_dir=self.data)
+        self.assertNotIn("Outside secret prompt", ctx)
+        self.assertNotEqual(ctx, WORKER_REMINDER)
+
+    def test_atomic_write_temp_name_failure_cleanup_and_bucket_modes(self):
+        ns = runpy.run_path(str(root / "scripts/prompt-submit.py"))
+        repo = self.make_repo("atomic-repo", with_task=True)
+        sid = "sess-atomic"
+
+        # Fresh bucket is created 0700 and only 64-hex 0600 files exist after round-trip.
+        self.prompt_submit({"session_id": sid, "prompt": "Initial saved request for atomic test"}, data_dir=self.data)
+        bucket = self.data / "prompt-sessions"
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(bucket.stat().st_mode), 0o700)
+        entries = list(bucket.iterdir())
+        self.assertEqual(len(entries), 2)
+        for entry in entries:
+            self.assertRegex(entry.name, r"^[0-9a-f]{64}$")
+            if os.name != "nt":
+                self.assertEqual(stat.S_IMODE(entry.stat().st_mode), 0o600)
+        ctx = self.session_start({"session_id": sid, "source": "compact", "cwd": str(repo)}, data_dir=self.data)
+        self.assertIn("Initial saved request for atomic test", ctx)
+
+        # Existing bucket preserves its mode (0755).
+        if os.name != "nt":
+            existing_data = self.case / "existing-mode-data"
+            existing_bucket = existing_data / "prompt-sessions"
+            existing_bucket.mkdir(mode=0o755, parents=True)
+            existing_bucket.chmod(0o755)
+            self.prompt_submit({"session_id": sid, "prompt": "Keep existing bucket mode intact"}, data_dir=existing_data)
+            self.assertEqual(stat.S_IMODE(existing_bucket.stat().st_mode), 0o755)
+
+        # Temp filename is 64 lowercase hex and os.replace failure or serialization error leaves previous history intact.
+        hfile = self.history_file(sid)
+        opened_names = []
+        real_open = os.open
+
+        def spy_open(path, flags, *args, **kwargs):
+            name = os.path.basename(os.fspath(path))
+            if (flags & os.O_CREAT) and (flags & os.O_EXCL):
+                opened_names.append(name)
+            return real_open(path, flags, *args, **kwargs)
+
+        with unittest.mock.patch.dict(os.environ, {"CLAUDE_PLUGIN_DATA": str(self.data)}), \
+                unittest.mock.patch.object(os, "open", side_effect=spy_open):
+            ns["write_prompt_history"](sid, ["Stable previous entry"])
+        self.assertEqual(len(opened_names), 1)
+        self.assertRegex(opened_names[0], r"^[0-9a-f]{64}$")
+        self.assertNotEqual(opened_names[0], hfile.name)
+        self.assertEqual(json.loads(hfile.read_text(encoding="utf-8")), ["Stable previous entry"])
+
+        with unittest.mock.patch.dict(os.environ, {"CLAUDE_PLUGIN_DATA": str(self.data)}), \
+                unittest.mock.patch.object(os, "replace", side_effect=OSError("disk full")):
+            ns["write_prompt_history"](sid, ["Should fail replace"])
+        self.assertEqual(json.loads(hfile.read_text(encoding="utf-8")), ["Stable previous entry"])
+        self.assertEqual({p.name for p in bucket.iterdir()}, {hfile.name, key_for(sid)})
+
+        with unittest.mock.patch.dict(os.environ, {"CLAUDE_PLUGIN_DATA": str(self.data)}), \
+                unittest.mock.patch.dict(ns["write_prompt_history"].__globals__, {"_sanitize_history_entry": lambda x: x}):
+            ns["write_prompt_history"](sid, [object()])
+        self.assertEqual(json.loads(hfile.read_text(encoding="utf-8")), ["Stable previous entry"])
+        self.assertEqual({p.name for p in bucket.iterdir()}, {hfile.name, key_for(sid)})
+
+    def test_deeply_nested_history_json_and_stale_history_cutoff(self):
+        ns = runpy.run_path(str(root / "scripts/prompt-submit.py"))
+        repo = self.make_repo("stale-repo", with_task=True)
+        sid = "sess-nested-stale"
+        hfile = self.history_file(sid)
+        hfile.parent.mkdir(parents=True, exist_ok=True)
+
+        # Deeply nested JSON returns [] and still allows mode_change_notice to run in main().
+        hfile.write_text("[" * 100_000, encoding="utf-8")
+        with unittest.mock.patch.dict(os.environ, {"CLAUDE_PLUGIN_DATA": str(self.data)}):
+            self.assertEqual(ns["read_prompt_history"](sid), [])
+            with unittest.mock.patch.object(json, "load", side_effect=RecursionError("too deep")):
+                self.assertEqual(ns["read_prompt_history"](sid), [])
+
+        mode_marker = self.data / "session-modes" / key_for(sid)
+        mode_marker.parent.mkdir(parents=True, exist_ok=True)
+        mode_marker.write_text("organic", encoding="ascii")
+        res = self.prompt_submit(
+            {"session_id": sid, "prompt": "Follow-up prompt after deeply nested JSON"},
+            data_dir=self.data,
+            extra_env={"ODD_ORCHESTRATOR_MODE": "full-delegation"},
+        )
+        parsed = json.loads(res.stdout.decode("utf-8"))
+        self.assertIn("odd-flow mode changed to full-delegation", parsed["hookSpecificOutput"]["additionalContext"])
+        self.assertEqual(json.loads(hfile.read_text(encoding="utf-8")), ["Follow-up prompt after deeply nested JSON"])
+
+        # History older than 30 days is ignored on compact and not revived on the next prompt write.
+        max_age = ns["PROMPT_HISTORY_MAX_AGE_SECONDS"]
+        self.assertEqual(max_age, 30 * 86400)
+        hfile.write_text(json.dumps(["Recent request from 29 days ago"]), encoding="utf-8")
+        recent_mtime = time.time() - (29 * 86400)
+        os.utime(hfile, (recent_mtime, recent_mtime))
+        with unittest.mock.patch.dict(os.environ, {"CLAUDE_PLUGIN_DATA": str(self.data)}):
+            self.assertEqual(ns["read_prompt_history"](sid), ["Recent request from 29 days ago"])
+
+        hfile.write_text(json.dumps(["Stale request from 31 days ago"]), encoding="utf-8")
+        stale_mtime = time.time() - (31 * 86400)
+        os.utime(hfile, (stale_mtime, stale_mtime))
+        with unittest.mock.patch.dict(os.environ, {"CLAUDE_PLUGIN_DATA": str(self.data)}):
+            self.assertEqual(ns["read_prompt_history"](sid), [])
+        ctx = self.session_start({"session_id": sid, "source": "compact", "cwd": str(repo)}, data_dir=self.data)
+        self.assertNotIn("Stale request from 31 days ago", ctx)
+
+        self.prompt_submit({"session_id": sid, "prompt": "Fresh request after stale cutoff"}, data_dir=self.data)
+        self.assertEqual(json.loads(hfile.read_text(encoding="utf-8")), ["Fresh request after stale cutoff"])
+        ctx = self.session_start({"session_id": sid, "source": "compact", "cwd": str(repo)}, data_dir=self.data)
+        self.assertNotIn("Stale request from 31 days ago", ctx)
+        self.assertIn("Fresh request after stale cutoff", ctx)
+
+        # Fallback path without dir_fd keeps working cleanly.
+        script = root / "scripts/prompt-submit.py"
+        source = script.read_text(encoding="utf-8")
+        needle = "_DIR_FD_SUPPORTED = ("
+        self.assertIn(needle, source)
+        fallback_ns = {"__file__": str(script), "__name__": "prompt_submit_no_dirfd"}
+        exec(compile(source + "\n_DIR_FD_SUPPORTED = False\n", str(script), "exec"), fallback_ns)
+        fb_data = self.case / "fallback-data"
+        with unittest.mock.patch.dict(os.environ, {"CLAUDE_PLUGIN_DATA": str(fb_data)}):
+            fallback_ns["mark_first_prompt"]("fb-sid", "Normal parent request in fallback mode")
+            self.assertFalse(fallback_ns["is_worker_session"]("fb-sid"))
+            fallback_ns["record_prompt_history"]("fb-sid", "Fallback prompt saved cleanly")
+            self.assertEqual(fallback_ns["read_prompt_history"]("fb-sid"), ["Fallback prompt saved cleanly"])
 
 
 unittest.main(verbosity=2)
