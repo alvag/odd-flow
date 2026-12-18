@@ -62,8 +62,10 @@ def claude(session_id):
         if record.get("type") != "assistant" or record.get("isSidechain"):
             continue
         message = record.get("message") or {}
-        # Error and interrupt replies carry model "<synthetic>", which says nothing about the window.
-        if isinstance(message.get("model"), str) and message["model"] != "<synthetic>":
+        # Error and interrupt replies carry model "<synthetic>" and zero usage: they say nothing about the context.
+        if message.get("model") == "<synthetic>":
+            continue
+        if isinstance(message.get("model"), str):
             model = message["model"]
         usage = message.get("usage")
         if isinstance(usage, dict):

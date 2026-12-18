@@ -52,6 +52,16 @@ expect "claude: sidechain model and peak do not change the window" '"tokens": 10
 { turn false 'claude-opus-5-5[1m]' 10 50000; turn false '<synthetic>' 0 0; } >"$T/claude/projects/-repo/sess-syn.jsonl"
 out=$(run CLAUDE_CONFIG_DIR="$T/claude" CLAUDE_CODE_SESSION_ID=sess-syn); ec=$?
 expect "claude: a synthetic reply does not hide the [1m] model" '"window": 1000000' "$out" 0 $ec
+expect "claude: a synthetic reply keeps the real token count" '"tokens": 50010,' "$out" 0 $ec
+
+{ turn false claude-opus-5-5 60 160000; turn false '<synthetic>' 0 0; } >"$T/claude/projects/-repo/sess-syn-over.jsonl"
+out=$(run CLAUDE_CONFIG_DIR="$T/claude" CLAUDE_CODE_SESSION_ID=sess-syn-over); ec=$?
+expect "claude: a synthetic zero reply keeps the real trigger" '"tokens": 160060, "window": 200000, "threshold": 30000, "holds": true' "$out" 0 $ec
+
+turn false '<synthetic>' 0 0 >"$T/claude/projects/-repo/sess-syn-only.jsonl"
+out=$(run CLAUDE_CONFIG_DIR="$T/claude" CLAUDE_CODE_SESSION_ID=sess-syn-only); ec=$?
+expect "claude: synthetic-only usage stays unknown" '"tokens": null, "window": null, "threshold": 150000, "holds": null' "$out" 0 $ec
+expect "claude: synthetic-only usage says why" '"reason": "transcript has no usage yet"' "$out" 0 $ec
 
 printf '{"type":"user","message":{"content":"hi"}}\n{"type":"assistant","message":{"model":"claude-opus-5-5[1m]"}}\n' \
   >"$T/claude/projects/-repo/sess-nousage.jsonl"
