@@ -159,7 +159,7 @@ ARGS="resolve review-risk --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_PROFI
 expect "lens falls back to review" '"entry_role": "review"' "$out" 0 $ec
 
 ARGS="resolve review-second --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_PROFILE=claude-codex); ec=$?
-expect "second reviewer falls back to review" '"entry_role": "review", "agent": "codex", "model": "gpt-6.2-astra", "effort": "high"' "$out" 0 $ec
+expect "second reviewer falls back to review" '"entry_role": "review", "agent": "codex", "model": "gpt-6.3-astra", "effort": "high"' "$out" 0 $ec
 
 ARGS="resolve review-unknown --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_PROFILE=claude-codex); ec=$?
 expect "unknown review role does not fall back" "unknown role 'review-unknown'" "$out" 2 $ec

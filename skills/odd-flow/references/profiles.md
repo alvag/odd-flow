@@ -13,7 +13,7 @@ Template: `assets/profiles.example.json`. The user may edit the file by hand; th
     "A": {
       "write":  { "agent": "claude", "model": "claude-sonnet-5-5", "effort": "medium" },
       "verify": { "agent": "codex",  "model": "gpt-6.2-sol",       "effort": "high",
-                  "fallback": { "model": "gpt-6.2-astra", "effort": "high" } }
+                  "fallback": { "model": "gpt-6.3-astra", "effort": "high" } }
     }
   },
   "workflow": {
