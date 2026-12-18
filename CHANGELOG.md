@@ -26,6 +26,7 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Changed
 
+- `skills/odd-flow/assets/profiles.example.json` (`claude-codex` `review` and `advise`) and the format example in `skills/odd-flow/references/profiles.md` now use the Codex model `gpt-6.3-astra` instead of `gpt-6.2-astra`; `gpt-6.2-sol` stays the `verify` model and the `advise` fallback (#355).
 - `skills/odd-flow/assets/roles/review.md` now has reviewers apply a root `REVIEW.md` read only from `<base>` (a missing file is ignored, and it never overrides the role rules), skip lockfiles and generated files unless the change targets generator or tooling behavior or they carry a security or contract issue, and report at most 5 `SUGGESTION` findings; `skills/odd-flow/references/review.md` notes the base-only read and `tests/role-prompts-check.sh` pins these rules (#353).
 - `skills/odd-flow/scripts/spec.py build --role write` and `pane.py open --spec-file` reject invalid writer surfaces before minting worker tokens, writing specs, or opening panes (#328).
 - `scripts/pre-tool-use.py` checks every literal `--spec-file` on launch segments of multi-line, chained, and backgrounded commands while skipping directory-changing commands, heredocs, and substitutions (#328).
