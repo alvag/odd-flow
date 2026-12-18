@@ -662,6 +662,118 @@ class CompactReinjectCheck(unittest.TestCase):
                 for line in body:
                     self.assertNotIn(line, ctx)
 
+    def extract_status_body(self, ctx):
+        marker = "### odd-flow active feature status\n\n"
+        self.assertIn(marker, ctx)
+        rest = ctx.split(marker, 1)[1]
+        fence_line, after_fence = rest.split("\n", 1)
+        self.assertTrue(fence_line.startswith("```"))
+        body, _ = after_fence.split("\n" + fence_line, 1)
+        return body
+
+    def test_status_redaction_bounds_and_fail_closed(self):
+        ns = runpy.run_path(str(root / "scripts/session-start.py"))
+        max_lines = ns["STATUS_MAX_LINES"]
+        max_line_chars = ns["STATUS_MAX_LINE_CHARS"]
+        max_total_chars = ns["STATUS_MAX_TOTAL_CHARS"]
+        self.assertGreater(max_line_chars, 0)
+        self.assertGreater(max_total_chars, max_line_chars)
+
+        # 1. Real status.py output redacts secrets (including at line-cap boundary) and caps over-long lines.
+        repo = self.make_repo("sec-repo", with_task=False)
+        tasks = repo / "odd" / "tasks"
+        tasks.mkdir(parents=True, exist_ok=True)
+        ghp_title = "ghp_" + "FakeStatusTitle987654"
+        ghp_tail = "ghp_" + "FakeBoundaryTail987654"
+        long_work = ("word " * 40) + ghp_tail + (" end" * 20)
+        (tasks / "demo.md").write_text(
+            f"# Demo {ghp_title}\n\nBranch: `feat/demo`\nCandidates: none\n\n"
+            "## Tasks\n\n| ID | Work | Status | Route |\n|---|---|---|---|\n"
+            "| T1 | Configure password=hunter2hunter2 safely | pending | orca:write |\n"
+            f"| T2 | {long_work} | pending | orca:write |\n",
+            encoding="utf-8",
+        )
+        ctx = self.session_start(
+            {"session_id": "status-sec", "source": "compact", "cwd": str(repo)},
+            data_dir=self.data,
+        )
+        for secret in (ghp_title, "hunter2hunter2", ghp_tail, "ghp_FakeBoundary"):
+            self.assertNotIn(secret, ctx)
+        self.assertIn("<redacted: GitHub token>", ctx)
+        self.assertIn("password=<redacted: password>", ctx)
+        body = self.extract_status_body(ctx)
+        lines = body.splitlines()
+        self.assertLessEqual(len(lines), max_lines)
+        self.assertLessEqual(len(body), max_total_chars)
+        for line in lines:
+            self.assertLessEqual(len(line), max_line_chars)
+        self.assertTrue(any(line.endswith("…") for line in lines))
+
+        # Protected: non-compact sources and Antigravity still receive no status section.
+        startup_ctx = self.session_start(
+            {"session_id": "status-sec", "source": "startup", "cwd": str(repo)},
+            data_dir=self.data,
+        )
+        self.assertNotIn("odd-flow active feature status", startup_ctx)
+        agy_ctx = self.session_start(
+            {"conversationId": "status-agy", "source": "compact", "cwd": str(repo)},
+            runtime="antigravity", data_dir=self.data,
+        )
+        self.assertNotIn("odd-flow active feature status", agy_ctx)
+
+        # 2. Non-Git directory without odd/tasks/*.md injects no status section.
+        nongit_empty = self.case / "nongit-empty"
+        nongit_empty.mkdir(parents=True, exist_ok=True)
+        empty_ctx = self.session_start(
+            {"session_id": "status-empty", "source": "compact", "cwd": str(nongit_empty)},
+            data_dir=self.data,
+        )
+        self.assertNotIn("feature status", empty_ctx.lower())
+        self.assertNotIn("unavailable", empty_ctx.lower())
+
+        # 3. Total-character cap keeps whole lines and drops excess with "... (<n> lines dropped)".
+        stub_root = self.case / "plugin-status-bounds"
+        shutil.copytree(root / "skills", stub_root / "skills")
+        shutil.copytree(root / "scripts", stub_root / "scripts")
+        status_py = stub_root / "skills" / "odd-flow" / "scripts" / "status.py"
+        status_py.write_text(
+            "for i in range(1, 51):\n"
+            f"    print(f'row {{i:02d}} ' + ('x' * {max_line_chars - 10}))\n",
+            encoding="utf-8",
+        )
+        total_ctx = self.session_start(
+            {"session_id": "status-total", "source": "compact", "cwd": str(repo)},
+            data_dir=self.data, plugin_root=stub_root,
+        )
+        total_body = self.extract_status_body(total_ctx)
+        self.assertLessEqual(len(total_body), max_total_chars)
+        total_lines = total_body.splitlines()
+        self.assertLessEqual(len(total_lines), max_lines)
+        self.assertIn("row 01 ", total_body)
+        self.assertNotIn("row 50 ", total_body)
+        kept_rows = len(total_lines) - 1
+        self.assertEqual(total_lines[-1], f"... ({50 - kept_rows} lines dropped)")
+
+        # 4. Fail-closed when prompt_helpers is unavailable or redact_secrets raises.
+        def failing_redact(_text):
+            raise RuntimeError("boom")
+
+        for bad_helpers in (None, {"redact_secrets": failing_redact}):
+            failed_note = ns["status_section"](bad_helpers, {"cwd": str(repo)})
+            self.assertTrue(failed_note.startswith("odd-flow: feature status unavailable"))
+            self.assertNotIn(ghp_title, failed_note)
+            self.assertNotIn("hunter2hunter2", failed_note)
+
+        (stub_root / "scripts" / "prompt-submit.py").write_text("raise RuntimeError('broken')\n", encoding="utf-8")
+        status_py.write_text("print('sensitive password=hunter2hunter2')\n", encoding="utf-8")
+        closed_ctx = self.session_start(
+            {"session_id": "status-closed", "source": "compact", "cwd": str(repo)},
+            data_dir=self.data, plugin_root=stub_root,
+        )
+        self.assertIn("odd-flow: feature status unavailable", closed_ctx)
+        self.assertNotIn("hunter2hunter2", closed_ctx)
+        self.assertNotIn("odd-flow active feature status", closed_ctx)
+
 
 unittest.main(verbosity=2)
 PY

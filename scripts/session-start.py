@@ -40,6 +40,8 @@ PROFILE_SCRIPT = os.path.join(SKILL_DIR, "scripts", "profile.py")
 STATUS_SCRIPT = os.path.join(SKILL_DIR, "scripts", "status.py")
 STATUS_TIMEOUT_SECONDS = 3.0
 STATUS_MAX_LINES = 60
+STATUS_MAX_LINE_CHARS = 240
+STATUS_MAX_TOTAL_CHARS = 6000
 SECONDS_PER_DAY = 86400
 CLEANUP_BUDGET_SECONDS = 1
 BUDGET_STAMP = b"budget:"
@@ -429,15 +431,44 @@ def _resolve_status_root(payload, deadline):
     return Path(base)
 
 
-def status_section(payload):
+def _is_no_features_report(lines):
+    return (
+        len(lines) == 3
+        and lines[0].startswith("Root: ")
+        and lines[1].startswith("Git: ")
+        and lines[2] == "No feature documents found in odd/tasks/."
+    )
+
+
+def _bound_status_lines(text):
+    lines = [
+        line if len(line) <= STATUS_MAX_LINE_CHARS else line[: STATUS_MAX_LINE_CHARS - 1] + "…"
+        for line in text.splitlines()
+    ]
+    total = len(lines)
+    if (
+        total <= STATUS_MAX_LINES
+        and sum(len(line) for line in lines) + max(0, total - 1) <= STATUS_MAX_TOTAL_CHARS
+    ):
+        return "\n".join(lines)
+    kept = lines[: max(0, STATUS_MAX_LINES - 1)]
+    kept_chars = sum(len(line) for line in kept)
+    while kept:
+        dropped = total - len(kept)
+        marker = f"... ({dropped} lines dropped)"
+        if kept_chars + len(kept) + len(marker) <= STATUS_MAX_TOTAL_CHARS:
+            break
+        kept_chars -= len(kept.pop())
+    dropped = total - len(kept)
+    return "\n".join(kept + [f"... ({dropped} lines dropped)"])
+
+
+def status_section(helpers, payload):
     deadline = time.monotonic() + STATUS_TIMEOUT_SECONDS
     try:
         root = _resolve_status_root(payload, deadline)
     except subprocess.TimeoutExpired:
         return "odd-flow: feature status unavailable (timeout)."
-    tasks_dir = root / "odd" / "tasks"
-    if not tasks_dir.is_dir() or not any(tasks_dir.glob("*.md")):
-        return None
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         return "odd-flow: feature status unavailable (timeout)."
@@ -456,11 +487,21 @@ def status_section(payload):
     text = stdout.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n").strip()
     if not text:
         return "odd-flow: feature status unavailable (no output)."
-    lines = text.splitlines()
-    if len(lines) > STATUS_MAX_LINES:
-        dropped = len(lines) - (STATUS_MAX_LINES - 1)
-        lines = lines[: STATUS_MAX_LINES - 1] + [f"... ({dropped} lines dropped)"]
-    body = "\n".join(lines)
+    if _is_no_features_report(text.splitlines()):
+        return None
+    redact = helpers.get("redact_secrets") if isinstance(helpers, dict) else None
+    if not callable(redact):
+        return "odd-flow: feature status unavailable (redaction unavailable)."
+    try:
+        redacted = redact(text)
+    except Exception:
+        return "odd-flow: feature status unavailable (redaction failed)."
+    if not isinstance(redacted, str):
+        return "odd-flow: feature status unavailable (redaction failed)."
+    redacted = redacted.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not redacted:
+        return "odd-flow: feature status unavailable (no output)."
+    body = _bound_status_lines(redacted)
     fence = backtick_fence(body)
     return f"### odd-flow active feature status\n\n{fence}\n{body}\n{fence}"
 
@@ -508,7 +549,7 @@ def main():
         )
         if not ANTIGRAVITY and source == "compact":
             try:
-                status = status_section(payload)
+                status = status_section(helpers, payload)
             except Exception:
                 status = None
             if status:
