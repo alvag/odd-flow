@@ -136,6 +136,8 @@ HEX_RE = re.compile(r"[0-9a-fA-F]+")
 _ALREADY_REDACTED_RE = re.compile(r"<redacted(?:: [^>\r\n]+(?:>|…)|…)")
 _PURE_DIGITS_RE = re.compile(r"[0-9]+")
 _AUTH_SCHEME_RE = re.compile(r"(?i)(?:Bearer|Basic|Token|Digest|Bot|OAuth)")
+_COUNT_LIMIT_SUFFIXES = ("_count", "_limit", "_size", "_len", "_length", "_ttl")
+_CAMEL_COUNT_LIMIT_RE = re.compile(r"(?<=[a-z])(?:Count|Limit|Size|Len|Length|Ttl)$")
 
 
 def session_marker(session_id, bucket="prompt-sessions"):
@@ -523,6 +525,14 @@ def _redact_cli_flag(match):
     return f"{prefix}{open_quote}<redacted: {label}>{close_quote}"
 
 
+def _is_count_or_limit_key(prefix, keyword):
+    key = prefix.rstrip(" \t:=").strip("\"'")
+    lowered = key.lower().replace("-", "_").replace(".", "_")
+    if lowered.endswith(_COUNT_LIMIT_SUFFIXES) or _CAMEL_COUNT_LIMIT_RE.search(key):
+        return True
+    return lowered.endswith(keyword.lower().replace("-", "_") + "s")
+
+
 def _redact_key_value(match):
     prefix = match.group("prefix")
     keyword = match.group("kw") or match.group("kw_exact")
@@ -530,7 +540,12 @@ def _redact_key_value(match):
     value, open_quote, close_quote = _extract_value_and_quotes(match)
     if _ALREADY_REDACTED_RE.fullmatch(value):
         return match.group(0)
-    if label != "password" and _PURE_DIGITS_RE.fullmatch(value):
+    if (
+        open_quote == ""
+        and label != "password"
+        and _PURE_DIGITS_RE.fullmatch(value)
+        and _is_count_or_limit_key(prefix, keyword)
+    ):
         return match.group(0)
     if open_quote == "" and keyword.lower() == "authorization":
         if _AUTH_SCHEME_RE.fullmatch(value) and match.string[match.end():].lstrip(" \t").startswith("<redacted"):

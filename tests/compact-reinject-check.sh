@@ -522,7 +522,8 @@ class CompactReinjectCheck(unittest.TestCase):
             '--api-key="untermFlag1 rest of line\nkeep after flag',
             f"Pasted odd-flow-worker: write {worker_hex} and ODD-FLOW-WORKER: Verify {worker_hex_upper_role} here",
             "The Authorization: header must be set and Authorization: Token tokAuth1 and Authorization: Digest digAuth2 and Authorization: Bot botAuth3 and Authorization: credVal99",
-            "Keep max_tokens=4096 and token_limit: 8192 but hide password=1234",
+            "Keep max_tokens=4096 and num_tokens=12 and token_limit=100 and token_limit: 8192 but hide password=1234",
+            'Digit creds secret="123456" client_secret=12345678901234567890123456 api_key=1234567890123456 otp_token=482913 token="4096"',
         ]
         for p in prompts:
             self.prompt_submit({"session_id": sid, "prompt": p}, data_dir=self.data)
@@ -544,6 +545,7 @@ class CompactReinjectCheck(unittest.TestCase):
             "untermDq1", "untermSq1", "untermBq1", "untermFlag1", "rest of line",
             worker_hex, worker_hex_upper_role,
             "tokAuth1", "digAuth2", "botAuth3", "credVal99", "1234",
+            "123456", "12345678901234567890123456", "1234567890123456", "482913", '"4096"',
         ):
             self.assertNotIn(leaked, redacted_all, f"leaked: {leaked}")
         self.assertEqual(redact("Set password: correct horse battery staple"), "Set password: <redacted: password>")
@@ -579,7 +581,8 @@ class CompactReinjectCheck(unittest.TestCase):
             "Authorization: Digest <redacted: token>",
             "Authorization: Bot <redacted: token>",
             "Authorization: <redacted: credential>",
-            "Keep max_tokens=4096 and token_limit: 8192 but hide password=<redacted: password>",
+            "Keep max_tokens=4096 and num_tokens=12 and token_limit=100 and token_limit: 8192 but hide password=<redacted: password>",
+            'Digit creds secret="<redacted: secret>" client_secret=<redacted: secret> api_key=<redacted: API key> otp_token=<redacted: token> token="<redacted: token>"',
         ):
             self.assertIn(expected, redacted_all)
 
