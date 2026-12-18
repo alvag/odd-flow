@@ -124,17 +124,14 @@ _KV_OTHER_KW = (
 )
 
 
-def _build_kv_regex(kw_pattern, raw_pattern, *, allow_exact_auth=False):
-    exact_branch = r"|(?P<kw_exact>auth)" if allow_exact_auth else ""
-    return re.compile(
-        r"(?i)(?<![A-Za-z0-9_.-])"
-        rf"(?P<prefix>[\"']?(?:[A-Za-z0-9_.-]{{0,64}}(?P<kw>{kw_pattern})[A-Za-z0-9_.-]{{0,64}}{exact_branch})[\"']?[ \t]*[:=][ \t]*)"
-        + _value_pattern(raw_pattern)
-    )
-
-
-PASSWORD_KV_RE = _build_kv_regex(_KV_PW_KW, _RAW_LINE_VAL)
-KEY_VALUE_SECRET_RE = _build_kv_regex(_KV_OTHER_KW, _RAW_VAL, allow_exact_auth=True)
+_KV_IDENT = r"[A-Za-z0-9_.-]++" if _POSSESSIVE else r"[A-Za-z0-9_.-]+"
+_KV_HEAD_RE = re.compile(
+    rf"(?i)(?<![A-Za-z0-9_.-])(?P<prefix>[\"']?(?P<key>{_KV_IDENT})[\"']?[ \t]*[:=][ \t]*)"
+)
+_KV_PW_KEY_RE = re.compile(rf"(?i)(?:{_KV_PW_KW})")
+_KV_OTHER_KEY_RE = re.compile(rf"(?i)(?:{_KV_OTHER_KW}|^auth$)")
+_KV_PW_VAL_RE = re.compile(_value_pattern(_RAW_LINE_VAL))
+_KV_OTHER_VAL_RE = re.compile(_value_pattern(_RAW_VAL))
 GENERIC_TOKEN_RE = re.compile(r"[^\s\"'`<>()\[\]{},;:=…]{32,}")
 HEX_RE = re.compile(r"[0-9a-fA-F]+")
 _ALREADY_REDACTED_RE = re.compile(r"<redacted(?:: [^>\r\n]+(?:>|…)|…)")
@@ -529,38 +526,56 @@ def _redact_cli_flag(match):
     return f"{prefix}{open_quote}<redacted: {label}>{close_quote}"
 
 
-def _extract_key(prefix):
-    return prefix.rstrip(" \t:=").strip("\"'")
-
-
-def _is_count_or_limit_key(prefix, keyword):
-    key = _extract_key(prefix)
+def _is_count_or_limit_key(key, keyword):
     lowered = key.lower().replace("-", "_").replace(".", "_")
     if lowered.endswith(_COUNT_LIMIT_SUFFIXES) or _CAMEL_COUNT_LIMIT_RE.search(key):
         return True
     return lowered.endswith(keyword.lower().replace("-", "_") + "s")
 
 
-def _redact_key_value(match):
-    prefix = match.group("prefix")
-    keyword = match.group("kw") or match.group("kw_exact")
+def _format_kv_redaction(prefix, key, keyword, match, text):
     label = _keyword_label(keyword)
     value, open_quote, close_quote = _extract_value_and_quotes(match)
     if _ALREADY_REDACTED_RE.fullmatch(value):
-        return match.group(0)
+        return None
     if (
         open_quote == ""
         and label != "password"
         and _PURE_DIGITS_RE.fullmatch(value)
-        and _is_count_or_limit_key(prefix, keyword)
+        and _is_count_or_limit_key(key, keyword)
     ):
-        return match.group(0)
-    if open_quote == "" and _extract_key(prefix).lower() == "authorization" and prefix.rstrip(" \t").endswith(":"):
-        if _AUTH_SCHEME_RE.fullmatch(value) and match.string[match.end():].lstrip(" \t").startswith("<redacted"):
-            return match.group(0)
+        return None
+    if open_quote == "" and key.lower() == "authorization" and prefix.rstrip(" \t").endswith(":"):
+        if _AUTH_SCHEME_RE.fullmatch(value) and text[match.end():].lstrip(" \t").startswith("<redacted"):
+            return None
         if not _is_auth_credential(value):
-            return match.group(0)
+            return None
     return f"{prefix}{open_quote}<redacted: {label}>{close_quote}"
+
+
+def _redact_kv(text, kw_re, val_re):
+    parts = []
+    pos = 0
+    for head in _KV_HEAD_RE.finditer(text):
+        if head.start() < pos:
+            continue
+        key = head.group("key")
+        kw_match = kw_re.search(key)
+        if kw_match is None:
+            continue
+        val_match = val_re.match(text, head.end())
+        if val_match is None:
+            continue
+        replacement = _format_kv_redaction(head.group("prefix"), key, kw_match.group(0), val_match, text)
+        if replacement is None:
+            continue
+        parts.append(text[pos:head.start()])
+        parts.append(replacement)
+        pos = val_match.end()
+    if not parts:
+        return text
+    parts.append(text[pos:])
+    return "".join(parts)
 
 
 def _redact_worker_marker(match):
@@ -666,11 +681,11 @@ def redact_secrets(text):
     if "--" in text:
         text = CLI_FLAG_SECRET_RE.sub(_redact_cli_flag, text)
     if ":" in text or "=" in text:
-        text = PASSWORD_KV_RE.sub(_redact_key_value, text)
+        text = _redact_kv(text, _KV_PW_KEY_RE, _KV_PW_VAL_RE)
     for pattern, label in KNOWN_TOKEN_PATTERNS:
         text = pattern.sub(f"<redacted: {label}>", text)
     if ":" in text or "=" in text:
-        text = KEY_VALUE_SECRET_RE.sub(_redact_key_value, text)
+        text = _redact_kv(text, _KV_OTHER_KEY_RE, _KV_OTHER_VAL_RE)
     text = GENERIC_TOKEN_RE.sub(_redact_generic_token, text)
     return text
 

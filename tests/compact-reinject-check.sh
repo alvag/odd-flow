@@ -527,6 +527,12 @@ class CompactReinjectCheck(unittest.TestCase):
             "Url apostrophe https://alice:pa'ss9@host/path and 'https://u:p@h/x'",
             "Auth assignments AUTHORIZATION=482913 API_AUTHORIZATION=482913 authorization=supersecret",
             'Cli nested --secret token="alpha99" --secret "alpha99" --password=alpha99',
+            "Long keys SPRING_DATASOURCE_HIKARI_DATA_SOURCE_PROPERTIES_REPLICATION_SERVER_PRIMARY_PASSWORD=hunter2xyz",
+            ("A" * 64) + "_PASSWORD=x",
+            "SECRET_" + ("B" * 64) + "=x",
+            ("x" * 65) + "token: x",
+            "Non-kw prefix a=b password=secretAfterEq\nfoo: password=secretAfterColon",
+            "Non-kw prefix foo: token=secretTok1 keep",
         ]
         for p in prompts:
             self.prompt_submit({"session_id": sid, "prompt": p}, data_dir=self.data)
@@ -550,6 +556,7 @@ class CompactReinjectCheck(unittest.TestCase):
             "tokAuth1", "digAuth2", "botAuth3", "credVal99", "1234",
             "123456", "12345678901234567890123456", "1234567890123456", "482913", '"4096"',
             "pa'ss9", "u:p@h", "supersecret", "alpha99",
+            "hunter2xyz", "_PASSWORD=x", "B=x", "token: x", "secretAfterEq", "secretAfterColon", "secretTok1",
         ):
             self.assertNotIn(leaked, redacted_all, f"leaked: {leaked}")
         self.assertEqual(redact("Set password: correct horse battery staple"), "Set password: <redacted: password>")
@@ -590,6 +597,13 @@ class CompactReinjectCheck(unittest.TestCase):
             "Url apostrophe https://alice:<redacted: password>@host/path and 'https://u:<redacted: password>@h/x'",
             "Auth assignments AUTHORIZATION=<redacted: credential> API_AUTHORIZATION=<redacted: credential> authorization=<redacted: credential>",
             'Cli nested --secret <redacted: secret> --secret "<redacted: secret>" --password=<redacted: password>',
+            "Long keys SPRING_DATASOURCE_HIKARI_DATA_SOURCE_PROPERTIES_REPLICATION_SERVER_PRIMARY_PASSWORD=<redacted: password>",
+            ("A" * 64) + "_PASSWORD=<redacted: password>",
+            "SECRET_" + ("B" * 64) + "=<redacted: secret>",
+            ("x" * 65) + "token: <redacted: token>",
+            "Non-kw prefix a=b password=<redacted: password>",
+            "foo: password=<redacted: password>",
+            "Non-kw prefix foo: token=<redacted: token> keep",
         ):
             self.assertIn(expected, redacted_all)
 
@@ -664,6 +678,10 @@ class CompactReinjectCheck(unittest.TestCase):
             "passphrase_repeat": ("a: " + ("passphrase" * 10_000), "a: " + ("passphrase" * 10_000)),
             "password_repeat": ("a: " + ("password" * 12_500), "a: " + ("password" * 12_500)),
             "token_repeat": ("a: " + ("token" * 20_000), "a: " + ("token" * 20_000)),
+            "passphrase_no_sep": ("passphrase" * 10_000, "passphrase" * 10_000),
+            "passphrase_eq_x": (("passphrase" * 10_000) + "=x", ("passphrase" * 10_000) + "=<redacted: password>"),
+            "token_colon_x": (("token" * 20_000) + ": x", ("token" * 20_000) + ": <redacted: token>"),
+            "ab_pairs": ("a=b " * 25_000, "a=b " * 25_000),
         }
         for label, (payload, expected) in cases.items():
             with self.subTest(case=label):
