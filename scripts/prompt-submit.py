@@ -54,6 +54,10 @@ _DQ_VAL = r'(?:[^"\\\r\n]++|\\[^\r\n]?+)++' if _POSSESSIVE else r'(?:[^"\\\r\n]|
 _SQ_VAL = r"(?:[^'\\\r\n]++|\\[^\r\n]?+)++" if _POSSESSIVE else r"(?:[^'\\\r\n]|\\[^\r\n]?)+"
 _BQ_VAL = r"(?:[^`\\\r\n]++|\\[^\r\n]?+)++" if _POSSESSIVE else r"(?:[^`\\\r\n]|\\[^\r\n]?)+"
 _RAW_VAL = r"[^\s,;\"'`\r\n]++" if _POSSESSIVE else r"[^\s,;\"'`\r\n]+"
+_CLI_DQ_OPT = r'"(?:[^"\\\r\n]++|\\[^\r\n]?+)*+(?:"|(?=\r|\n|$))' if _POSSESSIVE else r'"(?:[^"\\\r\n]|\\[^\r\n]?)*(?:"|(?=\r|\n|$))'
+_CLI_SQ_OPT = r"'(?:[^'\\\r\n]++|\\[^\r\n]?+)*+(?:'|(?=\r|\n|$))" if _POSSESSIVE else r"'(?:[^'\\\r\n]|\\[^\r\n]?)*(?:'|(?=\r|\n|$))"
+_CLI_BQ_OPT = r"`(?:[^`\\\r\n]++|\\[^\r\n]?+)*+(?:`|(?=\r|\n|$))" if _POSSESSIVE else r"`(?:[^`\\\r\n]|\\[^\r\n]?)*(?:`|(?=\r|\n|$))"
+_CLI_RAW_VAL = rf"{_RAW_VAL}(?:{_CLI_DQ_OPT}|{_CLI_SQ_OPT}|{_CLI_BQ_OPT}|{_RAW_VAL})*"
 _RAW_LINE_VAL = r"[^\s\r\n][^\r\n]*+" if _POSSESSIVE else r"[^\s\r\n][^\r\n]*"
 SINGLE_WORD_CONFIRMATIONS = frozenset({"continue", "proceed", "yes", "ok", "go", "si", "sí", "dale"})
 HARNESS_WRAPPER_RE = re.compile(
@@ -99,7 +103,7 @@ def _value_pattern(raw_pattern):
 CLI_FLAG_SECRET_RE = re.compile(
     r"(?i)(?<![A-Za-z0-9_-])"
     r"(?P<prefix>--(?P<kw>password|passwd|token|api-key|secret)(?:=|[ \t]+))"
-    + _value_pattern(_RAW_VAL)
+    + _value_pattern(_CLI_RAW_VAL)
 )
 KNOWN_TOKEN_PATTERNS = (
     (re.compile(r"(?<![A-Za-z0-9_-])(?:gh[pousr]_[A-Za-z0-9_]{6,}|github_pat_[A-Za-z0-9_]{6,})"), "GitHub token"),
@@ -124,7 +128,7 @@ def _build_kv_regex(kw_pattern, raw_pattern, *, allow_exact_auth=False):
     exact_branch = r"|(?P<kw_exact>auth)" if allow_exact_auth else ""
     return re.compile(
         r"(?i)(?<![A-Za-z0-9_.-])"
-        rf"(?P<prefix>[\"']?(?:[A-Za-z0-9_.-]*(?P<kw>{kw_pattern})[A-Za-z0-9_.-]*{exact_branch})[\"']?[ \t]*[:=][ \t]*)"
+        rf"(?P<prefix>[\"']?(?:[A-Za-z0-9_.-]{{0,64}}(?P<kw>{kw_pattern})[A-Za-z0-9_.-]{{0,64}}{exact_branch})[\"']?[ \t]*[:=][ \t]*)"
         + _value_pattern(raw_pattern)
     )
 
@@ -525,8 +529,12 @@ def _redact_cli_flag(match):
     return f"{prefix}{open_quote}<redacted: {label}>{close_quote}"
 
 
+def _extract_key(prefix):
+    return prefix.rstrip(" \t:=").strip("\"'")
+
+
 def _is_count_or_limit_key(prefix, keyword):
-    key = prefix.rstrip(" \t:=").strip("\"'")
+    key = _extract_key(prefix)
     lowered = key.lower().replace("-", "_").replace(".", "_")
     if lowered.endswith(_COUNT_LIMIT_SUFFIXES) or _CAMEL_COUNT_LIMIT_RE.search(key):
         return True
@@ -547,7 +555,7 @@ def _redact_key_value(match):
         and _is_count_or_limit_key(prefix, keyword)
     ):
         return match.group(0)
-    if open_quote == "" and keyword.lower() == "authorization":
+    if open_quote == "" and _extract_key(prefix).lower() == "authorization" and prefix.rstrip(" \t").endswith(":"):
         if _AUTH_SCHEME_RE.fullmatch(value) and match.string[match.end():].lstrip(" \t").startswith("<redacted"):
             return match.group(0)
         if not _is_auth_credential(value):
@@ -564,7 +572,7 @@ def _find_url_body_end(text, start, limit):
     idx = start
     while idx < limit:
         ch = text[idx]
-        if ch.isspace() or ch in "\"'<>`":
+        if ch.isspace() or ch in "\"<>`":
             break
         idx += 1
     return idx

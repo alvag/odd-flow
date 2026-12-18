@@ -523,7 +523,10 @@ class CompactReinjectCheck(unittest.TestCase):
             f"Pasted odd-flow-worker: write {worker_hex} and ODD-FLOW-WORKER: Verify {worker_hex_upper_role} here",
             "The Authorization: header must be set and Authorization: Token tokAuth1 and Authorization: Digest digAuth2 and Authorization: Bot botAuth3 and Authorization: credVal99",
             "Keep max_tokens=4096 and num_tokens=12 and token_limit=100 and token_limit: 8192 but hide password=1234",
-            'Digit creds secret="123456" client_secret=12345678901234567890123456 api_key=1234567890123456 otp_token=482913 token="4096"',
+            "Digit creds secret=\"123456\" client_secret=12345678901234567890123456 api_key=1234567890123456 otp_token=482913 token=\"4096\"",
+            "Url apostrophe https://alice:pa'ss9@host/path and 'https://u:p@h/x'",
+            "Auth assignments AUTHORIZATION=482913 API_AUTHORIZATION=482913 authorization=supersecret",
+            'Cli nested --secret token="alpha99" --secret "alpha99" --password=alpha99',
         ]
         for p in prompts:
             self.prompt_submit({"session_id": sid, "prompt": p}, data_dir=self.data)
@@ -546,6 +549,7 @@ class CompactReinjectCheck(unittest.TestCase):
             worker_hex, worker_hex_upper_role,
             "tokAuth1", "digAuth2", "botAuth3", "credVal99", "1234",
             "123456", "12345678901234567890123456", "1234567890123456", "482913", '"4096"',
+            "pa'ss9", "u:p@h", "supersecret", "alpha99",
         ):
             self.assertNotIn(leaked, redacted_all, f"leaked: {leaked}")
         self.assertEqual(redact("Set password: correct horse battery staple"), "Set password: <redacted: password>")
@@ -583,6 +587,9 @@ class CompactReinjectCheck(unittest.TestCase):
             "Authorization: <redacted: credential>",
             "Keep max_tokens=4096 and num_tokens=12 and token_limit=100 and token_limit: 8192 but hide password=<redacted: password>",
             'Digit creds secret="<redacted: secret>" client_secret=<redacted: secret> api_key=<redacted: API key> otp_token=<redacted: token> token="<redacted: token>"',
+            "Url apostrophe https://alice:<redacted: password>@host/path and 'https://u:<redacted: password>@h/x'",
+            "Auth assignments AUTHORIZATION=<redacted: credential> API_AUTHORIZATION=<redacted: credential> authorization=<redacted: credential>",
+            'Cli nested --secret <redacted: secret> --secret "<redacted: secret>" --password=<redacted: password>',
         ):
             self.assertIn(expected, redacted_all)
 
@@ -654,6 +661,9 @@ class CompactReinjectCheck(unittest.TestCase):
             "auth_header_repeat": ("Authorization: " * 6667, "Authorization: " * 6667),
             "auth_bearer_repeat": ("Authorization: Bearer " * 4546, None),
             "passphrase_long": ("password: " + ("word " * 20_000), "password: <redacted: password>"),
+            "passphrase_repeat": ("a: " + ("passphrase" * 10_000), "a: " + ("passphrase" * 10_000)),
+            "password_repeat": ("a: " + ("password" * 12_500), "a: " + ("password" * 12_500)),
+            "token_repeat": ("a: " + ("token" * 20_000), "a: " + ("token" * 20_000)),
         }
         for label, (payload, expected) in cases.items():
             with self.subTest(case=label):
@@ -750,6 +760,7 @@ class CompactReinjectCheck(unittest.TestCase):
             '--password secret1 --token="tok 2" and mkdir -p dir and claude -p "prompt"',
             "password: correct horse battery staple\nhttps://us@r:p@ss@host/path https://user:p/ss@host/path https://host:8080/x?u=a@b.com",
             'password="untermDq1 rest\ntoken=\'untermSq1 rest\nsecret=`untermBq1 rest',
+            "https://alice:pa'ss9@host/path 'https://u:p@h/x' AUTHORIZATION=482913 authorization=supersecret --secret token=\"alpha99\"",
             "odd-flow-worker: write 0123456789abcdef0123456789abcdef Authorization: Token abc123 The Authorization: header max_tokens=4096 password=1234",
             "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,0123456789ABCDEF\n\nMIIEowIBAAKCAQEA+/==\n",
             "Note: " + ("a " * 2040) + "postgres://admin:Hunter2privateTail9@db/x",
@@ -935,6 +946,46 @@ class CompactReinjectCheck(unittest.TestCase):
         self.assertIn("odd-flow: feature status unavailable", closed_ctx)
         self.assertNotIn("hunter2hunter2", closed_ctx)
         self.assertNotIn("odd-flow active feature status", closed_ctx)
+
+        # 5. Adversarial long status titles (repeated BEGIN PRIVATE KEY, repeated passphrase, and secret straddling raw cut) stay bounded and leak-free.
+        raw_line_cap = ns["STATUS_RAW_MAX_LINE_CHARS"]
+        for title_label, title_text in (
+            ("pem", "-----BEGIN PRIVATE KEY----- " * 4000),
+            ("passphrase", "passphrase" * 10_000),
+        ):
+            adv_repo = self.make_repo(f"adv-{title_label}", with_task=False)
+            adv_tasks = adv_repo / "odd" / "tasks"
+            adv_tasks.mkdir(parents=True, exist_ok=True)
+            (adv_tasks / "demo.md").write_text(
+                f"# {title_text}\n\nBranch: `feat/demo`\nCandidates: none\n\n"
+                "## Tasks\n\n| ID | Work | Status |\n|---|---|---|\n| T1 | Work | pending |\n",
+                encoding="utf-8",
+            )
+            started = time.monotonic()
+            adv_ctx = self.session_start(
+                {"session_id": f"status-adv-{title_label}", "source": "compact", "cwd": str(adv_repo)},
+                data_dir=self.data, timeout=5,
+            )
+            self.assertLess(time.monotonic() - started, 3.0)
+            self.assertIn("odd/tasks/demo.md:", adv_ctx)
+            self.assertNotIn("-----BEGIN PRIVATE KEY-----", adv_ctx)
+
+        # Secret straddling raw_line_cap in status output must not leak any partial fragment.
+        straddle_secret = "ghp_StraddleSecretTail987654321"
+        straddle_pad = "x" * (raw_line_cap - 12)
+        status_py.write_text(
+            "print('Root: /repo')\n"
+            "print('Git: feat/demo')\n"
+            f"print({straddle_pad + straddle_secret!r})\n",
+            encoding="utf-8",
+        )
+        shutil.copy2(root / "scripts" / "prompt-submit.py", stub_root / "scripts" / "prompt-submit.py")
+        straddle_ctx = self.session_start(
+            {"session_id": "status-straddle", "source": "compact", "cwd": str(repo)},
+            data_dir=self.data, plugin_root=stub_root,
+        )
+        self.assertNotIn("ghp_Straddle", straddle_ctx)
+        self.assertNotIn("StraddleSecret", straddle_ctx)
 
     def test_history_key_isolation_and_no_old_key_fallback(self):
         ns = runpy.run_path(str(root / "scripts/prompt-submit.py"))

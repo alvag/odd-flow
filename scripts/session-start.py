@@ -42,6 +42,9 @@ STATUS_TIMEOUT_SECONDS = 3.0
 STATUS_MAX_LINES = 60
 STATUS_MAX_LINE_CHARS = 240
 STATUS_MAX_TOTAL_CHARS = 6000
+STATUS_RAW_MAX_LINE_CHARS = 1024
+STATUS_RAW_MAX_TOTAL_CHARS = 8192
+STATUS_RAW_CUT_MARGIN = 512
 SECONDS_PER_DAY = 86400
 CLEANUP_BUDGET_SECONDS = 1
 BUDGET_STAMP = b"budget:"
@@ -440,12 +443,12 @@ def _is_no_features_report(lines):
     )
 
 
-def _bound_status_lines(text):
+def _bound_status_lines(text, total_lines=None):
     lines = [
         line if len(line) <= STATUS_MAX_LINE_CHARS else line[: STATUS_MAX_LINE_CHARS - 1] + "…"
         for line in text.splitlines()
     ]
-    total = len(lines)
+    total = max(len(lines), total_lines) if total_lines is not None else len(lines)
     if (
         total <= STATUS_MAX_LINES
         and sum(len(line) for line in lines) + max(0, total - 1) <= STATUS_MAX_TOTAL_CHARS
@@ -461,6 +464,29 @@ def _bound_status_lines(text):
         kept_chars -= len(kept.pop())
     dropped = total - len(kept)
     return "\n".join(kept + [f"... ({dropped} lines dropped)"])
+
+
+def _redact_bounded_status(text, redact):
+    """Bound raw status text before redaction while ensuring raw-cut tails never leak."""
+    raw_lines = text.splitlines()
+    total_lines = len(raw_lines)
+    kept_lines = []
+    raw_chars = 0
+    for line in raw_lines[:STATUS_MAX_LINES]:
+        if len(line) > STATUS_RAW_MAX_LINE_CHARS:
+            redacted_line = redact(line[:STATUS_RAW_MAX_LINE_CHARS])
+            if not isinstance(redacted_line, str):
+                raise TypeError("redaction returned non-str")
+            line = redacted_line[:-STATUS_RAW_CUT_MARGIN].rstrip() + "…" if len(redacted_line) > STATUS_RAW_CUT_MARGIN else "…"
+        added = len(line) + (1 if kept_lines else 0)
+        if kept_lines and raw_chars + added > STATUS_RAW_MAX_TOTAL_CHARS:
+            break
+        kept_lines.append(line)
+        raw_chars += added
+    redacted = redact("\n".join(kept_lines))
+    if not isinstance(redacted, str):
+        raise TypeError("redaction returned non-str")
+    return redacted, total_lines
 
 
 def status_section(helpers, payload):
@@ -493,15 +519,13 @@ def status_section(helpers, payload):
     if not callable(redact):
         return "odd-flow: feature status unavailable (redaction unavailable)."
     try:
-        redacted = redact(text)
+        redacted, total_lines = _redact_bounded_status(text, redact)
     except Exception:
-        return "odd-flow: feature status unavailable (redaction failed)."
-    if not isinstance(redacted, str):
         return "odd-flow: feature status unavailable (redaction failed)."
     redacted = redacted.replace("\r\n", "\n").replace("\r", "\n").strip()
     if not redacted:
         return "odd-flow: feature status unavailable (no output)."
-    body = _bound_status_lines(redacted)
+    body = _bound_status_lines(redacted, total_lines=total_lines)
     fence = backtick_fence(body)
     return f"### odd-flow active feature status\n\n{fence}\n{body}\n{fence}"
 
