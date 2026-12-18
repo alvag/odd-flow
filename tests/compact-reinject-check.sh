@@ -219,7 +219,7 @@ class CompactReinjectCheck(unittest.TestCase):
             f"Tokens: {ghp} {gho} {ghu} {ghs} {ghr} {ghpat} {sk_oai} {sk_ant}",
             f"More: {slack} {aws_akia} {aws_asia} {google} {gitlab} {stripe_sk} {stripe_rk} {npm_tok}",
             f"Header: Authorization: Bearer bearerSecret999 | Authorization: Basic dXNlcjpwYXNz | JWT {jwt} | {generic}",
-            f"URL https://alice:s3cr3tPass@github.com/org/repo.git and password=hunterTwo99 and api_key: myApiSecret42 and client_secret=\"shhClient99\"",
+            f"URL https://alice:s3cr3tPass@github.com/org/repo.git and api_key: myApiSecret42 and client_secret=\"shhClient99\" and password=hunterTwo99",
             "URLs redis://:Sup3rS3cretPw@cache.internal:6379/0 and https://deploy:Pa55@word9@host and https://alice:s3cr3tHost@host",
             f"Keep {sha1} {sha256} {posix_path} {win_path} task-something-123456 and strip:\n{pem}",
         ]
@@ -231,7 +231,7 @@ class CompactReinjectCheck(unittest.TestCase):
             'JSON {"password":"a\\"privateTail9"} and {\'password\':\'b\\\'singleTail9\'}',
             "Backtick password: `hunter2pass` and password=`hunter3pass`",
             'Auth JSON {"Authorization":"Basic dXNlcjpwYXNz"} and {"Authorization": "Bearer jsonBearerSecret9"} and "auth": "authSecretVal99" and the author: Ana',
-            "Colon tail pwd=abc123: and token: xyz789: next and Auth: Authorization: Bearer authHeaderTok9",
+            "Colon tail token: xyz789: next and Auth: Authorization: Bearer authHeaderTok9 and pwd=abc123:",
         ]
         for p in quote_prompts:
             self.prompt_submit({"session_id": sid_quotes, "prompt": p}, data_dir=self.data)
@@ -504,20 +504,159 @@ class CompactReinjectCheck(unittest.TestCase):
         self.assertNotIn("authTok999", joined)
         self.assertIn(("A" * 599) + "…", stored[1])
 
+    def test_hardened_redaction_and_prose_preservation(self):
+        sid = "sess-hardened"
+        worker_hex = "0123456789abcdef0123456789abcdef"
+        worker_hex_upper_role = "abcdef0123456789abcdef0123456789"
+        prompts = [
+            'Run --password secretCli1 --passwd=secretCli2 --token "tok Cli3" --api-key=\'akCli4\' --secret=`secCli5` --user alice',
+            'Keep mkdir -p dir && mkdir -pv dir && git add -p && claude -p "prompt" && ssh -p 22 host && docker run -p 8080:80 img and --password-file /etc/pw',
+            "Set password: correct horse battery staple\nAnd passwd=alpha beta gamma\nAnd pwd: one two three\nAnd passphrase: let me in right now\nAnd token=tokOne9 keepTail",
+            "URLs https://us@r:p@ss@host/path https://user:p/ss@host/path https://user:p?ss@host/path https://user:p#ss@host/path redis://:123/45@cache.internal:6379/0 https://user:p/ss@host/@profile https://user:pass@example.com/@profile https://example.com/?next=https://user:p/ss@other/x",
+            "Safe URLs https://host:8080/x?u=a@b.com https://example.com/@user https://example.com/a:b@c git@github.com:org/repo.git mailto:a@b.com https://example.com:8080/@user https://user@example.com:8080/x?u=a@b.com https://[2001:db8::1]:8080/x?u=a@b.com https://[2001:db8::1]/@user",
+            'password="untermDq1 rest of line\nkeep after dq',
+            "token='untermSq1 rest of line\nkeep after sq",
+            "secret=`untermBq1 rest of line\nkeep after bq",
+            '--api-key="untermFlag1 rest of line\nkeep after flag',
+            f"Pasted odd-flow-worker: write {worker_hex} and ODD-FLOW-WORKER: Verify {worker_hex_upper_role} here",
+            "The Authorization: header must be set and Authorization: Token tokAuth1 and Authorization: Digest digAuth2 and Authorization: Bot botAuth3 and Authorization: credVal99",
+            "Keep max_tokens=4096 and token_limit: 8192 but hide password=1234",
+        ]
+        for p in prompts:
+            self.prompt_submit({"session_id": sid, "prompt": p}, data_dir=self.data)
+
+        stored = json.loads(self.history_file(sid).read_text(encoding="utf-8"))
+        # Write in smaller groups so PROMPT_HISTORY_LIMIT=5 does not drop earlier prompts; verify directly via session_start too.
+        self.assertEqual(len(stored), 5)
+
+        ns = runpy.run_path(str(root / "scripts/prompt-submit.py"))
+        redact = ns["redact_secrets"]
+        sanitize = ns["_sanitize_history_entry"]
+
+        redacted_all = "\n".join(redact(p) for p in prompts)
+        for leaked in (
+            "secretCli1", "secretCli2", "tok Cli3", "akCli4", "secCli5",
+            "correct", "horse", "battery", "staple",
+            "alpha", "beta", "gamma", "three", "right",
+            "p@ss", "p/ss", "p?ss", "p#ss", "123/45",
+            "untermDq1", "untermSq1", "untermBq1", "untermFlag1", "rest of line",
+            worker_hex, worker_hex_upper_role,
+            "tokAuth1", "digAuth2", "botAuth3", "credVal99", "1234",
+        ):
+            self.assertNotIn(leaked, redacted_all, f"leaked: {leaked}")
+        self.assertEqual(redact("Set password: correct horse battery staple"), "Set password: <redacted: password>")
+        self.assertEqual(redact("passphrase: let me in right now"), "passphrase: <redacted: password>")
+        self.assertEqual(redact("pwd: one two three"), "pwd: <redacted: password>")
+
+        for expected in (
+            '--password <redacted: password> --passwd=<redacted: password> --token "<redacted: token>" --api-key=\'<redacted: API key>\' --secret=`<redacted: secret>` --user alice',
+            'mkdir -p dir && mkdir -pv dir && git add -p && claude -p "prompt" && ssh -p 22 host && docker run -p 8080:80 img and --password-file /etc/pw',
+            "password: <redacted: password>\nAnd passwd=<redacted: password>\nAnd pwd: <redacted: password>\nAnd passphrase: <redacted: password>\nAnd token=<redacted: token> keepTail",
+            "https://us@r:<redacted: password>@host/path",
+            "https://user:<redacted: password>@host/path",
+            "redis://:<redacted: password>@cache.internal:6379/0",
+            "https://user:<redacted: password>@host/@profile",
+            "https://user:<redacted: password>@example.com/@profile",
+            "https://example.com/?next=https://user:<redacted: password>@other/x",
+            "https://host:8080/x?u=a@b.com",
+            "https://example.com/@user",
+            "https://example.com/a:b@c",
+            "git@github.com:org/repo.git",
+            "mailto:a@b.com",
+            "https://example.com:8080/@user",
+            "https://user@example.com:8080/x?u=a@b.com",
+            "https://[2001:db8::1]:8080/x?u=a@b.com",
+            "https://[2001:db8::1]/@user",
+            'password="<redacted: password>\nkeep after dq',
+            "token='<redacted: token>\nkeep after sq",
+            "secret=`<redacted: secret>\nkeep after bq",
+            '--api-key="<redacted: API key>\nkeep after flag',
+            "Pasted odd-flow-worker: write <redacted: worker token> and ODD-FLOW-WORKER: Verify <redacted: worker token> here",
+            "The Authorization: header must be set",
+            "Authorization: Token <redacted: token>",
+            "Authorization: Digest <redacted: token>",
+            "Authorization: Bot <redacted: token>",
+            "Authorization: <redacted: credential>",
+            "Keep max_tokens=4096 and token_limit: 8192 but hide password=<redacted: password>",
+        ):
+            self.assertIn(expected, redacted_all)
+
+        # Idempotence: sanitizing already-sanitized entries (including a 600-char entry ending in ellipsis after mixed-case hex) leaves them unchanged.
+        hex_run = "AbCdEf0123456789abcdef0123456789ABCDEF01"
+        long_hex_prompt = ("Prefix text for padding. " * 25)[: 598 - len(hex_run)] + " " + hex_run + " trailing words pushed past limit"
+        hex_stored = sanitize(long_hex_prompt)
+        self.assertEqual(len(hex_stored), 600)
+        self.assertTrue(hex_stored.endswith(hex_run + "…"))
+        self.assertEqual(sanitize(hex_stored), hex_stored)
+
+        sid_hex = "sess-hex-idem"
+        self.prompt_submit({"session_id": sid_hex, "prompt": long_hex_prompt}, data_dir=self.data)
+        self.prompt_submit({"session_id": sid_hex, "prompt": "Follow-up normal prompt to rewrite history"}, data_dir=self.data)
+        reloaded = json.loads(self.history_file(sid_hex).read_text(encoding="utf-8"))
+        self.assertEqual(reloaded[0], hex_stored)
+        self.assertNotIn("<redacted: secret>", reloaded[0])
+
+        for p in prompts:
+            once = sanitize(p)
+            if once is not None:
+                self.assertEqual(sanitize(once), once, f"not idempotent: {once!r}")
+
+        # Consumer-side E2E: UserPromptSubmit -> SessionStart compact reinjects redacted prompts with safe prose intact.
+        repo = self.make_repo("hardened-repo", with_task=True)
+        e2e_prompts = [
+            'Run --password secretCli1 and mkdir -p dir and claude -p "prompt"',
+            "Set password: correct horse battery staple",
+            "Connect https://us@r:p@ss@host/path not https://host:8080/x?u=a@b.com",
+            'password="untermDq1 rest of line',
+            f"Worker odd-flow-worker: write {worker_hex} and The Authorization: header must be set and Authorization: Token tokAuth1 and max_tokens=4096 and password=1234",
+        ]
+        sid_e2e = "sess-hardened-e2e"
+        for ep in e2e_prompts:
+            self.prompt_submit({"session_id": sid_e2e, "prompt": ep}, data_dir=self.data)
+        ctx = self.session_start({"session_id": sid_e2e, "source": "compact", "cwd": str(repo)}, data_dir=self.data)
+        for leaked in ("secretCli1", "correct", "horse", "battery", "staple", "p@ss", "untermDq1", worker_hex, "tokAuth1", "1234"):
+            self.assertNotIn(leaked, ctx)
+        for kept in (
+            'mkdir -p dir and claude -p "prompt"',
+            "--password <redacted: password>",
+            "password: <redacted: password>",
+            "https://us@r:<redacted: password>@host/path",
+            "https://host:8080/x?u=a@b.com",
+            'password="<redacted: password>',
+            "odd-flow-worker: write <redacted: worker token>",
+            "The Authorization: header must be set",
+            "Authorization: Token <redacted: token>",
+            "max_tokens=4096",
+            "password=<redacted: password>",
+        ):
+            self.assertIn(kept, ctx)
+
     def test_redact_secrets_linear_time_on_100k_inputs(self):
         redact = runpy.run_path(str(root / "scripts/prompt-submit.py"))["redact_secrets"]
         cases = {
-            "a_run": "a" * 100_000,
-            "hex_run": "0123456789abcdef" * 6250,
-            "ab1_run": ("ab1" * 33_333) + "a",
-            "xeq_run": "x=" * 50_000,
+            "a_run": ("a" * 100_000, "a" * 100_000),
+            "hex_run": ("0123456789abcdef" * 6250, "0123456789abcdef" * 6250),
+            "ab1_run": (("ab1" * 33_333) + "a", ("ab1" * 33_333) + "a"),
+            "xeq_run": ("x=" * 50_000, "x=" * 50_000),
+            "cli_short_p": ("-p " * 33_333, "-p " * 33_333),
+            "cli_password_repeat": ("--password " * 9091, None),
+            "cli_password_eq": ("--password=abc " * 6667, None),
+            "url_slash_repeat": ("https://a:b/" * 8334, "https://a:b/" * 8334),
+            "url_at_repeat": ("https://a:b@" * 8334, None),
+            "url_user_at": ("https://us" + ("@r" * 50_000), "https://us" + ("@r" * 50_000)),
+            "unterm_dq": ('password="' + ("a" * 100_000), 'password="<redacted: password>'),
+            "unterm_sq": ("token='" + ("a" * 100_000), "token='<redacted: token>"),
+            "auth_header_repeat": ("Authorization: " * 6667, "Authorization: " * 6667),
+            "auth_bearer_repeat": ("Authorization: Bearer " * 4546, None),
+            "passphrase_long": ("password: " + ("word " * 20_000), "password: <redacted: password>"),
         }
-        for label, payload in cases.items():
+        for label, (payload, expected) in cases.items():
             with self.subTest(case=label):
                 started = time.perf_counter()
                 out = redact(payload)
                 elapsed = time.perf_counter() - started
-                self.assertEqual(out, payload)
+                if expected is not None:
+                    self.assertEqual(out, expected)
                 self.assertLess(elapsed, 1.0, f"{label} took {elapsed:.3f}s")
 
     def test_cap_boundary_secret_straddling_and_e2e(self):
@@ -603,6 +742,10 @@ class CompactReinjectCheck(unittest.TestCase):
         samples = [
             "Check ghp_AbCdEf1234567890 and https://deploy:Pa55@word9@host",
             'JSON {"password":"a\\"privateTail9"} and {"Authorization":"Basic dXNlcjpwYXNz"} and password=`hunter2pass`',
+            '--password secret1 --token="tok 2" and mkdir -p dir and claude -p "prompt"',
+            "password: correct horse battery staple\nhttps://us@r:p@ss@host/path https://user:p/ss@host/path https://host:8080/x?u=a@b.com",
+            'password="untermDq1 rest\ntoken=\'untermSq1 rest\nsecret=`untermBq1 rest',
+            "odd-flow-worker: write 0123456789abcdef0123456789abcdef Authorization: Token abc123 The Authorization: header max_tokens=4096 password=1234",
             "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,0123456789ABCDEF\n\nMIIEowIBAAKCAQEA+/==\n",
             "Note: " + ("a " * 2040) + "postgres://admin:Hunter2privateTail9@db/x",
             "Here are keys:\n" + ("a" * 3800) + "\n" + ("b" * 280) + " postgres://admin:Hunter2privateTail9@db/x",
@@ -650,6 +793,20 @@ class CompactReinjectCheck(unittest.TestCase):
                         stored = sanitize(prompt) or ""
                         for line in body:
                             self.assertNotIn(line[:12], stored)
+
+        # Trailing CR in chunk[:last_nl] (when last_nl hits the LF of CRLF right after a base64 line) must still redact without .rstrip("\r\n").
+        pem_crlf = keys["encrypted"].replace("\n", "\r\n")
+        lf_pos = pem_crlf.index("\n", 3850)
+        prefix_len = 4096 - lf_pos - 10
+        targeted = ("p" * prefix_len) + "\r\n" + pem_crlf
+        targeted_chunk = targeted[:4096]
+        targeted_last_nl = max(targeted_chunk.rfind("\n"), targeted_chunk.rfind("\r"))
+        self.assertGreaterEqual(targeted_last_nl, 600)
+        self.assertTrue(targeted_chunk[:targeted_last_nl].endswith("\r"))
+        targeted_out = sanitize(targeted) or ""
+        self.assertEqual(targeted_out, ("p" * prefix_len) + "\r\n<redacted: private key>")
+        for line in body:
+            self.assertNotIn(line[:12], targeted_out)
 
         e2e_prompt = "Please rotate this deploy key for prod:\r\n" + keys["encrypted"].replace("\n", "\r\n") + "\r\nthanks"
         for runtime in ("claude", "codex"):

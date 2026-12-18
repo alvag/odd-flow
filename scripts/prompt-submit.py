@@ -40,11 +40,12 @@ PROMPT_RAW_MAX_CHARS = 4096
 PROMPT_MIN_CHARS = 10
 _POSSESSIVE = sys.version_info >= (3, 11)
 _URL_SCHEME = r"[A-Za-z][A-Za-z0-9+.-]*+" if _POSSESSIVE else r"[A-Za-z][A-Za-z0-9+.-]*"
-_URL_USER = r"[^:/?#\s@]*+" if _POSSESSIVE else r"[^:/?#\s@]*"
-_DQ_VAL = r'(?:[^"\\\r\n]++|\\.)++' if _POSSESSIVE else r'(?:[^"\\\r\n]|\\.)+'
-_SQ_VAL = r"(?:[^'\\\r\n]++|\\.)++" if _POSSESSIVE else r"(?:[^'\\\r\n]|\\.)+"
-_BQ_VAL = r"(?:[^`\\\r\n]++|\\.)++" if _POSSESSIVE else r"(?:[^`\\\r\n]|\\.)+"
+_URL_SCHEME_RE = re.compile(rf"(?<![A-Za-z0-9+.-]){_URL_SCHEME}://")
+_DQ_VAL = r'(?:[^"\\\r\n]++|\\[^\r\n]?+)++' if _POSSESSIVE else r'(?:[^"\\\r\n]|\\[^\r\n]?)+'
+_SQ_VAL = r"(?:[^'\\\r\n]++|\\[^\r\n]?+)++" if _POSSESSIVE else r"(?:[^'\\\r\n]|\\[^\r\n]?)+"
+_BQ_VAL = r"(?:[^`\\\r\n]++|\\[^\r\n]?+)++" if _POSSESSIVE else r"(?:[^`\\\r\n]|\\[^\r\n]?)+"
 _RAW_VAL = r"[^\s,;\"'`\r\n]++" if _POSSESSIVE else r"[^\s,;\"'`\r\n]+"
+_RAW_LINE_VAL = r"[^\s\r\n][^\r\n]*+" if _POSSESSIVE else r"[^\s\r\n][^\r\n]*"
 SINGLE_WORD_CONFIRMATIONS = frozenset({"continue", "proceed", "yes", "ok", "go", "si", "sí", "dale"})
 HARNESS_WRAPPER_RE = re.compile(
     r"^<(?:task-notification|system-reminder|command-name|command-message|"
@@ -73,9 +74,23 @@ PEM_UNTERMINATED_RE = re.compile(
     rf"(?:{_PEM_HDR_LINES}(?:{_PEM_NL_WS}+{_PEM_WS}{_PEM_B64}{_PEM_WS}(?=\r|\n|$))?)?"
     rf"{_PEM_B64_LINES}"
 )
-AUTH_HEADER_RE = re.compile(r"(?i)\b(Authorization\s*:\s*(?:Bearer|Basic)\s+)(?!<redacted:)([^\s\"'`]+)")
-URL_USERINFO_RE = re.compile(
-    rf"((?<![A-Za-z0-9+.-]){_URL_SCHEME}://{_URL_USER}:)(?!<redacted:)([^\s/?#]+)(@[^\s/?#@]+)"
+AUTH_HEADER_RE = re.compile(
+    r"(?i)\b(Authorization[ \t]*:[ \t]*(?:Bearer|Basic|Token|Digest|Bot|OAuth)[ \t]+)"
+    r"(?!<redacted[:…])([^\s\"'`]+)"
+)
+def _value_pattern(raw_pattern):
+    return (
+        rf"(?:(?P<dq>\")(?P<dq_val>{_DQ_VAL})(?P<dq_end>\"|(?=\r|\n|$))|"
+        rf"(?P<sq>')(?P<sq_val>{_SQ_VAL})(?P<sq_end>'|(?=\r|\n|$))|"
+        rf"(?P<bq>`)(?P<bq_val>{_BQ_VAL})(?P<bq_end>`|(?=\r|\n|$))|"
+        rf"(?!<redacted[:…])(?P<raw>{raw_pattern}))"
+    )
+
+
+CLI_FLAG_SECRET_RE = re.compile(
+    r"(?i)(?<![A-Za-z0-9_-])"
+    r"(?P<prefix>--(?P<kw>password|passwd|token|api-key|secret)(?:=|[ \t]+))"
+    + _value_pattern(_RAW_VAL)
 )
 KNOWN_TOKEN_PATTERNS = (
     (re.compile(r"(?<![A-Za-z0-9_-])(?:gh[pousr]_[A-Za-z0-9_]{6,}|github_pat_[A-Za-z0-9_]{6,})"), "GitHub token"),
@@ -89,16 +104,29 @@ KNOWN_TOKEN_PATTERNS = (
     (re.compile(r"(?<![A-Za-z0-9_-])npm_[A-Za-z0-9]{8,}"), "npm token"),
     (re.compile(r"(?<![A-Za-z0-9_.-])eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}(?![A-Za-z0-9_.-])"), "JWT"),
 )
-KEY_VALUE_SECRET_RE = re.compile(
-    r"(?i)(?<![A-Za-z0-9_.-])"
-    r"(?P<prefix>[\"']?(?:[A-Za-z0-9_.-]*(?P<kw>password|passwd|pwd|secret|token|api[_-]?key|apikey|"
-    r"access[_-]?key|private[_-]?key|client[_-]?secret|credential|authorization)[A-Za-z0-9_.-]*|"
-    r"(?P<kw_exact>auth))[\"']?[ \t]*[:=][ \t]*)"
-    rf"(?:(?P<dq>\")(?P<dq_val>{_DQ_VAL})\"|(?P<sq>')(?P<sq_val>{_SQ_VAL})'|"
-    rf"(?P<bq>`)(?P<bq_val>{_BQ_VAL})`|(?P<raw>{_RAW_VAL}))"
+_KV_PW_KW = r"password|passwd|pwd|passphrase"
+_KV_OTHER_KW = (
+    r"secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|"
+    r"client[_-]?secret|credential|authorization"
 )
-GENERIC_TOKEN_RE = re.compile(r"[^\s\"'`<>()\[\]{},;:=]{32,}")
+
+
+def _build_kv_regex(kw_pattern, raw_pattern, *, allow_exact_auth=False):
+    exact_branch = r"|(?P<kw_exact>auth)" if allow_exact_auth else ""
+    return re.compile(
+        r"(?i)(?<![A-Za-z0-9_.-])"
+        rf"(?P<prefix>[\"']?(?:[A-Za-z0-9_.-]*(?P<kw>{kw_pattern})[A-Za-z0-9_.-]*{exact_branch})[\"']?[ \t]*[:=][ \t]*)"
+        + _value_pattern(raw_pattern)
+    )
+
+
+PASSWORD_KV_RE = _build_kv_regex(_KV_PW_KW, _RAW_LINE_VAL)
+KEY_VALUE_SECRET_RE = _build_kv_regex(_KV_OTHER_KW, _RAW_VAL, allow_exact_auth=True)
+GENERIC_TOKEN_RE = re.compile(r"[^\s\"'`<>()\[\]{},;:=…]{32,}")
 HEX_RE = re.compile(r"[0-9a-fA-F]+")
+_ALREADY_REDACTED_RE = re.compile(r"<redacted(?:: [^>\r\n]+(?:>|…)|…)")
+_PURE_DIGITS_RE = re.compile(r"[0-9]+")
+_AUTH_SCHEME_RE = re.compile(r"(?i)(?:Bearer|Basic|Token|Digest|Bot|OAuth)")
 
 
 def session_marker(session_id, bucket="prompt-sessions"):
@@ -375,7 +403,7 @@ def prompt_history_path(session_id):
 
 def _keyword_label(keyword):
     lowered = keyword.lower().replace("-", "_")
-    if lowered in ("password", "passwd", "pwd"):
+    if lowered in ("password", "passwd", "pwd", "passphrase"):
         return "password"
     if lowered == "token":
         return "token"
@@ -388,29 +416,130 @@ def _keyword_label(keyword):
     return "credential"
 
 
+def _extract_value_and_quotes(match):
+    if match.group("dq") is not None:
+        return match.group("dq_val"), '"', match.group("dq_end")
+    if match.group("sq") is not None:
+        return match.group("sq_val"), "'", match.group("sq_end")
+    if match.group("bq") is not None:
+        return match.group("bq_val"), "`", match.group("bq_end")
+    return match.group("raw"), "", ""
+
+
+def _is_auth_credential(value):
+    if _PURE_DIGITS_RE.fullmatch(value):
+        return False
+    if any("0" <= ch <= "9" for ch in value) or any(ch in "_./+=~-" for ch in value):
+        return True
+    if any("A" <= ch <= "Z" for ch in value[1:]) and any("a" <= ch <= "z" for ch in value):
+        return True
+    return len(value) >= 20
+
+
+def _redact_cli_flag(match):
+    prefix = match.group("prefix")
+    label = _keyword_label(match.group("kw"))
+    value, open_quote, close_quote = _extract_value_and_quotes(match)
+    if _ALREADY_REDACTED_RE.fullmatch(value):
+        return match.group(0)
+    return f"{prefix}{open_quote}<redacted: {label}>{close_quote}"
+
+
 def _redact_key_value(match):
     prefix = match.group("prefix")
     keyword = match.group("kw") or match.group("kw_exact")
     label = _keyword_label(keyword)
-    if match.group("dq") is not None:
-        value, quote = match.group("dq_val"), '"'
-    elif match.group("sq") is not None:
-        value, quote = match.group("sq_val"), "'"
-    elif match.group("bq") is not None:
-        value, quote = match.group("bq_val"), "`"
-    else:
-        value, quote = match.group("raw"), ""
-        if keyword.lower() == "authorization" and value.lower() in ("bearer", "basic"):
-            if match.string[match.end():].lstrip().startswith("<redacted:"):
-                return match.group(0)
-    if value.startswith("<redacted:"):
+    value, open_quote, close_quote = _extract_value_and_quotes(match)
+    if _ALREADY_REDACTED_RE.fullmatch(value):
         return match.group(0)
-    return f"{prefix}{quote}<redacted: {label}>{quote}"
+    if label != "password" and _PURE_DIGITS_RE.fullmatch(value):
+        return match.group(0)
+    if open_quote == "" and keyword.lower() == "authorization":
+        if _AUTH_SCHEME_RE.fullmatch(value) and match.string[match.end():].lstrip(" \t").startswith("<redacted"):
+            return match.group(0)
+        if not _is_auth_credential(value):
+            return match.group(0)
+    return f"{prefix}{open_quote}<redacted: {label}>{close_quote}"
+
+
+def _redact_worker_marker(match):
+    prefix = match.group(0)[: match.start(2) - match.start(0)]
+    return f"{prefix}<redacted: worker token>"
+
+
+def _find_url_body_end(text, start, limit):
+    idx = start
+    while idx < limit:
+        ch = text[idx]
+        if ch.isspace() or ch in "\"'<>`":
+            break
+        idx += 1
+    return idx
+
+
+def _first_url_delim(text, start=0):
+    return min(
+        (pos for pos in (text.find("/", start), text.find("?", start), text.find("#", start)) if pos != -1),
+        default=-1,
+    )
+
+
+def _redact_single_url_body(body):
+    if not body or body.startswith("[") or "@" not in body or ":" not in body:
+        return body
+    colon = body.find(":")
+    user = body[:colon]
+    if any(ch in user for ch in "/?#[]"):
+        return body
+    after_colon = body[colon + 1:]
+    if after_colon.startswith("<redacted:") or after_colon.startswith("<redacted…"):
+        return body
+    first_delim = _first_url_delim(after_colon)
+    at_before_delim = after_colon.rfind("@", 0, first_delim) if first_delim != -1 else after_colon.rfind("@")
+    if at_before_delim != -1:
+        at_idx = at_before_delim
+    elif first_delim != -1:
+        before_delim = after_colon[:first_delim]
+        # Non-empty user with digits before /, ?, or # is ambiguous with host:port/path.
+        if user and (not before_delim or _PURE_DIGITS_RE.fullmatch(before_delim)):
+            return body
+        at_idx = after_colon.find("@", first_delim + 1)
+        if at_idx == -1:
+            return body
+        next_delim = _first_url_delim(after_colon, at_idx + 1)
+        at_idx = after_colon.rfind("@", at_idx, next_delim) if next_delim != -1 else after_colon.rfind("@", at_idx)
+    else:
+        return body
+    if at_idx == 0:
+        return body
+    after_at = after_colon[at_idx + 1:]
+    if not after_at or after_at[0] in "/?#@":
+        return body
+    return f"{user}:<redacted: password>{after_colon[at_idx:]}"
+
+
+def _redact_url_userinfo(text):
+    matches = list(_URL_SCHEME_RE.finditer(text))
+    if not matches:
+        return text
+    parts = []
+    pos = 0
+    for idx, match in enumerate(matches):
+        body_start = match.end()
+        if body_start < pos:
+            continue
+        limit = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
+        body_end = _find_url_body_end(text, body_start, limit)
+        parts.append(text[pos:body_start])
+        parts.append(_redact_single_url_body(text[body_start:body_end]))
+        pos = body_end
+    parts.append(text[pos:])
+    return "".join(parts)
 
 
 def _redact_generic_token(match):
     token = match.group(0)
-    stripped = token.rstrip(".,;:!?")
+    stripped = token.rstrip(".,;:!?…")
     suffix = token[len(stripped):]
     if len(stripped) < 32 or "/" in stripped or "\\" in stripped or HEX_RE.fullmatch(stripped):
         return match.group(0)
@@ -427,9 +556,16 @@ def redact_secrets(text):
     if "PRIVATE KEY" in text:
         text = PEM_PRIVATE_KEY_RE.sub("<redacted: private key>", text)
         text = PEM_UNTERMINATED_RE.sub("<redacted: private key>", text)
+    if "odd-flow-worker:" in text.lower():
+        text = WORKER_MARKER.sub(_redact_worker_marker, text)
     if "://" in text and "@" in text:
-        text = URL_USERINFO_RE.sub(r"\1<redacted: password>\3", text)
-    text = AUTH_HEADER_RE.sub(r"\1<redacted: token>", text)
+        text = _redact_url_userinfo(text)
+    if "authorization" in text.lower():
+        text = AUTH_HEADER_RE.sub(r"\1<redacted: token>", text)
+    if "--" in text:
+        text = CLI_FLAG_SECRET_RE.sub(_redact_cli_flag, text)
+    if ":" in text or "=" in text:
+        text = PASSWORD_KV_RE.sub(_redact_key_value, text)
     for pattern, label in KNOWN_TOKEN_PATTERNS:
         text = pattern.sub(f"<redacted: {label}>", text)
     if ":" in text or "=" in text:
@@ -465,7 +601,7 @@ def _sanitize_history_entry(text):
         chunk = stripped[:PROMPT_RAW_MAX_CHARS]
         last_nl = max(chunk.rfind("\n"), chunk.rfind("\r"))
         if last_nl >= PROMPT_HISTORY_MAX_CHARS:
-            redacted = redact_secrets(chunk[:last_nl].rstrip("\r\n")).strip()
+            redacted = redact_secrets(chunk[:last_nl]).strip()
         else:
             redacted = redact_secrets(chunk)
             redacted = redacted[:-512].strip() if len(redacted) > 512 else ""
