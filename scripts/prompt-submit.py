@@ -38,13 +38,27 @@ PROMPT_HISTORY_LIMIT = 5
 PROMPT_HISTORY_MAX_CHARS = 600
 PROMPT_RAW_MAX_CHARS = 4096
 PROMPT_MIN_CHARS = 10
+PROMPT_HISTORY_MAX_AGE_SECONDS = 30 * 86400
+_DIR_FD_SUPPORTED = (
+    os.name != "nt"
+    and hasattr(os, "O_DIRECTORY")
+    and hasattr(os, "O_NOFOLLOW")
+    and os.open in os.supports_dir_fd
+    and (os.replace in os.supports_dir_fd or os.rename in os.supports_dir_fd)
+    and os.unlink in os.supports_dir_fd
+)
 _POSSESSIVE = sys.version_info >= (3, 11)
 _URL_SCHEME = r"[A-Za-z][A-Za-z0-9+.-]*+" if _POSSESSIVE else r"[A-Za-z][A-Za-z0-9+.-]*"
-_URL_USER = r"[^:/?#\s@]*+" if _POSSESSIVE else r"[^:/?#\s@]*"
-_DQ_VAL = r'(?:[^"\\\r\n]++|\\.)++' if _POSSESSIVE else r'(?:[^"\\\r\n]|\\.)+'
-_SQ_VAL = r"(?:[^'\\\r\n]++|\\.)++" if _POSSESSIVE else r"(?:[^'\\\r\n]|\\.)+"
-_BQ_VAL = r"(?:[^`\\\r\n]++|\\.)++" if _POSSESSIVE else r"(?:[^`\\\r\n]|\\.)+"
+_URL_SCHEME_RE = re.compile(rf"(?<![A-Za-z0-9+.-]){_URL_SCHEME}://")
+_DQ_VAL = r'(?:[^"\\\r\n]++|\\[^\r\n]?+)++' if _POSSESSIVE else r'(?:[^"\\\r\n]|\\[^\r\n]?)+'
+_SQ_VAL = r"(?:[^'\\\r\n]++|\\[^\r\n]?+)++" if _POSSESSIVE else r"(?:[^'\\\r\n]|\\[^\r\n]?)+"
+_BQ_VAL = r"(?:[^`\\\r\n]++|\\[^\r\n]?+)++" if _POSSESSIVE else r"(?:[^`\\\r\n]|\\[^\r\n]?)+"
 _RAW_VAL = r"[^\s,;\"'`\r\n]++" if _POSSESSIVE else r"[^\s,;\"'`\r\n]+"
+_CLI_DQ_OPT = r'"(?:[^"\\\r\n]++|\\[^\r\n]?+)*+(?:"|(?=\r|\n|$))' if _POSSESSIVE else r'"(?:[^"\\\r\n]|\\[^\r\n]?)*(?:"|(?=\r|\n|$))'
+_CLI_SQ_OPT = r"'(?:[^'\\\r\n]++|\\[^\r\n]?+)*+(?:'|(?=\r|\n|$))" if _POSSESSIVE else r"'(?:[^'\\\r\n]|\\[^\r\n]?)*(?:'|(?=\r|\n|$))"
+_CLI_BQ_OPT = r"`(?:[^`\\\r\n]++|\\[^\r\n]?+)*+(?:`|(?=\r|\n|$))" if _POSSESSIVE else r"`(?:[^`\\\r\n]|\\[^\r\n]?)*(?:`|(?=\r|\n|$))"
+_CLI_RAW_VAL = rf"{_RAW_VAL}(?:{_CLI_DQ_OPT}|{_CLI_SQ_OPT}|{_CLI_BQ_OPT}|{_RAW_VAL})*"
+_RAW_LINE_VAL = r"[^\s\r\n][^\r\n]*+" if _POSSESSIVE else r"[^\s\r\n][^\r\n]*"
 SINGLE_WORD_CONFIRMATIONS = frozenset({"continue", "proceed", "yes", "ok", "go", "si", "sí", "dale"})
 HARNESS_WRAPPER_RE = re.compile(
     r"^<(?:task-notification|system-reminder|command-name|command-message|"
@@ -73,9 +87,23 @@ PEM_UNTERMINATED_RE = re.compile(
     rf"(?:{_PEM_HDR_LINES}(?:{_PEM_NL_WS}+{_PEM_WS}{_PEM_B64}{_PEM_WS}(?=\r|\n|$))?)?"
     rf"{_PEM_B64_LINES}"
 )
-AUTH_HEADER_RE = re.compile(r"(?i)\b(Authorization\s*:\s*(?:Bearer|Basic)\s+)(?!<redacted:)([^\s\"'`]+)")
-URL_USERINFO_RE = re.compile(
-    rf"((?<![A-Za-z0-9+.-]){_URL_SCHEME}://{_URL_USER}:)(?!<redacted:)([^\s/?#]+)(@[^\s/?#@]+)"
+AUTH_HEADER_RE = re.compile(
+    r"(?i)\b(Authorization[ \t]*:[ \t]*(?:Bearer|Basic|Token|Digest|Bot|OAuth)[ \t]+)"
+    r"(?!<redacted[:…])([^\s\"'`]+)"
+)
+def _value_pattern(raw_pattern):
+    return (
+        rf"(?:(?P<dq>\")(?P<dq_val>{_DQ_VAL})(?P<dq_end>\"|(?=\r|\n|$))|"
+        rf"(?P<sq>')(?P<sq_val>{_SQ_VAL})(?P<sq_end>'|(?=\r|\n|$))|"
+        rf"(?P<bq>`)(?P<bq_val>{_BQ_VAL})(?P<bq_end>`|(?=\r|\n|$))|"
+        rf"(?!<redacted[:…])(?P<raw>{raw_pattern}))"
+    )
+
+
+CLI_FLAG_SECRET_RE = re.compile(
+    r"(?i)(?<![A-Za-z0-9_-])"
+    r"(?P<prefix>--(?P<kw>password|passwd|token|api-key|secret)(?:=|[ \t]+))"
+    + _value_pattern(_CLI_RAW_VAL)
 )
 KNOWN_TOKEN_PATTERNS = (
     (re.compile(r"(?<![A-Za-z0-9_-])(?:gh[pousr]_[A-Za-z0-9_]{6,}|github_pat_[A-Za-z0-9_]{6,})"), "GitHub token"),
@@ -89,16 +117,28 @@ KNOWN_TOKEN_PATTERNS = (
     (re.compile(r"(?<![A-Za-z0-9_-])npm_[A-Za-z0-9]{8,}"), "npm token"),
     (re.compile(r"(?<![A-Za-z0-9_.-])eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}(?![A-Za-z0-9_.-])"), "JWT"),
 )
-KEY_VALUE_SECRET_RE = re.compile(
-    r"(?i)(?<![A-Za-z0-9_.-])"
-    r"(?P<prefix>[\"']?(?:[A-Za-z0-9_.-]*(?P<kw>password|passwd|pwd|secret|token|api[_-]?key|apikey|"
-    r"access[_-]?key|private[_-]?key|client[_-]?secret|credential|authorization)[A-Za-z0-9_.-]*|"
-    r"(?P<kw_exact>auth))[\"']?[ \t]*[:=][ \t]*)"
-    rf"(?:(?P<dq>\")(?P<dq_val>{_DQ_VAL})\"|(?P<sq>')(?P<sq_val>{_SQ_VAL})'|"
-    rf"(?P<bq>`)(?P<bq_val>{_BQ_VAL})`|(?P<raw>{_RAW_VAL}))"
+_KV_PW_KW = r"password|passwd|pwd|passphrase"
+_KV_OTHER_KW = (
+    r"secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|"
+    r"client[_-]?secret|credential|authorization"
 )
-GENERIC_TOKEN_RE = re.compile(r"[^\s\"'`<>()\[\]{},;:=]{32,}")
+
+
+_KV_IDENT = r"[A-Za-z0-9_.-]++" if _POSSESSIVE else r"[A-Za-z0-9_.-]+"
+_KV_HEAD_RE = re.compile(
+    rf"(?i)(?<![A-Za-z0-9_.-])(?P<prefix>[\"']?(?P<key>{_KV_IDENT})[\"']?[ \t]*[:=][ \t]*)"
+)
+_KV_PW_KEY_RE = re.compile(rf"(?i)(?:{_KV_PW_KW})")
+_KV_OTHER_KEY_RE = re.compile(rf"(?i)(?:{_KV_OTHER_KW}|^auth$)")
+_KV_PW_VAL_RE = re.compile(_value_pattern(_RAW_LINE_VAL))
+_KV_OTHER_VAL_RE = re.compile(_value_pattern(_RAW_VAL))
+GENERIC_TOKEN_RE = re.compile(r"[^\s\"'`<>()\[\]{},;:=…]{32,}")
 HEX_RE = re.compile(r"[0-9a-fA-F]+")
+_ALREADY_REDACTED_RE = re.compile(r"<redacted(?:: [^>\r\n]+(?:>|…)|…)")
+_PURE_DIGITS_RE = re.compile(r"[0-9]+")
+_AUTH_SCHEME_RE = re.compile(r"(?i)(?:Bearer|Basic|Token|Digest|Bot|OAuth)")
+_COUNT_LIMIT_SUFFIXES = ("_count", "_limit", "_size", "_len", "_length", "_ttl")
+_CAMEL_COUNT_LIMIT_RE = re.compile(r"(?<=[a-z])(?:Count|Limit|Size|Len|Length|Ttl)$")
 
 
 def session_marker(session_id, bucket="prompt-sessions"):
@@ -107,6 +147,41 @@ def session_marker(session_id, bucket="prompt-sessions"):
         return None
     key = hashlib.sha256(session_id.encode("utf-8", errors="surrogatepass")).hexdigest()
     return Path(data) / bucket / key
+
+
+def open_prompt_sessions_dir(*, create=False):
+    """Open prompt-sessions/ with O_RDONLY | O_DIRECTORY | O_NOFOLLOW; create 0o700 if missing."""
+    data = os.environ.get(DATA_VAR)
+    if not data:
+        return None
+    bucket = Path(data) / "prompt-sessions"
+    if create:
+        bucket.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return os.open(bucket, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+
+
+def _open_prompt_session_read(path):
+    """Open an existing regular file in prompt-sessions/ without following symlinks."""
+    if _DIR_FD_SUPPORTED:
+        dir_fd = open_prompt_sessions_dir(create=False)
+        if dir_fd is None:
+            return None
+        try:
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+        finally:
+            os.close(dir_fd)
+    else:
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(path, flags)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            os.close(fd)
+            return None
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd, info
 
 
 def record_session_mode(marker, mode):
@@ -343,9 +418,28 @@ def mark_first_prompt(session_id, prompt):
     prompt = prompt.lstrip() if isinstance(prompt, str) else ""
     lines = prompt.rstrip().splitlines()
     try:
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        # Exclusive creation keeps any later prompt from changing the recorded role.
-        with marker.open("x", encoding="ascii") as stream:
+        if _DIR_FD_SUPPORTED:
+            dir_fd = open_prompt_sessions_dir(create=True)
+            if dir_fd is None:
+                return
+            try:
+                # Exclusive creation keeps any later prompt from changing the recorded role.
+                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+                fd = os.open(marker.name, flags, 0o600, dir_fd=dir_fd)
+            finally:
+                os.close(dir_fd)
+            try:
+                if hasattr(os, "fchmod"):
+                    os.fchmod(fd, 0o600)
+                stream = os.fdopen(fd, "w", encoding="ascii")
+            except BaseException:
+                os.close(fd)
+                raise
+        else:
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            # Exclusive creation keeps any later prompt from changing the recorded role.
+            stream = marker.open("x", encoding="ascii")
+        with stream:
             # Claude Code and T3 Code can wrap a brief in their own text, so the marker may be on any line.
             # any() stops at the first valid token, so one prompt never consumes two.
             token_valid = any(consume_worker_token(line.strip()) for line in lines)
@@ -359,8 +453,22 @@ def mark_first_prompt(session_id, prompt):
 
 def is_worker_session(session_id):
     marker = session_marker(session_id)
+    if marker is None:
+        return False
     try:
-        return marker is not None and marker.read_bytes() == b"worker"
+        if not _DIR_FD_SUPPORTED:
+            return marker.read_bytes() == b"worker"
+        opened = _open_prompt_session_read(marker)
+        if opened is None:
+            return False
+        fd, _info = opened
+        try:
+            stream = os.fdopen(fd, "rb")
+        except BaseException:
+            os.close(fd)
+            raise
+        with stream:
+            return stream.read(7) == b"worker"
     except (OSError, ValueError):
         return False
 
@@ -369,13 +477,14 @@ def prompt_history_path(session_id):
     data = os.environ.get(DATA_VAR)
     if not data or not isinstance(session_id, str) or not session_id:
         return None
-    key = hashlib.sha256(("prompt-history:" + session_id).encode("utf-8", errors="surrogatepass")).hexdigest()
+    # Non-UTF-8 0xff prefix prevents any valid UTF-8 session_id from colliding with a worker marker key.
+    key = hashlib.sha256(b"\xff" + session_id.encode("utf-8", errors="surrogatepass")).hexdigest()
     return Path(data) / "prompt-sessions" / key
 
 
 def _keyword_label(keyword):
     lowered = keyword.lower().replace("-", "_")
-    if lowered in ("password", "passwd", "pwd"):
+    if lowered in ("password", "passwd", "pwd", "passphrase"):
         return "password"
     if lowered == "token":
         return "token"
@@ -388,29 +497,165 @@ def _keyword_label(keyword):
     return "credential"
 
 
-def _redact_key_value(match):
-    prefix = match.group("prefix")
-    keyword = match.group("kw") or match.group("kw_exact")
-    label = _keyword_label(keyword)
+def _extract_value_and_quotes(match):
     if match.group("dq") is not None:
-        value, quote = match.group("dq_val"), '"'
-    elif match.group("sq") is not None:
-        value, quote = match.group("sq_val"), "'"
-    elif match.group("bq") is not None:
-        value, quote = match.group("bq_val"), "`"
-    else:
-        value, quote = match.group("raw"), ""
-        if keyword.lower() == "authorization" and value.lower() in ("bearer", "basic"):
-            if match.string[match.end():].lstrip().startswith("<redacted:"):
-                return match.group(0)
-    if value.startswith("<redacted:"):
+        return match.group("dq_val"), '"', match.group("dq_end")
+    if match.group("sq") is not None:
+        return match.group("sq_val"), "'", match.group("sq_end")
+    if match.group("bq") is not None:
+        return match.group("bq_val"), "`", match.group("bq_end")
+    return match.group("raw"), "", ""
+
+
+def _is_auth_credential(value):
+    if _PURE_DIGITS_RE.fullmatch(value):
+        return False
+    if any("0" <= ch <= "9" for ch in value) or any(ch in "_./+=~-" for ch in value):
+        return True
+    if any("A" <= ch <= "Z" for ch in value[1:]) and any("a" <= ch <= "z" for ch in value):
+        return True
+    return len(value) >= 20
+
+
+def _redact_cli_flag(match):
+    prefix = match.group("prefix")
+    label = _keyword_label(match.group("kw"))
+    value, open_quote, close_quote = _extract_value_and_quotes(match)
+    if _ALREADY_REDACTED_RE.fullmatch(value):
         return match.group(0)
-    return f"{prefix}{quote}<redacted: {label}>{quote}"
+    return f"{prefix}{open_quote}<redacted: {label}>{close_quote}"
+
+
+def _is_count_or_limit_key(key, keyword):
+    lowered = key.lower().replace("-", "_").replace(".", "_")
+    if lowered.endswith(_COUNT_LIMIT_SUFFIXES) or _CAMEL_COUNT_LIMIT_RE.search(key):
+        return True
+    return lowered.endswith(keyword.lower().replace("-", "_") + "s")
+
+
+def _format_kv_redaction(prefix, key, keyword, match, text):
+    label = _keyword_label(keyword)
+    value, open_quote, close_quote = _extract_value_and_quotes(match)
+    if _ALREADY_REDACTED_RE.fullmatch(value):
+        return None
+    if (
+        open_quote == ""
+        and label != "password"
+        and _PURE_DIGITS_RE.fullmatch(value)
+        and _is_count_or_limit_key(key, keyword)
+    ):
+        return None
+    if open_quote == "" and key.lower() == "authorization" and prefix.rstrip(" \t").endswith(":"):
+        if _AUTH_SCHEME_RE.fullmatch(value) and text[match.end():].lstrip(" \t").startswith("<redacted"):
+            return None
+        if not _is_auth_credential(value):
+            return None
+    return f"{prefix}{open_quote}<redacted: {label}>{close_quote}"
+
+
+def _redact_kv(text, kw_re, val_re):
+    parts = []
+    pos = 0
+    for head in _KV_HEAD_RE.finditer(text):
+        if head.start() < pos:
+            continue
+        key = head.group("key")
+        kw_match = kw_re.search(key)
+        if kw_match is None:
+            continue
+        val_match = val_re.match(text, head.end())
+        if val_match is None:
+            continue
+        replacement = _format_kv_redaction(head.group("prefix"), key, kw_match.group(0), val_match, text)
+        if replacement is None:
+            continue
+        parts.append(text[pos:head.start()])
+        parts.append(replacement)
+        pos = val_match.end()
+    if not parts:
+        return text
+    parts.append(text[pos:])
+    return "".join(parts)
+
+
+def _redact_worker_marker(match):
+    prefix = match.group(0)[: match.start(2) - match.start(0)]
+    return f"{prefix}<redacted: worker token>"
+
+
+def _find_url_body_end(text, start, limit):
+    idx = start
+    while idx < limit:
+        ch = text[idx]
+        if ch.isspace() or ch in "\"<>`":
+            break
+        idx += 1
+    return idx
+
+
+def _first_url_delim(text, start=0):
+    return min(
+        (pos for pos in (text.find("/", start), text.find("?", start), text.find("#", start)) if pos != -1),
+        default=-1,
+    )
+
+
+def _redact_single_url_body(body):
+    if not body or body.startswith("[") or "@" not in body or ":" not in body:
+        return body
+    colon = body.find(":")
+    user = body[:colon]
+    if any(ch in user for ch in "/?#[]"):
+        return body
+    after_colon = body[colon + 1:]
+    if after_colon.startswith("<redacted:") or after_colon.startswith("<redacted…"):
+        return body
+    first_delim = _first_url_delim(after_colon)
+    at_before_delim = after_colon.rfind("@", 0, first_delim) if first_delim != -1 else after_colon.rfind("@")
+    if at_before_delim != -1:
+        at_idx = at_before_delim
+    elif first_delim != -1:
+        before_delim = after_colon[:first_delim]
+        # Non-empty user with digits before /, ?, or # is ambiguous with host:port/path.
+        if user and (not before_delim or _PURE_DIGITS_RE.fullmatch(before_delim)):
+            return body
+        at_idx = after_colon.find("@", first_delim + 1)
+        if at_idx == -1:
+            return body
+        next_delim = _first_url_delim(after_colon, at_idx + 1)
+        at_idx = after_colon.rfind("@", at_idx, next_delim) if next_delim != -1 else after_colon.rfind("@", at_idx)
+    else:
+        return body
+    if at_idx == 0:
+        return body
+    after_at = after_colon[at_idx + 1:]
+    if not after_at or after_at[0] in "/?#@":
+        return body
+    return f"{user}:<redacted: password>{after_colon[at_idx:]}"
+
+
+def _redact_url_userinfo(text):
+    matches = list(_URL_SCHEME_RE.finditer(text))
+    if not matches:
+        return text
+    parts = []
+    pos = 0
+    for idx, match in enumerate(matches):
+        body_start = match.end()
+        if body_start < pos:
+            continue
+        limit = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
+        body_end = _find_url_body_end(text, body_start, limit)
+        parts.append(text[pos:body_start])
+        parts.append(_redact_single_url_body(text[body_start:body_end]))
+        pos = body_end
+    parts.append(text[pos:])
+    return "".join(parts)
 
 
 def _redact_generic_token(match):
     token = match.group(0)
-    stripped = token.rstrip(".,;:!?")
+    stripped = token.rstrip(".,;:!?…")
     suffix = token[len(stripped):]
     if len(stripped) < 32 or "/" in stripped or "\\" in stripped or HEX_RE.fullmatch(stripped):
         return match.group(0)
@@ -427,13 +672,20 @@ def redact_secrets(text):
     if "PRIVATE KEY" in text:
         text = PEM_PRIVATE_KEY_RE.sub("<redacted: private key>", text)
         text = PEM_UNTERMINATED_RE.sub("<redacted: private key>", text)
+    if "odd-flow-worker:" in text.lower():
+        text = WORKER_MARKER.sub(_redact_worker_marker, text)
     if "://" in text and "@" in text:
-        text = URL_USERINFO_RE.sub(r"\1<redacted: password>\3", text)
-    text = AUTH_HEADER_RE.sub(r"\1<redacted: token>", text)
+        text = _redact_url_userinfo(text)
+    if "authorization" in text.lower():
+        text = AUTH_HEADER_RE.sub(r"\1<redacted: token>", text)
+    if "--" in text:
+        text = CLI_FLAG_SECRET_RE.sub(_redact_cli_flag, text)
+    if ":" in text or "=" in text:
+        text = _redact_kv(text, _KV_PW_KEY_RE, _KV_PW_VAL_RE)
     for pattern, label in KNOWN_TOKEN_PATTERNS:
         text = pattern.sub(f"<redacted: {label}>", text)
     if ":" in text or "=" in text:
-        text = KEY_VALUE_SECRET_RE.sub(_redact_key_value, text)
+        text = _redact_kv(text, _KV_OTHER_KEY_RE, _KV_OTHER_VAL_RE)
     text = GENERIC_TOKEN_RE.sub(_redact_generic_token, text)
     return text
 
@@ -465,7 +717,7 @@ def _sanitize_history_entry(text):
         chunk = stripped[:PROMPT_RAW_MAX_CHARS]
         last_nl = max(chunk.rfind("\n"), chunk.rfind("\r"))
         if last_nl >= PROMPT_HISTORY_MAX_CHARS:
-            redacted = redact_secrets(chunk[:last_nl].rstrip("\r\n")).strip()
+            redacted = redact_secrets(chunk[:last_nl]).strip()
         else:
             redacted = redact_secrets(chunk)
             redacted = redacted[:-512].strip() if len(redacted) > 512 else ""
@@ -492,11 +744,21 @@ def read_prompt_history(session_id):
     if path is None:
         return []
     try:
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(path, flags)
-        with os.fdopen(fd, "r", encoding="utf-8") as stream:
+        opened = _open_prompt_session_read(path)
+        if opened is None:
+            return []
+        fd, info = opened
+        try:
+            if time.time() - info.st_mtime > PROMPT_HISTORY_MAX_AGE_SECONDS:
+                os.close(fd)
+                return []
+            stream = os.fdopen(fd, "r", encoding="utf-8")
+        except BaseException:
+            os.close(fd)
+            raise
+        with stream:
             loaded = json.load(stream)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return []
     if not isinstance(loaded, list):
         return []
@@ -517,20 +779,50 @@ def write_prompt_history(session_id, entries):
         entry = _sanitize_history_entry(item)
         if entry is not None:
             sanitized.append(entry)
+    payload = sanitized[-PROMPT_HISTORY_LIMIT:]
+    dir_fd = None
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(path, flags, 0o600)
+        tmp_name = secrets.token_hex(32)
+        if _DIR_FD_SUPPORTED:
+            dir_fd = open_prompt_sessions_dir(create=True)
+            if dir_fd is None:
+                return
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+            fd = os.open(tmp_name, flags, 0o600, dir_fd=dir_fd)
+            tmp_target = tmp_name
+            dst_target = path.name
+            replace_kwargs = {"src_dir_fd": dir_fd, "dst_dir_fd": dir_fd}
+            unlink_kwargs = {"dir_fd": dir_fd}
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+            tmp_target = path.parent / tmp_name
+            dst_target = path
+            fd = os.open(tmp_target, flags, 0o600)
+            replace_kwargs = {}
+            unlink_kwargs = {}
         try:
-            if os.name != "nt" and hasattr(os, "fchmod"):
-                os.fchmod(fd, 0o600)
-        except Exception:
-            os.close(fd)
+            try:
+                if os.name != "nt" and hasattr(os, "fchmod"):
+                    os.fchmod(fd, 0o600)
+                stream = os.fdopen(fd, "w", encoding="utf-8")
+            except BaseException:
+                os.close(fd)
+                raise
+            with stream:
+                json.dump(payload, stream, ensure_ascii=False)
+            os.replace(tmp_target, dst_target, **replace_kwargs)
+        except BaseException:
+            try:
+                os.unlink(tmp_target, **unlink_kwargs)
+            except OSError:
+                pass
             raise
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(sanitized[-PROMPT_HISTORY_LIMIT:], stream, ensure_ascii=False)
-    except (OSError, ValueError):
+    except (OSError, ValueError, TypeError):
         pass
+    finally:
+        if dir_fd is not None:
+            os.close(dir_fd)
 
 
 def record_prompt_history(session_id, prompt):
