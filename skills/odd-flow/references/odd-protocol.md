@@ -56,7 +56,7 @@ Load `tracking.md` and create the feature document before the first source write
 
 - Small inline tasks: short unsectioned close covering the verified outcome and applicable items below.
 - Large tasks (with a feature document) or requests where role workers ran: use these five sections in order, in the user's language, omitting empty sections and without padding:
-  1. What changed: behavior before and after in plain words, then files and commits.
+  1. What changed: behavior before and after in plain words, then files and commits; key decisions, if non-trivial, with the driving constraint and the ruled-out alternative; a reading guide: a one-line flow if the change spans components (`entry -> service -> persistence`), then 3-6 `path::symbol — role` entries in execution or data-flow order, symbols checked against the diff, no code blocks.
   2. What was verified: each check with its observed result; when workers ran, name the profile and roles used.
   3. Pending and risks: failed, skipped or pending checks; residual risks (writer `risks:`, verifier `advisories`/`unverified`, and items the writer judged missing even when `risks:` says `Risk: none`); worker prompts answered (`escalation.md`); for code changes, `Risk: item N (reason)` or `Risk: none` (before `Risk: none`, check whether the diff changes code unrequested behavior also uses—that is item 3); if `Risk:` names a high-risk item, add `Review: done | declined | skipped (<reason>)` (`review.md`), omitted with `Risk: none`.
   4. New issues: reported out-of-scope bugs, unfixed in-branch (follow-ups for the person).

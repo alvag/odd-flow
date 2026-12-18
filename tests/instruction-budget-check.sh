@@ -80,8 +80,8 @@ PY
 }
 
 check_always_sync
-check 'always-read set' 2560 "${always[@]}"
-check 'low-risk path' 5060 "${always[@]}" \
+check 'always-read set' 2601 "${always[@]}"
+check 'low-risk path' 5106 "${always[@]}" \
     "$skill/references/delegation.md" \
     "$skill/references/orca-dispatch.md"
 

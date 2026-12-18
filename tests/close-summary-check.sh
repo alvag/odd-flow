@@ -36,6 +36,15 @@ need_in "$s1" 'behavior before and after in plain words' &&
     need_in "$s1" 'files and commits' ||
     fail 'section 1 (What changed) must require before/after behavior, files and commits'
 
+need_in "$s1" 'key decisions, if non-trivial, with the driving constraint and the ruled-out alternative' ||
+    fail 'section 1 (What changed) must explain non-trivial key decisions with the driving constraint and the ruled-out alternative'
+
+need_in "$s1" 'a reading guide: a one-line flow if the change spans components' &&
+    need_in "$s1" '3-6 `path::symbol — role` entries in execution or data-flow order' &&
+    need_in "$s1" 'symbols checked against the diff' &&
+    need_in "$s1" 'no code blocks' ||
+    fail 'section 1 (What changed) must give a flow-ordered reading guide of 3-6 verified path::symbol entries without code blocks'
+
 s2=$(grep -F '2. What was verified:' <<< "$close")
 need_in "$s2" 'each check with its observed result' &&
     need_in "$s2" 'when workers ran, name the profile and roles used' ||
