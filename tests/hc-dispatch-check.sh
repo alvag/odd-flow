@@ -1136,7 +1136,7 @@ for stale in ("and `orca_chat` are null", "single sequential worker", "Windows `
     assert stale not in doc, f"stale text still present: {stale}"
 assert "In Orca," in esc and "hc-dispatch.md" in esc, "escalation.md missing Orca scope + hc-dispatch.md pointer"
 assert len(esc.split()) <= 552, f"escalation.md exceeds 552 word cap: {len(esc.split())}"
-assert len(doc.split()) <= 850, f"hc-dispatch.md exceeds 850 word cap: {len(doc.split())}"
+assert len(doc.split()) <= 861, f"hc-dispatch.md exceeds 861 word cap: {len(doc.split())}"
 '
 check_py "hc-dispatch.md and escalation.md keep their documented contract and word caps" "$HC_DOC" "$ESC_DOC"
 

@@ -17,10 +17,10 @@ Record dependencies as `(after T#)` in feature doc `## Tasks` `Route` column (no
 
 ## Wait for completion
 
-Run `hc wait <terminal> --json` or `hc wait --children any --json` — **one wait per tool call, never sleep or poll**. `hc` delivers child news once and argv workers lack launch tasks, so key completion on `report_file`: handle `children` and check outstanding `report_file`s on every return.
+Run `hc wait <terminal> --json` or `hc wait --children any --json` — one wait per tool call, never sleep or poll. `hc` delivers child news once and argv workers lack launch tasks, so key completion on `report_file`: handle `children` and check outstanding `report_file`s on every return.
 
 - `reason: "timeout"` (180s): check `report_file` or `hc read <terminal> --lines 40`; re-wait on screen/turn/report progress. After 2 consecutive 180s `timeout` check-ins without progress: `hc read`, stop once with `hc interrupt <terminal>`, and apply [delegation.md](delegation.md#correction-bounds) correction bounds.
-- `reason: "message"`: end only the shell tool call — **never end your turn idle while workers remain active** (unless waiting on the person); handle the delivered message, check outstanding `report_file`s and live children with `hc get <terminal> --json`, and start a fresh `hc wait` if any remains.
+- `reason: "message"`: end only the shell tool call — never end your turn idle while workers remain active (unless waiting on the person); handle the delivered message, check outstanding `report_file`s and live children with `hc get <terminal> --json`, and start a fresh `hc wait` if any remains.
 - `status: "idle"` or `status: null` at `turn == 0` right after launch: check `report_file` first (complete means done); then inspect briefly, re-wait once started.
 - `status: "blocked"`, `"error"`, or `reason: "exit"`: `hc read <terminal> --lines 80`; see [Blocked prompts and questions](#blocked-prompts-and-questions) and [escalation.md](escalation.md) (user decisions to person only).
 
@@ -30,7 +30,7 @@ Run `hc wait <terminal> --json` or `hc wait --children any --json` — **one wai
 - **Permission prompts** (`status: "blocked"` / note): `hc read <terminal> --lines 80` and classify via [escalation.md](escalation.md) ("The main session settles" / "Goes to the person"):
   - Pre-check: right before `hc keys`, re-check `hc get <terminal> --json` (still `blocked`, same `turn` and `status_ms`); abort if changed.
   - Person-only (trust/hooks, settings, outside worktree/scratch, persist/always-allow): leave unanswered; give person terminal address and exact prompt.
-  - In-scope: send exact on-screen allow-once key(s) via `hc keys <terminal> ...` (never always-allow/persist; **never `hc send --force`**); re-read/wait.
+  - In-scope: send exact on-screen allow-once key(s) via `hc keys <terminal> ...` (never always-allow/persist; never `hc send --force`, which types even into a blocked program and may answer its dialog); re-read/wait.
   - Out-of-scope: send exact on-screen deny/cancel key(s) via `hc keys <terminal> ...`, re-read/wait; if guidance is needed once idle, send plain `hc send <terminal>` (fresh per-turn `report_file`).
   - Record every answered prompt (terminal, command, allow/deny, reason).
 - **Worker questions** (`status: interaction_required`, closed `question:` options in `report_file`): workers never run `hc` or interactive ask tools, ending turns via `report_file`. Settle via [escalation.md](escalation.md) or relay to person; reply via `hc send <terminal>` with fresh per-turn `report_file`, then `hc wait <terminal> --json` / `--children any`.
