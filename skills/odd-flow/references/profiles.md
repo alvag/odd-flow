@@ -46,6 +46,7 @@ Each profile's parent mode is `organic` (default, `mode-organic.md`) or `full-de
 When `T3CODE_THREAD_ID` holds a valid thread id and neither Orca nor `hc` is active, `show` adds a `t3:` line, and `show --json` and `resolve --json` add `t3_thread`. `resolve --json` also adds `t3_target`, the `target` for T3 Code's `delegate_task` (`driverKind`, plus `model` and `options` when the profile sets a model and an effort), if the role's agent is Claude, Codex or Antigravity and is not the session's agent.
 
 A switch applies from the next request, with no new session: load the mode file the latest `mode:` line names.
+
 ## Which profile applies
 
 `profile.py` resolves it again on every call, in this order:
