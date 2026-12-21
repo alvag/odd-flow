@@ -41,7 +41,7 @@ DEFAULT_MODE = "organic"
 MODE_ENV = "ODD_ORCHESTRATOR_MODE"
 WORKFLOW_FIELDS = ("orchestratorMode",)
 # Claude Code exposes no model list; when Orca lists none either, these ids are suggestions, reported as unverified.
-CLAUDE_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
+CLAUDE_MODELS = ("claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5")
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # Orca lists xhigh for some Antigravity models, but worker-start refuses it.
 ANTIGRAVITY_EFFORTS = ("low", "medium", "high")
