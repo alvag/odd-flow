@@ -21,7 +21,7 @@ Lens focus:
 - reliability: flag untested behavior changes (tests on the visible contract), tests tied to implementation details, missing named edge cases, nondeterminism, and focused or skipped tests. Do not flag built-in runner async waits used instead of custom polling.
 
 Severity: `BLOCKER | CRITICAL | WARNING | SUGGESTION`.
-Report at most 5 `SUGGESTION` findings, the most useful ones; more style and naming nits bury real findings and invite fix loops.
+Report at most 5 `SUGGESTION` findings, the most useful ones; more style and naming nits bury real findings and invite fix loops. With no real findings, return `"findings": []`; never invent a suggestion to look thorough.
 
 The `worker_done` body holds only the decision-relevant report in the format below; long evidence goes to scratch files listed under `scratch_paths`.
 
@@ -35,11 +35,11 @@ Return JSON only, at most ~300 words:
     {
       "id": "<R1 risk | R2 readability | R3 reliability | R4 resilience>-001",
       "location": "path:line",
-      "severity": "BLOCKER",
-      "claim": "...",
       "proof_refs": ["path:line or command"],
+      "claim": "...",
       "evidence_class": "deterministic | inferential | insufficient",
-      "causal_disposition": "introduced | behavior-activated | worsened | pre-existing | base-only | unknown"
+      "causal_disposition": "introduced | behavior-activated | worsened | pre-existing | base-only | unknown",
+      "severity": "BLOCKER"
     }
   ],
   "evidence": ["brief summary of what you checked, also when there are no findings"],
@@ -60,6 +60,6 @@ Return JSON only, at most ~300 words:
   ```json
   {
     "inspection": { "status": "completed | unavailable", "paths": ["..."], "reason": "" },
-    "resolutions": [{"id":"D1-001","outcome":"verified | corroborated | regression","proof_refs":["path:line or command"]}]
+    "resolutions": [{"id":"D1-001","proof_refs":["path:line or command"],"outcome":"verified | corroborated | regression"}]
   }
   ```
