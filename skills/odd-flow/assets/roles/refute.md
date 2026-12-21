@@ -15,7 +15,7 @@ Return JSON only, at most ~200 words:
 ```json
 {
   "results": [
-    { "finding_id": "R1-001", "outcome": "corroborated | refuted | inconclusive", "proof_refs": ["path:line or command"] }
+    { "finding_id": "R1-001", "proof_refs": ["path:line or command"], "outcome": "corroborated | refuted | inconclusive" }
   ],
   "scratch_paths": ["..."]
 }
