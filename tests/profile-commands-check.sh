@@ -85,7 +85,7 @@ expect "discover: text mode lists a model without efforts by id" "claude-haiku-4
 for scenario in fail badjson empty; do
   out=$(run ORCA_FAKE_MODELS="$T/m/$scenario" python3 -I "$P" discover --json); ec=$?
   expect "discover: $scenario falls back to the codex cache" '"id": "codex", "models": [{"id": "gpt-a", "efforts": ["low", "high"]}], "verified": true, "source": "codex models cache"}' "$out" 0 $ec
-  expect "discover: $scenario falls back to the built-in claude list" '"id": "claude", "models": [{"id": "claude-opus-5-5", "efforts": ["low", "medium", "high", "xhigh", "max"]}' "$out" 0 $ec
+  expect "discover: $scenario falls back to the built-in claude list" '"id": "claude", "models": [{"id": "claude-opus-5-6", "efforts": ["low", "medium", "high", "xhigh", "max"]}' "$out" 0 $ec
   expect "discover: $scenario marks the claude list unverified" '"verified": false, "source": "built-in list"' "$out" 0 $ec
 done
 

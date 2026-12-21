@@ -135,7 +135,7 @@ expect "no Engram installed: Claude command uses settings that disable Engram, a
 
 cp "$EX" "$T/profiles.json"
 ARGS="resolve verify --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1); ec=$?
-expect "file default applies" '"--model", "claude-opus-5-5", "--effort", "high"' "$out" 0 $ec
+expect "file default applies" '"--model", "claude-opus-5-6", "--effort", "high"' "$out" 0 $ec
 
 ARGS="resolve verify --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_PROFILE=claude-codex); ec=$?
 expect "env overrides default" '"--agent", "codex", "--model", "gpt-6.2-sol"' "$out" 0 $ec
@@ -153,7 +153,7 @@ ARGS="resolve verify --json"; out=$(run CODEX_THREAD_ID=th-2); ec=$?
 expect "other session not affected by binding" '"profile": "claude", "profile_source": "file default"' "$out" 0 $ec
 
 ARGS="resolve review-readability --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_PROFILE=claude-codex); ec=$?
-expect "lens override" '"--agent", "claude", "--model", "claude-sonnet-5-5"' "$out" 0 $ec
+expect "lens override" '"--agent", "claude", "--model", "claude-sonnet-5-6"' "$out" 0 $ec
 
 ARGS="resolve review-risk --json"; out=$(run CLAUDE_CODE_SESSION_ID=s1 ODD_PROFILE=claude-codex); ec=$?
 expect "lens falls back to review" '"entry_role": "review"' "$out" 0 $ec
