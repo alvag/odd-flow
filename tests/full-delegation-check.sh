@@ -42,9 +42,10 @@ for rule in \
   "Never delegate for size, file count, a large task alone, or price. Units of ~100 changed lines or less run inline." \
   '| Writer: parallel | Two or more independent units with disjoint edit surfaces' \
   '| Writer: context | `scripts/context.py` reports `holds`' \
-  'Run `python3 <skill-dir>/scripts/context.py` before the first write of each implementation unit' \
+  'delegate the next bounded unit over ~100 changed lines outside the small path | `write` |' \
+  'Run `python3 <skill-dir>/scripts/context.py` before the first write of each implementation unit that `Writer: context` can cover' \
   'The trigger threshold is `min(150000, max(1, floor(0.15 × window)))` tokens, or 150k when the model window is unknown. Set `ODD_FLOW_CONTEXT_WINDOW` to a positive integer to override the runtime window.' \
-  "Small path: inline" \
+  'Small path: inline; no write workers (other triggers in `delegation.md` still apply). This and the ~100-line rule win over `Writer: context`.' \
   "Inline otherwise: the parent runs the role itself, one unit at a time." \
   "fix inline when small and understood, otherwise relaunch once with the diagnosis and a new hypothesis" \
   'Write it inline or with one `write` worker.'

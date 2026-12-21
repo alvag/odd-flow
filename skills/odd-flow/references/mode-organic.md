@@ -5,7 +5,7 @@
 - Work inline by default. Launch a worker only when a trigger in this file or in `delegation.md` names its reason; never one worker per role by habit.
 - No trigger holds by default. When in doubt, work inline. Each trigger is mandatory only when its condition truly holds; record the reason in one line before launching.
 - Never delegate for size, file count, a large task alone, or price. Units of ~100 changed lines or less run inline.
-- Small path: inline; no workers.
+- Small path: inline; no write workers (other triggers in `delegation.md` still apply). This and the ~100-line rule win over `Writer: context`.
 - The parent writes a file outside the workspace only after the user names it and confirms the exact diff (see `delegation.md`, Files outside the workspace).
 
 ## Writing code
@@ -21,11 +21,11 @@
 | Trigger | Condition | Role |
 |---|---|---|
 | Writer: parallel | Two or more independent units with disjoint edit surfaces, each several minutes of work (several files or ~100+ changed lines), launched together in one turn | `write`, one per unit |
-| Writer: context | `scripts/context.py` reports `holds` (the parent context has reached the threshold below); delegate the next bounded unit | `write` |
+| Writer: context | `scripts/context.py` reports `holds` (the parent context has reached the threshold below); delegate the next bounded unit over ~100 changed lines outside the small path | `write` |
 
 ## Measuring context
 
-Run `python3 <skill-dir>/scripts/context.py` before the first write of each implementation unit, and quote its line in the one-line reason. Never estimate the context from the conversation's length when the script reports a number.
+Run `python3 <skill-dir>/scripts/context.py` before the first write of each implementation unit that `Writer: context` can cover, and quote its line in the one-line reason. Never estimate the context from the conversation's length when the script reports a number.
 
 - Measured: Claude Code, the last main-thread reply in the session transcript (input, cache creation and cache read); Codex, input tokens of the last `token_count` event in the session rollout, with the model's context window; Antigravity, the last `PLANNER_RESPONSE` in the conversation transcript (input, cache read and cache creation).
 - `unknown` (a missing file, no usage yet, no session id): judge the trigger yourself and say that the number was unavailable.
