@@ -44,6 +44,7 @@ need "$roles/verify.md" 'When a defect comes from copying an existing pattern in
 need "$roles/explore.md" 'If a probe or measurement that spawns a process fails with a sandbox denial such as `EPERM`, report it as blocked, quote the command and error, and leave the measurement to the parent. Never return it as "no output".'
 
 need "$roles/explore.md" '- Before reporting, stop every background process you started, with its children, and only those: by PID or task id, never by name or port (a name or port can match processes you did not start). If one cannot be stopped, list its PID and command under open questions.'
+need "$roles/explore.md" "- Keep tool outputs small: start with narrow searches and read only the lines or section you need. Widen whenever that misses or leaves a gap; never drop needed evidence to save tokens. Stop once sourced evidence settles the parent's decision."
 need "$roles/explore.md" '3. Open questions, what you did not read, and out-of-scope bugs (what, where, how to reproduce).'
 
 need "$roles/review.md" '"proof_refs": ["path:line or command"]'
