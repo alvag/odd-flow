@@ -10,7 +10,7 @@ Who writes, and the writer triggers, are the active mode file's rule. The trigge
 | Review | The user asks for review (ordinary or dual), or verification passed on a change that names a high-risk item | `review`, `refute`; dual also uses `review-second` |
 | Named agent | User explicitly requests another agent ("have Codex check this") | matching role |
 
-Optional `advise`: skip silently, with no default-agent fallback, when `profile.py resolve advise` reports `configured: false`; a configured `advise` may use its [role fallback](role-fallback.md) on an availability failure. One consultation per trigger, no back-and-forth, no other uses; pass context, options, and lean. Not a gate: nothing waits on it beyond its own answer, and the main session may set it aside with a stated reason.
+Optional `advise`: skip silently, with no default-agent fallback, when `profile.py resolve advise` reports `configured: false`; a configured `advise` may use its [role fallback](role-fallback.md) on an availability failure. One consultation per trigger, no back-and-forth, no other uses; pass context, options, and lean; for (3), only symptom, reproduction steps and pinned commit, omitting failed attempts and lean. Not a gate: nothing waits on it beyond its own answer, and the main session may set it aside with a stated reason.
 
 Triggers name roles, not runtimes; missing Orca never stops work.
 
@@ -36,7 +36,7 @@ Hooks check surfaces at [supported writer launches](guards.md#writer-launch-admi
 
 ## Files outside the workspace
 
-In both modes, only the parent may write a file outside the workspace: the user must name the file, see the exact diff and confirm it before the write. Never delegate it. The workspace root is the Git top level, or the session's project directory without Git. An auto-approved Codex escalation can allow a write outside the workspace, but it does not satisfy the user's exact-diff confirmation requirement.
+In both modes, only the parent may write a file outside the workspace: the user must name the file, see the exact diff and confirm it before the write. Never delegate it. The workspace root is the Git top level, or the session's project directory without Git. Auto-approved Codex escalations never satisfy that confirmation.
 
 ## What the parent passes
 
