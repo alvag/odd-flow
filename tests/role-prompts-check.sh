@@ -33,6 +33,7 @@ need "$roles/verify.md" '- Before reporting, stop every background process you s
 need "$roles/verify.md" 'Mutation evidence (a temporary mutant that shows a test catches a broken check) is your job: make the mutant only in your probe copy, never in the repository.'
 need "$roles/verify.md" 'In a Git repository, make each copy a local clone into scratch (`git clone --shared --no-checkout`, then `git checkout --detach <commit>`) rather than `git worktree add`, which writes to the repository; outside Git, copy or extract from the shadow Git directory.'
 need "$roles/verify.md" 'Report any skip caused by the copy under `unverified`.'
+need "$roles/verify.md" 'For each test suite, report under `commands` how many tests ran and how many were skipped when the runner prints them. A skipped test that covers a criterion counts as `unverified`, never as a pass, even when the suite exits 0.'
 need "$roles/verify.md" 'identify what establishes it (a caller, documented behavior, an invariant, a reproduced fault or a safety boundary), reuse the rule that already enforces it, and cite the covering test or report the concrete gap'
 need "$roles/verify.md" 'Do not demand changes for hypothetical uses or a preferred design'
 need "$roles/verify.md" 'Check `## Done evidence` and consumer-side invariants: a success signal alone is not proof—check that the intended recipient can use the result, that rejection leaves protected state intact (stored data byte-identical after rejected commands, hash before and after), and that pre-existing commands stay unchanged against the base commit copy'
@@ -148,6 +149,9 @@ for role in explore write verify review refute advise; do
     grep -qF -- 'holds this whole report' "$roles/$role.md" && fail "$role.md: old whole-report paragraph"
     grep -qF -- 'tokens:' "$roles/$role.md" && fail "$role.md: token budget replaced by word budget"
 done
+need "$roles/advise.md" 'in one of two shapes: the context, the options, and what the main session leans toward; or, for a stuck failure, only the symptom, reproduction steps and pinned commit.'
+need "$roles/advise.md" 'state what observation would falsify your diagnosis'
+need "$delegation" 'pass context, options, and lean; for (3), only symptom, reproduction steps and pinned commit, omitting failed attempts and lean.'
 need "$roles/advise.md" 'Recommendation'
 need "$roles/advise.md" 'Unnamed risks'
 need "$roles/advise.md" 'Check before proceeding'
