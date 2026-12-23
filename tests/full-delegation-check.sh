@@ -159,6 +159,21 @@ profiles_doc=$(cat "$S/references/profiles.md")
 has "profiles.md: documents resolve --terminal" 'resolve <role> --terminal' "$profiles_doc"
 delegation=$(cat "$S/references/delegation.md")
 has "both modes: external file confirmation" 'In both modes, only the parent may write a file outside the workspace: the user must name the file, see the exact diff and confirm it before the write. Never delegate it.' "$delegation"
+bounds=$(tr -d '\r' < "$S/references/delegation.md" | awk '/^## / { listed = ($0 == "## Correction bounds") } listed')
+for rule in \
+  'Verifier code blockers: fix all in one batch, then recheck only those blockers and their direct regressions, never a new full sweep.' \
+  'Repeat unasked for remaining or new blockers while each round closes a blocker or tests a new cause.' \
+  'From round 2, name the failure class and ask for every other case of it; fix them with one shared rule and test each.' \
+  'After 3 failed fixes for the same cause (a fix that introduces a regression counts), rethink from the root instead of patching again.' \
+  'Advisories and pre-existing base issues the change did not worsen never start a round.' \
+  'Stop only for a genuine human decision, an explicit user or budget limit, or the same blocker returning with no new hypothesis; leave the unit `partial` with attempts logged, the next step to resume first and any human decision.' \
+  'Setup blockers return to the parent outside this bound; do not send them to a writer as code fixes.' \
+  "Exhausting a worker's bound ends the worker cycle, not the unit"
+do has "both modes, correction bounds: ${rule:0:60}" "$rule" "$bounds"; done
+lacks "both modes: no fixed verifier correction cap" 'new findings earn no round' "$bounds"
+has "both modes: wake steps point to the Windows closed-terminal Codex rule" 'On Windows, before correcting a closed-terminal Codex writer, follow [the Codex wake rules](orca-codex.md#when-orca-wakes-you).' "$(sed -n '/^## When Orca wakes you$/,/^## Without Orca$/p' "$S/references/orca-dispatch.md")"
+has "full delegation: units sharing a file run sequentially" "units sharing a file run sequentially" "$(cat "$S/references/mode-full-delegation.md")"
+has "dual review keeps its two-round limit" 'At most two correction rounds; escalate survivors to the user.' "$(cat "$S/references/review.md")"
 organic_core=$(cat "$S/assets/core-block.md")
 [[ "$organic" == *"outside the workspace"*"confirms the exact diff"* && "$organic_core" == *"outside the workspace"*"confirms the exact diff"* ]] \
   && ok "organic: external file confirmation reachable" || ko "organic: external file confirmation reachable" "missing from mode-organic.md or core-block.md"
