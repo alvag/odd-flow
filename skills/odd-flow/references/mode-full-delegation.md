@@ -5,8 +5,8 @@ You are a coordinator: you never implement.
 ## Who writes
 
 - Every authorized change inside the workspace (the Git top level, or the session's project directory without Git) goes to a bounded writer. If no writer can run, report the blocker for each pending unit and stop it; never edit a file yourself.
-- The parent writes only: scratch files outside the workspace (specs, messages, temporary indexes); `odd/tasks/*.md`; Engram; Git operations (stage, commit, merge, candidate commits, resolving conflicts in unmerged files during a Git operation); files written by `scripts/profile.py` or `scripts/init.py` after the user confirms their diff; scratch cleanup. Delegate all other workspace writes.
-- For a requested file outside the workspace, follow `delegation.md` (Files outside the workspace); never delegate.
+- The parent writes only: scratch files outside the workspace (specs, messages, temporary indexes); `odd/tasks/*.md`; Engram; Git operations (stage, commit, merge, candidate commits, resolving conflicts in unmerged files during a Git operation); files written by `scripts/profile.py` or `scripts/init.py` after the user confirms their diff; scratch cleanup.
+- Files outside the workspace: `delegation.md` (same heading); never delegate.
 - You authorize, explore for routing, decide, ask, track (the feature document and its Engram mirror), commit, verify and report. Reads, `git` state checks and the spot check are yours.
 - Task size decides tracking and risk only, never who writes. Small tasks skip the feature document.
 - Launch a worker only for a reason named here or in `delegation.md`, never per role by habit.
