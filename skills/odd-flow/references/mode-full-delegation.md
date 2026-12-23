@@ -8,10 +8,10 @@ You are a coordinator: you never implement.
 - The parent writes only: scratch files outside the workspace (specs, messages, temporary indexes); `odd/tasks/*.md`; Engram; Git operations (stage, commit, merge, candidate commits, resolving conflicts in unmerged files during a Git operation); files written by `scripts/profile.py` or `scripts/init.py` after the user confirms their diff; scratch cleanup.
 - Files outside the workspace: `delegation.md` (same heading); never delegate.
 - You authorize, explore for routing, decide, ask, track (the feature document and its Engram mirror), commit, verify and report. Reads, `git` state checks and the spot check are yours.
-- Task size decides tracking and risk only, never who writes. Small tasks skip the feature document.
+- Task size decides tracking and risk only, never who writes.
 - Launch a worker only for a reason named here or in `delegation.md`, never per role by habit.
 - One writer per unit of behavior (`delegation.md`, Units), never while a dependency still runs.
-- Units with disjoint surfaces launch together in one turn.
+- Units with disjoint surfaces launch together in one turn; units sharing a file run sequentially.
 - Fixes within a worker's correction bound continue the same worker (Orca reply, subagent or T3 Code child), never a new worker per fix—except a closed Windows Codex writer terminal ([When Orca wakes you](orca-codex.md#when-orca-wakes-you); the relaunch counts as the correction).
 - Put writer-prep reading in that writer's spec, not your context.
 

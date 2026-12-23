@@ -172,7 +172,8 @@ for rule in \
 do has "both modes, correction bounds: ${rule:0:60}" "$rule" "$bounds"; done
 lacks "both modes: no fixed verifier correction cap" 'new findings earn no round' "$bounds"
 has "both modes: wake steps point to the Windows closed-terminal Codex rule" 'On Windows, before correcting a closed-terminal Codex writer, follow [the Codex wake rules](orca-codex.md#when-orca-wakes-you).' "$(sed -n '/^## When Orca wakes you$/,/^## Without Orca$/p' "$S/references/orca-dispatch.md")"
-has "review keeps its two-round limit" 'At most two correction rounds; escalate survivors to the user.' "$(cat "$S/references/review.md")"
+has "full delegation: units sharing a file run sequentially" "units sharing a file run sequentially" "$(cat "$S/references/mode-full-delegation.md")"
+has "dual review keeps its two-round limit" 'At most two correction rounds; escalate survivors to the user.' "$(cat "$S/references/review.md")"
 organic_core=$(cat "$S/assets/core-block.md")
 [[ "$organic" == *"outside the workspace"*"confirms the exact diff"* && "$organic_core" == *"outside the workspace"*"confirms the exact diff"* ]] \
   && ok "organic: external file confirmation reachable" || ko "organic: external file confirmation reachable" "missing from mode-organic.md or core-block.md"
