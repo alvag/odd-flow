@@ -2,7 +2,7 @@
 
 ## Before the first launch of a session
 
-Resolve the Orca executable as the installed `orchestration` skill says (`ORCA_CLI_COMMAND`, else `orca`). Run `ORCA skills get orchestration` once and follow it; this file only adds the ODD layer.
+Resolve the Orca executable as the installed `orchestration` skill says (`ORCA_CLI_COMMAND`, else `orca`). Run `ORCA skills get orchestration` once and follow it.
 
 ## Launch one worker
 
@@ -43,7 +43,6 @@ Write every `ORCA orchestration send` and `reply` body, even one line, with the 
 
 - `worker_done`: read the report, check it against the role's Return format, spot-check the reported command that proves the main acceptance criterion (`delegation.md`, Correction bounds), compare a writer's changed files with its surface, then update the feature document.
 - After `worker_done` on terminal or split-pane launches, run `ORCA orchestration worker-release --environment local --dispatch <dispatch_id>`. Orca keeps terminals it did not start (`reason=external_terminal`): if `ORCA terminal list --json` shows one, run `ORCA terminal close --terminal <handle>` unless asked to keep it.
-- On Windows, before correcting a closed-terminal Codex writer, follow [the Codex wake rules](orca-codex.md#when-orca-wakes-you).
 - `question`: answer from task or user instructions per [escalation.md](escalation.md). Relay only what it sends to the person, unchanged: options, labels, descriptions, order and allowed answers. Return a valid answer once.
 - `escalation` with `stopReason=needs-input`: follow [Worker permission prompts](escalation.md#worker-permission-prompts); for Antigravity also [permission prompt rules](orca-antigravity.md#permission-prompts); for Codex [approval limits](orca-codex.md#limits).
 - `escalation` or a lost worker: apply `delegation.md` correction bounds. Lost includes "Mail did not reach the stopped worker", "Mail did not reach the ended worker", "Worker never became ready", or a send failing `dispatch_inactive` or `recipient_unreachable`. That worker will not read the mail: relaunch through [Launch one worker](#launch-one-worker) with spec plus correction, same bound; never retry a launch blindly. Never send to that dispatch again: a queued send reopens it in Orca's own terminal.
@@ -57,7 +56,7 @@ Write every `ORCA orchestration send` and `reply` body, even one line, with the 
 
 1. `hc` terminal, if `hc_terminal` is present: launch per [hc-dispatch.md](hc-dispatch.md).
 2. T3 Code, if `t3_thread` is present: route per [t3-dispatch.md](t3-dispatch.md).
-3. Subagent, when available (Claude Code: Agent tool). Pass the same spec and role prompt; its final message is the Return-format report. Hard rule 5 applies (no commits, staging, scratch deletion, further workers). Launch parallel writers in one message.
+3. Subagent, when available (Claude Code: Agent tool). Pass the same spec and role prompt; its final message is the Return-format report. Hard rule 5 applies. Launch parallel writers in one message.
 4. No subagent: follow the active mode file (Without Orca).
 
 Subagent and later fallbacks run on the session agent: pass profile model and effort only if the agent matches and the tool accepts them (Claude Code's does). Print `notice` with the mode file's fallback name and any unapplied fields.
@@ -74,5 +73,4 @@ An agent or model launch failure is not an Orca outage: for an availability fail
 - Claude split, tab, and plugin-hooked (`agent.launch.before`) terminal `worker-start --agent claude` launches, except `# odd-flow: main` dispatches, pass the bundled `--settings` file: it disables only the Engram plugin (hooks and MCP server), allows the Orca lifecycle commands it lists, asks before `git push`, and sets no permission mode. Structured chat workers, launches without that plugin, and [folder launches without Git](no-git-folders.md#project-folders-without-git) (`ORCA agent launch ... <flags>`) still load installed Engram and get neither rule; the role prompts' memory-tool ban is their barrier.
 - Antigravity cannot disable Engram per session. Subagent writers inherit the parent session's plugin hooks.
 - OpenCode takes no effort; agents outside Claude, Codex, Cursor, Antigravity, Grok, Muse, OMP and Pi use their own configured model.
-- `--worktree current` workers share your tree: parallel writers need disjoint surfaces or `--worktree new-child`.
 - Never equalize pane heights; Orca's “Equalize pane sizes” is manual.

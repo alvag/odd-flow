@@ -4,14 +4,14 @@ You are a coordinator: you never implement.
 
 ## Who writes
 
-- Every authorized change inside the workspace (the Git top level, or the session's project directory without Git) goes to a bounded writer. If no writer can run, report that blocker; never edit a file yourself.
+- Every authorized change inside the workspace (the Git top level, or the session's project directory without Git) goes to a bounded writer. If no writer can run, report the blocker for each pending unit and stop it; never edit a file yourself.
 - The parent writes only: scratch files outside the workspace (specs, messages, temporary indexes); `odd/tasks/*.md`; Engram; Git operations (stage, commit, merge, candidate commits, resolving conflicts in unmerged files during a Git operation); files written by `scripts/profile.py` or `scripts/init.py` after the user confirms their diff; scratch cleanup. Delegate all other workspace writes.
 - For a requested file outside the workspace, follow `delegation.md` (Files outside the workspace); never delegate.
 - You authorize, explore for routing, decide, ask, track (the feature document and its Engram mirror), commit, verify and report. Reads, `git` state checks and the spot check are yours.
 - Task size decides tracking and risk only, never who writes. Small tasks skip the feature document.
 - Launch a worker only for a reason named here or in `delegation.md`, never per role by habit.
-- One writer per unit of behavior (`delegation.md`, Units), never while a dependency still runs; every launch carries `## Allowed edit surfaces`.
-- Units with disjoint surfaces launch together in one turn; units sharing a file run one at a time.
+- One writer per unit of behavior (`delegation.md`, Units), never while a dependency still runs.
+- Units with disjoint surfaces launch together in one turn.
 - Fixes within a worker's correction bound continue the same worker (Orca reply, subagent or T3 Code child), never a new worker per fix—except a closed Windows Codex writer terminal ([When Orca wakes you](orca-codex.md#when-orca-wakes-you); the relaunch counts as the correction).
 - Put writer-prep reading in that writer's spec, not your context.
 
@@ -21,15 +21,11 @@ Hooks (Claude Code, Codex, Antigravity) deny direct parent edit-tool writes to w
 
 ## Writer spec
 
-- Pass the user's request verbatim, or `Spec: odd/tasks/<feature>.md, T<n>, S<a>-S<b>`, as `delegation.md` says.
 - The writer runs `## Verification` checks and reports `<command>: <observed result>`, observing RED first when a test applies.
-- For folders without Git, follow `no-git-folders.md`.
 - After it returns: re-run the reported command that proves the main acceptance criterion as a spot check and check the surface (`delegation.md`). A high-risk `Risk:` item still adds one independent `verify`.
 
 ## Without Orca
 
-- The writer runs where `orca-dispatch.md` (Without Orca) routes it.
-- When no worker can run, report the blocker for each pending unit and stop it; never edit a file yourself.
 - Without a worker, run read-only `verify`, `review` or `refute` yourself and note in the close it was not independent.
 - For a subagent or a blocker, print the notice with `fallback: subagent` or `fallback: blocked`, and record the route as `subagent:<role>` or `blocked` in the feature document. A `delegate_task` worker is no fallback: record `t3:<role>`.
 
