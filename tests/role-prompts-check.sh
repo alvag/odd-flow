@@ -145,7 +145,7 @@ need "$roles/write.md" 'D1-001'
 need "$roles/write.md" 'describe technical behavior'
 need "$roles/write.md" 'Never add `eslint-disable`, `ts-ignore`, `ts-expect-error` or equivalent'
 need "$roles/write.md" 'fix the cause'
-need "$roles/write.md" 'read your diff and remove what has no reason'
+need "$roles/write.md" '- Before returning, read your diff and remove what has no reason, only in lines this task added or changed, never in pre-existing surrounding code or unrelated files: redundant comments, speculative defensive wrappers or `try/catch` blocks on trusted internal paths, type-escape casts (such as `as any`; fix the type instead) and parallel re-implementations of existing helpers. If this changes anything, re-run your verification checks before reporting.'
 need "$roles/write.md" '- <main-criterion command>: <result line>'
 need "$roles/write.md" '- <addition beyond the smallest change>: <evidence from the "Name the evidence" rule>'
 
