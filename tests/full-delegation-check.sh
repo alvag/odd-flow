@@ -44,7 +44,7 @@ for rule in \
   '| Writer: context | `scripts/context.py` reports `holds`' \
   'delegate the next bounded unit over ~100 changed lines outside the small path | `write` |' \
   'Run `python3 <skill-dir>/scripts/context.py` before the first write of each implementation unit that `Writer: context` can cover' \
-  'The trigger threshold is `min(150000, max(1, floor(0.15 × window)))` tokens, or 150k when the model window is unknown. Set `ODD_FLOW_CONTEXT_WINDOW` to a positive integer to override the runtime window.' \
+  'The growth threshold is `min(150000, max(1, floor(0.15 × window)))` tokens, or 150k when the window is unknown; `ODD_FLOW_CONTEXT_WINDOW` (positive integer) overrides the window.' \
   'Small path: inline; no write workers (other triggers in `delegation.md` still apply). This and the ~100-line rule win over `Writer: context`.' \
   "Inline otherwise: the parent runs the role itself, one unit at a time." \
   "fix inline when small and understood, otherwise relaunch once with the diagnosis and a new hypothesis" \
