@@ -1,18 +1,24 @@
 #!/usr/bin/env python3
-"""Measure the current agent session's context size for the writer context trigger.
+"""Measure the current agent session's context growth for the writer context trigger.
 
-Claude Code: the session transcript under $CLAUDE_CONFIG_DIR (default ~/.claude)
-records each reply's usage; the context is input + cache creation + cache read
-tokens of the last main-thread reply. The window is inferred: 1M when the latest
-main-thread model id carries [1m] or a main-thread reply in the tail exceeded
-200k tokens, otherwise 200k. Codex: the session rollout under $CODEX_HOME
-(default ~/.codex) records token_count events; the context is the last event's
-input tokens. Antigravity: the conversation transcript under $ANTIGRAVITY_APP_DATA_DIR
-(default ~/.gemini/antigravity-cli) records each model turn; the context is input +
-cache read + cache creation tokens of the last PLANNER_RESPONSE. Any other runtime,
-or a missing file, reports unknown with a reason.
-The trigger threshold is 15% of the model window, rounded down and clamped to
-1–150,000 tokens. With no known window it stays at 150,000. A positive integer in
+Scans the whole session transcript or rollout as a stream. For every runtime, the
+baseline is the lowest positive context reading of the session, zero readings are
+ignored, and growth is the latest positive reading minus the baseline.
+Claude Code: under $CLAUDE_CONFIG_DIR (default ~/.claude), main-thread non-synthetic
+assistant replies count input + cache creation + cache read tokens. The window is
+inferred: 1M when the latest main-thread model id carries [1m] (case-insensitive)
+or belongs to a native 1M family (claude-fable-* and claude-mythos-* any version,
+claude-opus >= 4.7, claude-sonnet >= 5, claude-haiku >= 5.5), otherwise 200k.
+A truthy CLAUDE_CODE_DISABLE_1M_CONTEXT (1, true, yes, on) disables both rules.
+A reading over 200k by a model id still proves 1M for that model id, even after
+switching away and back; another model id does not inherit it. Codex: under
+$CODEX_HOME (default ~/.codex),
+token_count events record input tokens and the model context window. Antigravity:
+under $ANTIGRAVITY_APP_DATA_DIR (default ~/.gemini/antigravity-cli), PLANNER_RESPONSE
+records count input + cache read + cache creation tokens. Any other runtime, or a
+missing file, reports unknown with a reason.
+The growth threshold is 15% of the model window, rounded down and clamped to
+1-150,000 tokens. With no known window it stays at 150,000. A positive integer in
 ODD_FLOW_CONTEXT_WINDOW overrides the runtime window.
 Always exits 0: a measurement never blocks work.
 """
@@ -21,62 +27,92 @@ import argparse
 import glob
 import json
 import os
+import re
 import sys
 
 THRESHOLD_CAP = 150_000
 CLAUDE_WINDOW = 200_000
 CLAUDE_LONG_WINDOW = 1_000_000
-TAIL_BYTES = 4 * 1024 * 1024
+CLAUDE_HINT = b'"assistant"'
+CODEX_HINT = b'"token_count"'
+ANTIGRAVITY_HINT = b'"PLANNER_RESPONSE"'
+TRUTHY = ("1", "true", "yes", "on")
+CLAUDE_ALWAYS_1M_RE = re.compile(r"(?:^|[./:])claude-(?:fable|mythos)-", re.IGNORECASE)
+CLAUDE_VERSIONED_RE = re.compile(
+    r"(?:^|[./:])claude-(opus|sonnet|haiku)-(\d{1,2})(?:-(\d{1,2})(?=$|[^0-9]))?(?=$|[^0-9])",
+    re.IGNORECASE,
+)
+CLAUDE_NATIVE_1M_MIN = {
+    "opus": (4, 7),
+    "sonnet": (5, 0),
+    "haiku": (5, 5),
+}
 
 
-def tail_lines(path):
-    """Last lines of a possibly large JSONL file, newest last."""
+def claude_model_is_1m(model):
+    if not model:
+        return False
+    if "[1m]" in model.lower():
+        return True
+    if CLAUDE_ALWAYS_1M_RE.search(model):
+        return True
+    match = CLAUDE_VERSIONED_RE.search(model)
+    if not match:
+        return False
+    family = match.group(1).lower()
+    version = (int(match.group(2)), int(match.group(3) or 0))
+    return version >= CLAUDE_NATIVE_1M_MIN[family]
+
+
+def records(path, hint):
+    """Yield parsed JSON object lines containing hint, streaming the whole file."""
     with open(path, "rb") as handle:
-        handle.seek(0, os.SEEK_END)
-        size = handle.tell()
-        handle.seek(max(0, size - TAIL_BYTES))
-        data = handle.read().decode("utf-8", errors="replace")
-    lines = data.splitlines()
-    return lines[1:] if size > TAIL_BYTES else lines
-
-
-def records(path):
-    for line in tail_lines(path):
-        try:
-            record = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(record, dict):
-            yield record
+        for raw in handle:
+            if hint not in raw:
+                continue
+            try:
+                record = json.loads(raw.decode("utf-8", errors="replace"))
+            except ValueError:
+                continue
+            if isinstance(record, dict):
+                yield record
 
 
 def claude(session_id):
     home = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
     matches = glob.glob(os.path.join(glob.escape(home), "projects", "*", glob.escape(session_id) + ".jsonl"))
     if not matches:
-        return None, None, f"no transcript for session {session_id} under {home}/projects"
-    tokens = None
-    peak = 0
+        return None, None, None, f"no transcript for session {session_id} under {home}/projects"
+    tokens = baseline = None
+    long_models = set()
     model = ""
-    for record in records(max(matches, key=os.path.getmtime)):
+    for record in records(max(matches, key=os.path.getmtime), CLAUDE_HINT):
         if record.get("type") != "assistant" or record.get("isSidechain"):
             continue
-        message = record.get("message") or {}
-        # Error and interrupt replies carry model "<synthetic>" and zero usage: they say nothing about the context.
-        if message.get("model") == "<synthetic>":
+        message = record.get("message")
+        if not isinstance(message, dict):
             continue
-        if isinstance(message.get("model"), str):
-            model = message["model"]
+        # Error and interrupt replies carry model "<synthetic>" and zero usage: they say nothing about the context.
+        msg_model = message.get("model")
+        if msg_model == "<synthetic>":
+            continue
+        if isinstance(msg_model, str):
+            model = msg_model
         usage = message.get("usage")
         if isinstance(usage, dict):
-            tokens = sum(int(usage.get(key) or 0) for key in
-                         ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
-            peak = max(peak, tokens)
+            reading = sum(int(usage.get(key) or 0) for key in
+                          ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+            if reading > 0:
+                tokens = reading
+                baseline = reading if baseline is None else min(baseline, reading)
+                if reading > CLAUDE_WINDOW:
+                    long_models.add(model)
     if tokens is None:
-        return None, None, "transcript has no usage yet"
-    # Plain model ids also run with the 1M window; only a peak past 200k reveals those sessions.
-    long_window = "[1m]" in model.lower() or peak > CLAUDE_WINDOW
-    return tokens, CLAUDE_LONG_WINDOW if long_window else CLAUDE_WINDOW, None
+        return None, None, None, "transcript has no usage yet"
+    disable_1m = os.environ.get("CLAUDE_CODE_DISABLE_1M_CONTEXT", "").strip().lower() in TRUTHY
+    # A reading over 200k by the current model proves 1M even when 1M detection is disabled.
+    long_window = model in long_models or (not disable_1m and claude_model_is_1m(model))
+    return tokens, baseline, CLAUDE_LONG_WINDOW if long_window else CLAUDE_WINDOW, None
 
 
 def codex(thread_id):
@@ -84,39 +120,47 @@ def codex(thread_id):
     matches = glob.glob(os.path.join(glob.escape(home), "sessions", "**", f"rollout-*{glob.escape(thread_id)}.jsonl"),
                         recursive=True)
     if not matches:
-        return None, None, f"no rollout for thread {thread_id} under {home}/sessions"
-    tokens = window = None
-    for record in records(max(matches, key=os.path.getmtime)):
-        payload = record.get("payload") or {}
-        if payload.get("type") != "token_count":
+        return None, None, None, f"no rollout for thread {thread_id} under {home}/sessions"
+    tokens = baseline = window = None
+    for record in records(max(matches, key=os.path.getmtime), CODEX_HINT):
+        payload = record.get("payload")
+        if not isinstance(payload, dict) or payload.get("type") != "token_count":
             continue
-        info = payload.get("info") or {}
-        last = info.get("last_token_usage") or {}
-        if "input_tokens" in last:
-            tokens = int(last["input_tokens"])
-            window = info.get("model_context_window") or window
+        info = payload.get("info")
+        if not isinstance(info, dict):
+            continue
+        last = info.get("last_token_usage")
+        if isinstance(last, dict) and "input_tokens" in last:
+            reading = int(last["input_tokens"])
+            if reading > 0:
+                tokens = reading
+                baseline = reading if baseline is None else min(baseline, reading)
+                window = info.get("model_context_window") or window
     if tokens is None:
-        return None, None, "rollout has no token_count yet"
-    return tokens, window, None
+        return None, None, None, "rollout has no token_count yet"
+    return tokens, baseline, window, None
 
 
 def antigravity(conversation_id):
     if conversation_id in (".", "..") or any(char in conversation_id for char in "/\\\0"):
-        return None, None, f"invalid conversation id {conversation_id!r}"
+        return None, None, None, f"invalid conversation id {conversation_id!r}"
     home = (os.environ.get("ANTIGRAVITY_APP_DATA_DIR", "").strip()
             or os.path.join(os.path.expanduser("~"), ".gemini", "antigravity-cli"))
     path = os.path.join(home, "brain", conversation_id, ".system_generated", "logs", "transcript.jsonl")
     if not os.path.isfile(path):
-        return None, None, f"no transcript for conversation {conversation_id} under {home}/brain"
-    tokens = None
+        return None, None, None, f"no transcript for conversation {conversation_id} under {home}/brain"
+    tokens = baseline = None
     # CHECKPOINT records carry pre-compaction counts; only model turns give the live context.
-    for record in records(path):
+    for record in records(path, ANTIGRAVITY_HINT):
         if record.get("type") == "PLANNER_RESPONSE" and "input_tokens" in record:
-            tokens = sum(int(record.get(key) or 0) for key in
-                         ("input_tokens", "cache_read_tokens", "cache_creation_tokens"))
+            reading = sum(int(record.get(key) or 0) for key in
+                          ("input_tokens", "cache_read_tokens", "cache_creation_tokens"))
+            if reading > 0:
+                tokens = reading
+                baseline = reading if baseline is None else min(baseline, reading)
     if tokens is None:
-        return None, None, "transcript has no usage yet"
-    return tokens, None, None
+        return None, None, None, "transcript has no usage yet"
+    return tokens, baseline, None, None
 
 
 def context_window(window=None, source="runtime"):
@@ -148,19 +192,22 @@ def profile_module():
 def measure():
     _, session, agent = profile_module()["runtime_session"]()
     if agent == "claude":
-        source, (tokens, window, reason) = "claude transcript", claude(session)
+        source, (tokens, baseline, window, reason) = "claude transcript", claude(session)
     elif agent == "codex":
-        source, (tokens, window, reason) = "codex rollout", codex(session)
+        source, (tokens, baseline, window, reason) = "codex rollout", codex(session)
     elif agent == "antigravity":
-        source, (tokens, window, reason) = "antigravity transcript", antigravity(session)
+        source, (tokens, baseline, window, reason) = "antigravity transcript", antigravity(session)
     else:
-        source, tokens, window, reason = None, None, None, "no agent session id in the environment"
+        source, tokens, baseline, window, reason = None, None, None, None, "no agent session id in the environment"
     window, window_source, threshold = context_window(window, "inferred" if agent == "claude" else "runtime")
+    growth = None if tokens is None else tokens - baseline
     return {
         "tokens": tokens,
+        "baseline": baseline,
+        "growth": growth,
         "window": window,
         "threshold": threshold,
-        "holds": None if tokens is None else tokens >= threshold,
+        "holds": None if growth is None else growth >= threshold,
         "source": source,
         "reason": reason,
         "window_source": window_source,
@@ -176,8 +223,9 @@ def main(argv=None):
         result = measure()
     except Exception as exc:  # a measurement never blocks work
         window, window_source, threshold = context_window()
-        result = {"tokens": None, "window": window, "threshold": threshold, "holds": None,
-                  "source": None, "reason": f"measurement failed: {exc}", "window_source": window_source}
+        result = {"tokens": None, "baseline": None, "growth": None, "window": window,
+                  "threshold": threshold, "holds": None, "source": None,
+                  "reason": f"measurement failed: {exc}", "window_source": window_source}
     if args.json:
         print(json.dumps(result))
     elif result["tokens"] is None:
@@ -185,8 +233,9 @@ def main(argv=None):
     else:
         window = f" of {result['window']}" if result["window"] else ""
         verdict = "holds" if result["holds"] else "does not hold"
-        print(f"context: {result['tokens']} tokens{window} ({result['source']}); "
-              f"writer context trigger: {verdict} (threshold {result['threshold']})")
+        print(f"context: {result['tokens']} tokens{window} ({result['source']}), "
+              f"{result['growth']} above the session baseline of {result['baseline']}; "
+              f"writer context trigger: {verdict} (growth threshold {result['threshold']})")
     return 0
 
 

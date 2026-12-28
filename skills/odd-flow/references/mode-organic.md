@@ -21,16 +21,16 @@
 | Trigger | Condition | Role |
 |---|---|---|
 | Writer: parallel | Two or more independent units with disjoint edit surfaces, each several minutes of work (several files or ~100+ changed lines), launched together in one turn | `write`, one per unit |
-| Writer: context | `scripts/context.py` reports `holds` (the parent context has reached the threshold below); delegate the next bounded unit over ~100 changed lines outside the small path | `write` |
+| Writer: context | `scripts/context.py` reports `holds` (growth above baseline reached the threshold); delegate the next bounded unit over ~100 changed lines outside the small path | `write` |
 
 ## Measuring context
 
 Run `python3 <skill-dir>/scripts/context.py` before the first write of each implementation unit that `Writer: context` can cover, and quote its line in the one-line reason. Never estimate the context from the conversation's length when the script reports a number.
 
-- Measured: Claude Code, the last main-thread reply in the session transcript (input, cache creation and cache read); Codex, input tokens of the last `token_count` event in the session rollout, with the model's context window; Antigravity, the last `PLANNER_RESPONSE` in the conversation transcript (input, cache read and cache creation).
+- Growth is the last positive reading minus the lowest: Claude Code, main-thread non-synthetic replies (input, cache creation, cache read); Codex, rollout `token_count` input tokens (with window); Antigravity, `PLANNER_RESPONSE` (input, cache read, cache creation).
 - `unknown` (a missing file, no usage yet, no session id): judge the trigger yourself and say that the number was unavailable.
 
-The trigger threshold is `min(150000, max(1, floor(0.15 × window)))` tokens, or 150k when the model window is unknown. Set `ODD_FLOW_CONTEXT_WINDOW` to a positive integer to override the runtime window.
+The growth threshold is `min(150000, max(1, floor(0.15 × window)))` tokens, or 150k when the window is unknown; `ODD_FLOW_CONTEXT_WINDOW` (positive integer) overrides the window.
 
 ## Without Orca
 
