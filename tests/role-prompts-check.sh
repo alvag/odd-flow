@@ -84,10 +84,14 @@ for lens in risk resilience readability reliability; do
 done
 grep -qE '^- risk: flag secrets, .*permission and guard changes.*consumed contracts' "$roles/review.md" || fail 'B2: risk scope'
 grep -qE '^- resilience: .*missing fallback or retry.*weak or broken error paths.*observability.*rollback' "$roles/review.md" || fail 'B2: resilience scope'
+grep -qE '^- resilience: .*unimplemented stubs or silent empty `catch` blocks swallowing failures on real code paths when not explicitly requested' "$roles/review.md" || fail 'resilience: stubs and empty catch blocks'
 grep -qE '^- readability: .*duplication' "$roles/review.md" || fail 'B2: readability scope'
 grep -qE '^- readability: .*workflow ids.*S1.*D1-001.*R1-001' "$roles/review.md" || fail 'readability: workflow identifiers'
 grep -qE '^- readability: .*dependency -> service -> method -> an actual invocation.*dead code' "$roles/review.md" || fail 'readability: dead-code trace chain'
 grep -qE '^- reliability: .*tests on the visible contract.*tests tied to implementation details.*missing named edge cases.*nondeterminism.*focused or skipped tests' "$roles/review.md" || fail 'A11: reliability scope'
+grep -qE '^- reliability: .*unrequested bar-lowering changes introduced by the candidate: deleted tests or assertions removed from existing tests' "$roles/review.md" || fail 'reliability: deleted tests and removed assertions'
+grep -qE '^- reliability: .*new linter, type, coverage or security suppressions \(`eslint-disable`, `@ts-ignore`, `# noqa`, `# type: ignore`, `istanbul ignore`, `nosemgrep`\)' "$roles/review.md" || fail 'reliability: unrequested suppressions'
+grep -qE '^- reliability: .*weakened check thresholds, linter rules or quality-gate configs in the same change to turn a failing check green instead of fixing the code' "$roles/review.md" || fail 'reliability: weakened quality gates'
 
 need "$roles/write.md" 'interaction_required'
 need "$roles/write.md" 'closed set of options'
