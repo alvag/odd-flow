@@ -40,7 +40,7 @@ failures = 0
 
 
 def git(repo, *args):
-    return subprocess.check_output(("git", "-C", repo, *args), text=True).strip()
+    return subprocess.check_output(("git", "-C", repo, "-c", "init.defaultBranch=main", *args), text=True).strip()
 
 
 def orca_runtime_access_denied(orca_bin):
