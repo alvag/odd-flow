@@ -270,7 +270,7 @@ if [ "$jobs" -eq 1 ]; then
         i=$((i + 1))
     done
 else
-    slow_first="orca-catalog-paths conflict-edit direct-entrypoint-env surface antigravity-pretooluse"
+    slow_first="direct-entrypoint-env surface antigravity-pretooluse hc-dispatch profile conflict-edit direct-entrypoint-env-guards compact-reinject pane launch-guard install verify-delta orca-catalog-paths"
     launch_order=()
     queued=()
     for name in $slow_first; do
