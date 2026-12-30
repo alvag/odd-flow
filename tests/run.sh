@@ -137,27 +137,16 @@ if [ "$total" -eq 0 ]; then
     exit 0
 fi
 
-# Logical pwd produces an absolute path without doubled slashes while keeping symlinks.
-base_tmp=${TMPDIR:-/tmp}
-template="${base_tmp%/}/r.XXXXXX"
-raw_root=$(mktemp -d "$template") || {
-    printf 'tests/run.sh: failed to create run root under %s\n' "$base_tmp" >&2
-    exit 1
-}
-if ! run_root=$(CDPATH= cd -- "$raw_root" && pwd) || [ -z "$run_root" ]; then
-    rm -rf -- "$raw_root" 2>/dev/null || true
-    printf 'tests/run.sh: failed to resolve run root: %s\n' "$raw_root" >&2
-    exit 1
-fi
-
+raw_root=""
+run_root=""
 active_pids=()
 last_recorded_pid=""
 
 cleanup() {
     local code=$?
-    if [ -n "${run_root:-}" ]; then
-        rm -rf -- "$run_root" 2>/dev/null || true
-        run_root=""
+    if [ -n "${run_root:-$raw_root}" ]; then
+        rm -rf -- "${run_root:-$raw_root}" 2>/dev/null || true
+        run_root="" raw_root=""
     fi
     return "$code"
 }
@@ -208,11 +197,11 @@ stop_suite_groups() {
 on_signal() {
     local code=$1
     set +m
-    trap '' INT TERM HUP PIPE
+    trap '' INT TERM HUP QUIT PIPE
     stop_suite_groups
-    if [ -n "${run_root:-}" ]; then
-        rm -rf -- "$run_root" 2>/dev/null || true
-        run_root=""
+    if [ -n "${run_root:-$raw_root}" ]; then
+        rm -rf -- "${run_root:-$raw_root}" 2>/dev/null || true
+        run_root="" raw_root=""
     fi
     exit "$code"
 }
@@ -221,7 +210,21 @@ trap cleanup EXIT
 trap 'on_signal 130' INT
 trap 'on_signal 143' TERM
 trap 'on_signal 129' HUP
+trap 'on_signal 131' QUIT
 trap 'on_signal 141' PIPE
+
+# Logical pwd produces an absolute path without doubled slashes while keeping symlinks.
+base_tmp=${TMPDIR:-/tmp}
+template="${base_tmp%/}/r.XXXXXX"
+raw_root=$(mktemp -d "$template") || {
+    printf 'tests/run.sh: failed to create run root under %s\n' "$base_tmp" >&2
+    exit 1
+}
+if ! run_root=$(CDPATH= cd -- "$raw_root" && pwd) || [ -z "$run_root" ]; then
+    rm -rf -- "$raw_root" 2>/dev/null || true
+    printf 'tests/run.sh: failed to resolve run root: %s\n' "$raw_root" >&2
+    exit 1
+fi
 
 passed=0
 failed=0

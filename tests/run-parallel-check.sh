@@ -570,27 +570,31 @@ test_term_runner() {
     done
 }
 
-# 10. Ctrl-C through a PTY at -j 1 and -j 2.
-test_ctrl_c_pty() {
+# 10. Ctrl-C (INT) and Ctrl-backslash (QUIT) through a PTY at -j 1 and -j 2.
+test_pty_signals() {
     if is_windows; then
-        printf 'SKIP ctrl-c pty check (windows)\n'
+        printf 'SKIP pty signal checks (windows)\n'
         return 0
     fi
     local py
     if ! py=$(find_python); then
-        printf 'SKIP ctrl-c pty check (no working python)\n'
+        printf 'SKIP pty signal checks (no working python)\n'
         return 0
     fi
-    local jobs d rtmp prefix code
-    for jobs in 1 2; do
-        d=$(new_case "int_j$jobs")
-        rtmp="$d/rtmp"
-        mkdir -p "$rtmp"
-        prefix="int_j${jobs}"
-        write_tree_suite "$d/a-check.sh" "$prefix" 0
+    local entry label byte expected_code jobs d rtmp prefix code
+    for entry in "Ctrl-C:03:130:int" "Ctrl-backslash:1c:131:quit"; do
+        IFS=: read -r label byte expected_code prefix_base <<EOF
+$entry
+EOF
+        for jobs in 1 2; do
+            d=$(new_case "${prefix_base}_j$jobs")
+            rtmp="$d/rtmp"
+            mkdir -p "$rtmp"
+            prefix="${prefix_base}_j${jobs}"
+            write_tree_suite "$d/a-check.sh" "$prefix" 0
 
-        code=0
-        "$py" -I - "$test_bash" "$d/run.sh" "$jobs" "$rtmp/" "$pid_dir/${prefix}_ready" <<'PY' || code=$?
+            code=0
+            "$py" -I - "$test_bash" "$d/run.sh" "$jobs" "$rtmp/" "$pid_dir/${prefix}_ready" "$byte" <<'PY' || code=$?
 import errno
 import os
 import pty
@@ -599,14 +603,15 @@ import signal
 import sys
 import time
 
-bash_bin, run_sh, jobs, rtmp, ready_file = sys.argv[1:6]
+bash_bin, run_sh, jobs, rtmp, ready_file, hex_byte = sys.argv[1:7]
 env = os.environ.copy()
 env["TMPDIR"] = rtmp
 
 pid, master_fd = pty.fork()
 if pid == 0:
-    # A non-interactive background caller ignores SIGINT; restore default before exec.
+    # A non-interactive caller may ignore SIGINT/SIGQUIT; restore defaults before exec.
     signal.signal(signal.SIGINT, signal.SIG_DFL)
+    signal.signal(signal.SIGQUIT, signal.SIG_DFL)
     os.execvpe(bash_bin, [bash_bin, run_sh, "-j", jobs], env)
 
 deadline = time.monotonic() + 5.0
@@ -623,7 +628,7 @@ while not os.path.exists(ready_file):
         os.waitpid(pid, 0)
         sys.exit(99)
 
-os.write(master_fd, b"\x03")
+os.write(master_fd, bytes.fromhex(hex_byte))
 
 end_deadline = time.monotonic() + 5.0
 status = None
@@ -658,12 +663,66 @@ if os.WIFSIGNALED(status):
     sys.exit(128 + os.WTERMSIG(status))
 sys.exit(1)
 PY
-        if [ "$code" -ne 130 ]; then
-            fail "Ctrl-C PTY -j $jobs: expected exit 130, got $code"
-        fi
-        assert_tree_dead "$prefix" "Ctrl-C PTY -j $jobs"
-        check_empty_dir "$rtmp" "Ctrl-C PTY -j $jobs"
+            if [ "$code" -ne "$expected_code" ]; then
+                fail "$label PTY -j $jobs: expected exit $expected_code, got $code"
+            fi
+            assert_tree_dead "$prefix" "$label PTY -j $jobs"
+            check_empty_dir "$rtmp" "$label PTY -j $jobs"
+        done
     done
+}
+
+# HUP to runner tears down live suites and removes the run root.
+test_hup_runner() {
+    local jobs d rtmp prefix rpid code py
+    for jobs in 1 2; do
+        d=$(new_case "hup_j$jobs")
+        rtmp="$d/rtmp"
+        mkdir -p "$rtmp"
+        prefix="hup_j$jobs"
+        write_tree_suite "$d/a-check.sh" "$prefix" 0
+        if py=$(find_python); then
+            TMPDIR="$rtmp" "$py" -I -c 'import os, signal, sys
+if hasattr(signal, sys.argv[1]): signal.signal(getattr(signal, sys.argv[1]), signal.SIG_DFL)
+os.execvpe(sys.argv[2], sys.argv[2:], os.environ)' SIGHUP "$test_bash" "$d/run.sh" -j "$jobs" >/dev/null 2>&1 &
+        else
+            TMPDIR="$rtmp" "$test_bash" "$d/run.sh" -j "$jobs" >/dev/null 2>&1 &
+        fi
+        rpid=$!
+        printf '%s\n' "$rpid" >"$pid_dir/${prefix}_runner"
+        if ! wait_for_file "$pid_dir/${prefix}_ready" 100; then
+            fail "HUP -j $jobs: suite did not become ready"
+            kill -KILL "$rpid" 2>/dev/null || true
+            wait "$rpid" 2>/dev/null || true
+            continue
+        fi
+        kill -HUP "$rpid" 2>/dev/null || true
+        code=0
+        wait "$rpid" 2>/dev/null || code=$?
+        [ "$code" -eq 129 ] || fail "HUP -j $jobs: expected exit 129, got $code"
+        assert_tree_dead "$prefix" "HUP -j $jobs"
+        check_empty_dir "$rtmp" "HUP -j $jobs"
+    done
+}
+
+# TERM landing while mktemp creates the run root must not leave it behind.
+test_term_during_root_creation() {
+    local d rtmp code=0
+    d=$(new_case startup)
+    rtmp="$d/rtmp"
+    mkdir -p "$rtmp" "$d/bin"
+    printf 'exit 0\n' >"$d/a-check.sh"
+    cat >"$d/bin/mktemp" <<EOF
+#!/bin/sh
+PATH=\${PATH#*:}
+mktemp "\$@" || exit 1
+kill -TERM "\$(cat "$d/runner.pid")"
+EOF
+    chmod +x "$d/bin/mktemp"
+    PATH="$d/bin:$PATH" TMPDIR="$rtmp" sh -c 'echo $$ >"$1"; exec "$2" "$3" -j 2' \
+        sh "$d/runner.pid" "$test_bash" "$d/run.sh" >/dev/null 2>&1 || code=$?
+    [ "$code" -eq 143 ] || fail "TERM during root creation: expected exit 143, got $code"
+    check_empty_dir "$rtmp" "TERM during root creation"
 }
 
 # 11. Relative TMPDIR and symlink TMPDIR with doubled slashes.
@@ -716,7 +775,7 @@ EOF
 
 # 12. Broken stdout pipe (SIGPIPE) tears down live suites and removes run root.
 test_sigpipe_runner() {
-    local d rtmp prefix code
+    local d rtmp prefix code py
     d=$(new_case sigpipe)
     rtmp="$d/rtmp"
     mkdir -p "$rtmp"
@@ -734,8 +793,15 @@ exit 0
 EOF
     write_tree_suite "$d/b-check.sh" "$prefix" 0
 
-    TMPDIR="$rtmp" "$test_bash" "$d/run.sh" -j 2 2>/dev/null | head -n 1 >/dev/null
-    code=${PIPESTATUS[0]}
+    if py=$(find_python); then
+        TMPDIR="$rtmp" "$py" -I -c 'import os, signal, sys
+if hasattr(signal, sys.argv[1]): signal.signal(getattr(signal, sys.argv[1]), signal.SIG_DFL)
+os.execvpe(sys.argv[2], sys.argv[2:], os.environ)' SIGPIPE "$test_bash" "$d/run.sh" -j 2 2>/dev/null | head -n 1 >/dev/null
+        code=${PIPESTATUS[0]}
+    else
+        TMPDIR="$rtmp" "$test_bash" "$d/run.sh" -j 2 2>/dev/null | head -n 1 >/dev/null
+        code=${PIPESTATUS[0]}
+    fi
     if [ "$code" -ne 141 ]; then
         fail "SIGPIPE -j 2: expected exit 141, got $code"
     fi
@@ -752,7 +818,9 @@ test_jobs_options_and_errors
 test_uncreatable_run_root
 test_suite_killed_by_signal
 test_term_runner
-test_ctrl_c_pty
+test_hup_runner
+test_term_during_root_creation
+test_pty_signals
 test_relative_and_symlink_tmpdir
 test_sigpipe_runner
 
