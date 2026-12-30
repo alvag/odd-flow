@@ -748,7 +748,7 @@ else:
     print(f"FAIL dedupe_roots: samefile_calls={samefile_calls}, len={len(deduped)}/{len(expected_deduped)}, "
           f"match={deduped == expected_deduped}")
 
-with patch.dict(os.environ, {"GIT_WORK_TREE": str(workspace)}), patch.object(
+with patch.dict(os.environ, {**env, "GIT_WORK_TREE": str(workspace)}), patch.object(
     pre_tool_use, "run_git", side_effect=subprocess.TimeoutExpired(["git"], 2)
 ):
     decision, reason = pre_tool_use.parent_edit_decision({
@@ -762,7 +762,7 @@ else:
     failed += 1
     print(f"FAIL env_workspace_root TimeoutExpired: decision={decision!r}, reason={reason!r}, env={env_timeout_result!r}")
 
-with patch.dict(os.environ, {"GIT_WORK_TREE": str(workspace)}), patch.object(
+with patch.dict(os.environ, {**env, "GIT_WORK_TREE": str(workspace)}), patch.object(
     pre_tool_use, "run_git", side_effect=OSError("git missing")
 ):
     decision, reason = pre_tool_use.parent_edit_decision({
