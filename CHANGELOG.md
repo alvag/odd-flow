@@ -57,6 +57,7 @@ separately; see the [compatibility table](docs/compatibility.md).
 
 ### Fixed
 
+- `tests/run-parallel-check.sh` no longer fails its `HUP` checks in Windows Git Bash: on Windows it starts the runner directly from Bash instead of through Python's `os.execvpe`, which splits `C:/Program Files/...` at the space and runs the target under a new PID, so `HUP` teardown is now tested there too; other platforms are unchanged (#375).
 - `tests/orca-catalog-paths-check.sh` now passes `-c init.defaultBranch=main` in its `git` helper so clones of detached-`HEAD` repositories on Git versions before 2.49 do not print default-branch `hint:` lines to stderr and fail `runtime-access-denied-paths-check` (#373).
 - `tests/parent-guard-check.sh` now patches the `env_workspace_root` `TimeoutExpired` and `OSError` cases with the isolated `env` fixture (plus `GIT_WORK_TREE`) instead of reading the real home directory (#374).
 - `review` and `refute` workers may now read an untracked or Git-ignored feature document under `odd/tasks/` named by `Spec:` from disk, for context and decisions only, instead of stopping because it is missing from the candidate commit; repository files are still read only from the pinned commits (`skills/odd-flow/assets/roles/review.md`, `skills/odd-flow/assets/roles/refute.md`, `skills/odd-flow/references/review.md`, `tests/role-prompts-check.sh`) (#364).
