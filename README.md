@@ -195,7 +195,8 @@ For an agent without the plugin, `skills/odd-flow/scripts/init.py` can write the
 
 ## Checks
 
-- Run all test suites with `bash tests/run.sh`.
+- Run all test suites with `bash tests/run.sh` (parallel by default: half the CPUs, clamped to 1..8).
+- Pass `-j N` / `--jobs N` or set `ODD_FLOW_TEST_JOBS` (flag wins) to override concurrency; use `-j 1` for serial live-streaming output.
 - `tests/run.sh` unsets `CLAUDE_PLUGIN_DATA` and `PLUGIN_DATA`. When you run a suite or a hook probe directly, unset them or point them at scratch: an inherited value can name another plugin's real data directory.
 - `claude plugin validate .`
 - `echo '{"source":"startup"}' | env -u CLAUDE_PLUGIN_DATA -u PLUGIN_DATA python3 -I scripts/session-start.py`
