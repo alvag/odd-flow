@@ -93,7 +93,7 @@ def set_version(repo, version):
 def check(case, expected, message="", *, with_orca=False, env=None):
     global failures
     repo = scratch / case
-    git(root, "clone", "--quiet", "--no-hardlinks", "--no-checkout", "--", root, repo)
+    git(root, "clone", "--quiet", "--no-hardlinks", "--no-checkout", "--", seed, repo)
     git(repo, "checkout", "--quiet", "--detach", git(root, "rev-parse", "HEAD"))
     catalog_path = repo / "orca-catalog.json"
     catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
@@ -233,6 +233,10 @@ def check(case, expected, message="", *, with_orca=False, env=None):
               f"stdout={result.stdout!r}, stderr={result.stderr!r}", file=sys.stderr)
 
 
+# Cloning over file:// packs loose objects once, avoiding repeated full copies.
+seed = scratch / "seed"
+git(root, "clone", "--quiet", "--no-checkout", "--", root.as_uri(), seed)
+
 check("unreleased", "note", "docs/compatibility.md")
 check("uncommitted-plugin-edit", "note", "docs/compatibility.md")
 check("untracked-plugin-file", "note", "docs/compatibility.md")
@@ -340,7 +344,7 @@ if not os.environ.get("ODD_FLOW_CATALOG_SKIP_PROBE"):
     )
 
     denied_suite = scratch / "denied-suite-clone"
-    git(root, "clone", "--quiet", "--no-hardlinks", "--no-checkout", "--", root, denied_suite)
+    git(root, "clone", "--quiet", "--no-hardlinks", "--no-checkout", "--", seed, denied_suite)
     git(denied_suite, "-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", git(root, "rev-parse", "HEAD"))
     shutil.copy2(root / "tests/orca-catalog-check.sh", denied_suite / "tests/orca-catalog-check.sh")
     shutil.copy2(root / "tests/orca-catalog-paths-check.sh", denied_suite / "tests/orca-catalog-paths-check.sh")
