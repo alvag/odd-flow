@@ -100,7 +100,9 @@ check_empty_dir() {
 launch_with_sig_dfl() {
     local rtmp=$1 sig=$2 py
     shift 2
-    if py=$(find_python); then
+    # Windows Python's exec splits arguments on spaces ("C:/Program Files/...") and
+    # runs the target under a new PID, so $! would not name the runner.
+    if ! is_windows && py=$(find_python); then
         TMPDIR="$rtmp" "$py" -I -c 'import os, signal, sys
 if hasattr(signal, sys.argv[1]): signal.signal(getattr(signal, sys.argv[1]), signal.SIG_DFL)
 os.execvpe(sys.argv[2], sys.argv[2:], os.environ)' "$sig" "$@" >/dev/null 2>&1 &
