@@ -437,8 +437,21 @@ if not shim_skip:
     fsmon_hook.chmod(0o755)
     git(fsmon_repo, "config", "core.fsmonitor", fsmon_hook.as_posix())
 
+import threading
+
 failed = 0
+failed_lock = threading.Lock()
 DELEGATE = "Full delegation sends workspace changes to a bounded writer."
+
+
+def record_result(label, error=None):
+    global failed
+    with failed_lock:
+        if error is not None:
+            failed += 1
+            print(f"FAIL {label}: {error}")
+        else:
+            print(f"PASS {label}")
 
 
 def run_hook(payload, *, runtime=None, cwd=scratch, extra_env=None):
@@ -462,7 +475,6 @@ def run_hook(payload, *, runtime=None, cwd=scratch, extra_env=None):
 
 
 def check_claude(label, tool, target, cwd, expected, extra_env=None, suffix="", expected_reason=None):
-    global failed
     field = "notebook_path" if tool == "NotebookEdit" else "file_path"
     actual = run_hook(
         {
@@ -487,14 +499,12 @@ def check_claude(label, tool, target, cwd, expected, extra_env=None, suffix="", 
                 f"{output['permissionDecisionReason']!r} != {reason!r}"
             )
     except (AssertionError, ValueError, KeyError) as exc:
-        failed += 1
-        print(f"FAIL {label}: expected {expected or 'silence'}, got {actual!r} ({exc})")
+        record_result(label, f"expected {expected or 'silence'}, got {actual!r} ({exc})")
     else:
-        print(f"PASS {label}")
+        record_result(label)
 
 
 def check_codex(label, body, cwd, denied_target=None, extra_env=None, suffix="", expected_reason=None):
-    global failed
     actual = run_hook(
         {
             "hook_event_name": "PreToolUse",
@@ -519,17 +529,18 @@ def check_codex(label, body, cwd, denied_target=None, extra_env=None, suffix="",
                 f"{output['permissionDecisionReason']!r} != {reason!r}"
             )
     except (AssertionError, ValueError, KeyError) as exc:
-        failed += 1
-        print(f"FAIL {label}: expected {'deny' if (denied_target or expected_reason) else 'silence'}, got {actual!r} ({exc})")
+        record_result(
+            label,
+            f"expected {'deny' if (denied_target or expected_reason) else 'silence'}, got {actual!r} ({exc})",
+        )
     else:
-        print(f"PASS {label}")
+        record_result(label)
 
 
 def check_antigravity(
     label, target, cwd, denied=False, extra_env=None, suffix="", workspace_paths=None, omit_cwd=False,
     decision=None, expected_reason=None,
 ):
-    global failed
     payload = {
         "hookEventName": "PreToolUse",
         "toolCall": {"id": "call-1", "name": "write_file", "args": {"Path": target}},
@@ -549,10 +560,9 @@ def check_antigravity(
             reason = expected_reason or f"odd-flow: Parent edit denied for {target!r}. {DELEGATE}{suffix}"
             assert output == {"decision": expected_decision, "reason": reason}, output
     except (AssertionError, ValueError, KeyError) as exc:
-        failed += 1
-        print(f"FAIL {label}: expected {expected_decision}, got {actual!r} ({exc})")
+        record_result(label, f"expected {expected_decision}, got {actual!r} ({exc})")
     else:
-        print(f"PASS {label}")
+        record_result(label)
 
 
 # Claude Code allowed cases (Edit, Write, NotebookEdit)
@@ -1077,50 +1087,6 @@ else:
         "deny",
         extra_env={"PATH": shim_path(bad_ls_files_bin)},
     )
-    check_claude(
-        "claude Edit: git times out",
-        "Edit",
-        "conflict.txt",
-        merge_repo,
-        "deny",
-        extra_env={"PATH": shim_path(slow_bin)},
-    )
-    check_codex(
-        "codex apply_patch: git times out",
-        "*** Update File: conflict.txt\n@@\n-ours\n+resolved",
-        merge_repo,
-        denied_target="conflict.txt",
-        extra_env={"PATH": shim_path(slow_bin)},
-    )
-    check_antigravity(
-        "antigravity write_file: git times out",
-        "conflict.txt",
-        merge_repo,
-        denied=True,
-        extra_env={"PATH": shim_path(slow_bin)},
-    )
-    check_claude(
-        "claude Edit: git ls-files times out",
-        "Edit",
-        "conflict.txt",
-        merge_repo,
-        "deny",
-        extra_env={"PATH": shim_path(slow_diff_bin)},
-    )
-    check_codex(
-        "codex apply_patch: git ls-files times out",
-        "*** Update File: conflict.txt\n@@\n-ours\n+resolved",
-        merge_repo,
-        denied_target="conflict.txt",
-        extra_env={"PATH": shim_path(slow_diff_bin)},
-    )
-    check_antigravity(
-        "antigravity write_file: git ls-files times out",
-        "conflict.txt",
-        merge_repo,
-        denied=True,
-        extra_env={"PATH": shim_path(slow_diff_bin)},
-    )
 
     # A launcher-style git whose child keeps the pipes open must not stretch the hook past the 3 s deadline
     if os.name == "nt":
@@ -1314,106 +1280,8 @@ else:
         f"odd-flow: Parent edit to {bashrc_target!r} outside the workspace requires confirmation. "
         "The parent writes it only after the user named the file and confirmed the exact diff."
     )
-    if sys_temp_skip:
-        for label in (
-            "claude Edit: slow env rev-parse falls back to path rules",
-            "codex apply_patch: slow env rev-parse falls back to path rules",
-            "antigravity write_file: slow env rev-parse falls back to path rules",
-        ):
-            print(f"SKIP {label}: {sys_temp_skip}")
-    else:
-        check_claude(
-            "claude Edit: slow env rev-parse falls back to path rules",
-            "Edit",
-            bashrc_target,
-            dotfiles_sub,
-            "ask",
-            extra_env=slow_dotfiles_env,
-            expected_reason=bashrc_reason,
-        )
-        check_codex(
-            "codex apply_patch: slow env rev-parse falls back to path rules",
-            f"*** Update File: {bashrc_target}\n@@\n-export PATH=/usr/bin\n+export PATH=/bin",
-            dotfiles_sub,
-            extra_env=slow_dotfiles_env,
-            expected_reason=bashrc_reason,
-        )
-        check_antigravity(
-            "antigravity write_file: slow env rev-parse falls back to path rules",
-            bashrc_target,
-            dotfiles_sub,
-            decision="force_ask",
-            extra_env=slow_dotfiles_env,
-            expected_reason=bashrc_reason,
-        )
-
     # Timeout on workspace_root() rev-parse falls back to workspace_paths / CLAUDE_PROJECT_DIR / cwd
     slow_toplevel_env = {"PATH": shim_path(slow_toplevel_bin)}
-    check_claude(
-        "claude Edit: slow workspace rev-parse keeps clean file denied",
-        "Edit",
-        "clean.txt",
-        merge_repo,
-        "deny",
-        extra_env=slow_toplevel_env,
-    )
-    check_codex(
-        "codex apply_patch: slow workspace rev-parse keeps clean file denied",
-        "*** Update File: clean.txt\n@@\n-clean\n+edited",
-        merge_repo,
-        denied_target="clean.txt",
-        extra_env=slow_toplevel_env,
-    )
-    check_antigravity(
-        "antigravity write_file: slow workspace rev-parse keeps clean file denied",
-        "clean.txt",
-        merge_repo,
-        denied=True,
-        extra_env=slow_toplevel_env,
-    )
-    check_claude(
-        "claude Edit: slow workspace rev-parse allows unmerged file",
-        "Edit",
-        "conflict.txt",
-        merge_repo,
-        None,
-        extra_env=slow_toplevel_env,
-    )
-    check_codex(
-        "codex apply_patch: slow workspace rev-parse allows unmerged file",
-        "*** Update File: conflict.txt\n@@\n-ours\n+resolved",
-        merge_repo,
-        extra_env=slow_toplevel_env,
-    )
-    check_antigravity(
-        "antigravity write_file: slow workspace rev-parse allows unmerged file",
-        "conflict.txt",
-        merge_repo,
-        denied=False,
-        extra_env=slow_toplevel_env,
-    )
-    check_claude(
-        "claude Edit: slow workspace rev-parse subdir cwd keeps inner file denied",
-        "Edit",
-        "app.py",
-        markers_repo / "src",
-        "deny",
-        extra_env=slow_toplevel_env,
-    )
-    check_codex(
-        "codex apply_patch: slow workspace rev-parse subdir cwd keeps inner file denied",
-        "*** Update File: app.py\n@@\n-x = 1\n+x = 2",
-        markers_repo / "src",
-        denied_target="app.py",
-        extra_env=slow_toplevel_env,
-    )
-    check_antigravity(
-        "antigravity write_file: slow workspace rev-parse subdir cwd keeps inner file denied",
-        "app.py",
-        markers_repo / "src",
-        denied=True,
-        extra_env=slow_toplevel_env,
-    )
     parent_readme = "../README.md"
     parent_readme_reason = (
         f"odd-flow: Parent edit to {parent_readme!r} outside the workspace requires confirmation. "
@@ -1421,36 +1289,204 @@ else:
     )
     if sys_temp_skip:
         for label in (
+            "claude Edit: slow env rev-parse falls back to path rules",
+            "codex apply_patch: slow env rev-parse falls back to path rules",
+            "antigravity write_file: slow env rev-parse falls back to path rules",
             "claude Edit: slow workspace rev-parse subdir cwd parent file asks",
             "codex apply_patch: slow workspace rev-parse subdir cwd parent file external reason",
             "antigravity write_file: slow workspace rev-parse subdir cwd parent file force_ask",
         ):
             print(f"SKIP {label}: {sys_temp_skip}")
-    else:
-        check_claude(
-            "claude Edit: slow workspace rev-parse subdir cwd parent file asks",
-            "Edit",
-            parent_readme,
-            markers_repo / "src",
-            "ask",
-            extra_env=slow_toplevel_env,
-            expected_reason=parent_readme_reason,
-        )
-        check_codex(
-            "codex apply_patch: slow workspace rev-parse subdir cwd parent file external reason",
-            f"*** Update File: {parent_readme}\n@@\n-# readme\n+# edited",
-            markers_repo / "src",
-            extra_env=slow_toplevel_env,
-            expected_reason=parent_readme_reason,
-        )
-        check_antigravity(
-            "antigravity write_file: slow workspace rev-parse subdir cwd parent file force_ask",
-            parent_readme,
-            markers_repo / "src",
-            decision="force_ask",
-            extra_env=slow_toplevel_env,
-            expected_reason=parent_readme_reason,
-        )
+
+    # Pool the sleep-bound git-timeout cases while idle; the shared-deadline case has tight margin and stays serial.
+    import concurrent.futures
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        futures = [
+            pool.submit(
+                check_claude,
+                "claude Edit: git times out",
+                "Edit",
+                "conflict.txt",
+                merge_repo,
+                "deny",
+                extra_env={"PATH": shim_path(slow_bin)},
+            ),
+            pool.submit(
+                check_codex,
+                "codex apply_patch: git times out",
+                "*** Update File: conflict.txt\n@@\n-ours\n+resolved",
+                merge_repo,
+                denied_target="conflict.txt",
+                extra_env={"PATH": shim_path(slow_bin)},
+            ),
+            pool.submit(
+                check_antigravity,
+                "antigravity write_file: git times out",
+                "conflict.txt",
+                merge_repo,
+                denied=True,
+                extra_env={"PATH": shim_path(slow_bin)},
+            ),
+            pool.submit(
+                check_claude,
+                "claude Edit: git ls-files times out",
+                "Edit",
+                "conflict.txt",
+                merge_repo,
+                "deny",
+                extra_env={"PATH": shim_path(slow_diff_bin)},
+            ),
+            pool.submit(
+                check_codex,
+                "codex apply_patch: git ls-files times out",
+                "*** Update File: conflict.txt\n@@\n-ours\n+resolved",
+                merge_repo,
+                denied_target="conflict.txt",
+                extra_env={"PATH": shim_path(slow_diff_bin)},
+            ),
+            pool.submit(
+                check_antigravity,
+                "antigravity write_file: git ls-files times out",
+                "conflict.txt",
+                merge_repo,
+                denied=True,
+                extra_env={"PATH": shim_path(slow_diff_bin)},
+            ),
+            pool.submit(
+                check_claude,
+                "claude Edit: slow workspace rev-parse keeps clean file denied",
+                "Edit",
+                "clean.txt",
+                merge_repo,
+                "deny",
+                extra_env=slow_toplevel_env,
+            ),
+            pool.submit(
+                check_codex,
+                "codex apply_patch: slow workspace rev-parse keeps clean file denied",
+                "*** Update File: clean.txt\n@@\n-clean\n+edited",
+                merge_repo,
+                denied_target="clean.txt",
+                extra_env=slow_toplevel_env,
+            ),
+            pool.submit(
+                check_antigravity,
+                "antigravity write_file: slow workspace rev-parse keeps clean file denied",
+                "clean.txt",
+                merge_repo,
+                denied=True,
+                extra_env=slow_toplevel_env,
+            ),
+            pool.submit(
+                check_claude,
+                "claude Edit: slow workspace rev-parse allows unmerged file",
+                "Edit",
+                "conflict.txt",
+                merge_repo,
+                None,
+                extra_env=slow_toplevel_env,
+            ),
+            pool.submit(
+                check_codex,
+                "codex apply_patch: slow workspace rev-parse allows unmerged file",
+                "*** Update File: conflict.txt\n@@\n-ours\n+resolved",
+                merge_repo,
+                extra_env=slow_toplevel_env,
+            ),
+            pool.submit(
+                check_antigravity,
+                "antigravity write_file: slow workspace rev-parse allows unmerged file",
+                "conflict.txt",
+                merge_repo,
+                denied=False,
+                extra_env=slow_toplevel_env,
+            ),
+            pool.submit(
+                check_claude,
+                "claude Edit: slow workspace rev-parse subdir cwd keeps inner file denied",
+                "Edit",
+                "app.py",
+                markers_repo / "src",
+                "deny",
+                extra_env=slow_toplevel_env,
+            ),
+            pool.submit(
+                check_codex,
+                "codex apply_patch: slow workspace rev-parse subdir cwd keeps inner file denied",
+                "*** Update File: app.py\n@@\n-x = 1\n+x = 2",
+                markers_repo / "src",
+                denied_target="app.py",
+                extra_env=slow_toplevel_env,
+            ),
+            pool.submit(
+                check_antigravity,
+                "antigravity write_file: slow workspace rev-parse subdir cwd keeps inner file denied",
+                "app.py",
+                markers_repo / "src",
+                denied=True,
+                extra_env=slow_toplevel_env,
+            ),
+        ]
+        if not sys_temp_skip:
+            futures.extend([
+                pool.submit(
+                    check_claude,
+                    "claude Edit: slow env rev-parse falls back to path rules",
+                    "Edit",
+                    bashrc_target,
+                    dotfiles_sub,
+                    "ask",
+                    extra_env=slow_dotfiles_env,
+                    expected_reason=bashrc_reason,
+                ),
+                pool.submit(
+                    check_codex,
+                    "codex apply_patch: slow env rev-parse falls back to path rules",
+                    f"*** Update File: {bashrc_target}\n@@\n-export PATH=/usr/bin\n+export PATH=/bin",
+                    dotfiles_sub,
+                    extra_env=slow_dotfiles_env,
+                    expected_reason=bashrc_reason,
+                ),
+                pool.submit(
+                    check_antigravity,
+                    "antigravity write_file: slow env rev-parse falls back to path rules",
+                    bashrc_target,
+                    dotfiles_sub,
+                    decision="force_ask",
+                    extra_env=slow_dotfiles_env,
+                    expected_reason=bashrc_reason,
+                ),
+                pool.submit(
+                    check_claude,
+                    "claude Edit: slow workspace rev-parse subdir cwd parent file asks",
+                    "Edit",
+                    parent_readme,
+                    markers_repo / "src",
+                    "ask",
+                    extra_env=slow_toplevel_env,
+                    expected_reason=parent_readme_reason,
+                ),
+                pool.submit(
+                    check_codex,
+                    "codex apply_patch: slow workspace rev-parse subdir cwd parent file external reason",
+                    f"*** Update File: {parent_readme}\n@@\n-# readme\n+# edited",
+                    markers_repo / "src",
+                    extra_env=slow_toplevel_env,
+                    expected_reason=parent_readme_reason,
+                ),
+                pool.submit(
+                    check_antigravity,
+                    "antigravity write_file: slow workspace rev-parse subdir cwd parent file force_ask",
+                    parent_readme,
+                    markers_repo / "src",
+                    decision="force_ask",
+                    extra_env=slow_toplevel_env,
+                    expected_reason=parent_readme_reason,
+                ),
+            ])
+        for future in futures:
+            future.result()
 
 # Missing git binary keeps the normal workspace deny across runtimes
 empty_bin = scratch / "empty_bin"
